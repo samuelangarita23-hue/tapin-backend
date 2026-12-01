@@ -1,0 +1,2074 @@
+// restaurante.js
+// Pedidos desde la mesa, sin mesero:
+//   - Cliente: toca la tarjeta de su mesa -> /mesa/:slug/:codigo -> ve el menú y pide.
+//   - Cocina/caja: /cocina/:slug?k=CLAVE_DE_COCINA -> recibe y avanza los pedidos.
+//   - Dueño: /mi-panel/:slug/restaurante -> menú, mesas y configuración.
+//
+// OJO: "pedidos.json" y "/pedido" son de la venta de tarjetas Tapin. Los pedidos
+// de comida se llaman "comandas" y viven en sus propios archivos.
+//
+// El dinero va directo del cliente al restaurante; Tapin nunca lo recibe:
+//   - En la caja: el personal marca el pedido como pagado.
+//   - Con un enlace de cobro o una transferencia: Tapin no puede ver si el
+//     dinero llegó. Solo muestra los datos; la caja lo comprueba y lo marca.
+//   - En línea: con la cuenta Wompi DEL RESTAURANTE (nunca la de Tapin). Solo el
+//     aviso firmado de Wompi confirma el pago; volver a la página no prueba nada.
+// No se pide la llave privada del restaurante. Sus secretos se guardan cifrados
+// con PAGOS_CLAVE (variable de entorno de 32 caracteres o más). Sin ella, los
+// pagos en línea quedan apagados. Tapin no hace devoluciones: solo las recuerda.
+
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+
+const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
+const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
+const EN_LINEA = "En línea"; // Wompi: se confirma solo
+const ENLACE = "Enlace de pago"; // de Bold, Mercado Pago u otro: lo confirma la caja
+const PROVEEDORES = ["Bold", "Mercado Pago", "Otro"];
+const MEDIOS_TRANSFERENCIA = ["Nequi", "Daviplata", "Llave Bre-B", "Cuenta bancaria"];
+const MINUTOS_PAGO = 15; // tiempo para completar cada intento de pago
+const MAX_INTENTOS_PAGO = 10;
+const GENERAL = "general"; // no choca: los códigos de mesa son hexadecimales
+const MAX_PRODUCTOS = 300;
+const MAX_IMPORTAR = 100; // por vez, para no pasar el límite de tamaño de Express
+const MAX_CERRADAS = 1000; // comandas terminadas que se guardan por negocio
+const MAX_NUEVAS_POR_MESA = 10; // freno a pedidos falsos
+
+module.exports = function montarRestaurante(app, deps) {
+  const {
+    DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
+    claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
+    generarLinkAccesoNegocio, limitarIntentos,
+  } = deps;
+
+  const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
+  const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json");
+
+  // ---------- Almacenamiento ----------
+  // Si el archivo está dañado, esto lanza un error a propósito: devolver {}
+  // haría que el siguiente guardado borrara los menús de todos los negocios.
+  function leerJson(archivo) {
+    if (!fs.existsSync(archivo)) return {};
+    return JSON.parse(fs.readFileSync(archivo, "utf8"));
+  }
+  // Escribe en un temporal y renombra, para no dejar un archivo a medias.
+  function guardarJson(archivo, contenido) {
+    const temporal = `${archivo}.tmp`;
+    fs.writeFileSync(temporal, JSON.stringify(contenido, null, 2));
+    fs.renameSync(temporal, archivo);
+  }
+  const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
+  const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
+
+  function leerRestaurante(slug) {
+    return propio(leerJson(RESTAURANTES_FILE), slug) || {
+      habilitado: false, // lo cambia solo el administrador de Tapin
+      activo: false, // lo cambia el dueño
+      soloMenu: false, // muestra el menú sin recibir pedidos (nunca junto con activo)
+      general: "menu", // enlace general: "no", solo "menu" o "pedir" eligiendo la mesa
+      moneda: "COP", // por ahora es la única
+      entrega: "recoger", // "recoger" en la barra o llevar a la "mesa"
+      cobro: "antes", // pagar "antes" de preparar o "despues"
+      claveCocina: "",
+      mesas: [],
+      productos: [],
+      contador: { dia: "", n: 0 },
+    };
+  }
+  function guardarRestaurante(slug, rest) {
+    const todos = leerJson(RESTAURANTES_FILE);
+    todos[slug] = rest;
+    guardarJson(RESTAURANTES_FILE, todos);
+  }
+  function leerComandas(slug) {
+    const c = propio(leerJson(COMANDAS_FILE), slug);
+    return c || { ordenes: [], avisos: [] };
+  }
+  // Una comanda sigue abierta hasta que se entrega Y se paga (o se cancela).
+  // Si hay dinero por devolver, tampoco se cierra hasta que la caja lo confirme.
+  const abierta = (o) => !!o.devolver || o.estado !== "cancelado" && !(o.estado === "entregado" && o.pagado);
+  function guardarComandas(slug, datos) {
+    const sobran = datos.ordenes.filter((o) => !abierta(o)).length - MAX_CERRADAS;
+    if (sobran > 0) {
+      let quitadas = 0;
+      datos.ordenes = datos.ordenes.filter((o) => abierta(o) || quitadas++ >= sobran);
+    }
+    const todas = leerJson(COMANDAS_FILE);
+    todas[slug] = datos;
+    guardarJson(COMANDAS_FILE, todas);
+  }
+
+  // ---------- Utilidades ----------
+  const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const pesos = (n) => `$${Number(n).toLocaleString("es-CO")}`;
+  // JSON seguro dentro de <script>: sin "<" no se puede cerrar la etiqueta.
+  const jsonScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
+  function iguales(a, b) {
+    const x = Buffer.from(String(a || ""));
+    const y = Buffer.from(String(b || ""));
+    return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+  }
+
+  // ---------- Cuenta Wompi de cada restaurante ----------
+  const CLAVE_PAGOS = (process.env.PAGOS_CLAVE || "").length >= 32
+    ? crypto.createHash("sha256").update(process.env.PAGOS_CLAVE).digest() : null;
+  // El slug va autenticado: un secreto copiado a otro negocio no se puede abrir.
+  function cifrar(slug, valor) {
+    const iv = crypto.randomBytes(12);
+    const cif = crypto.createCipheriv("aes-256-gcm", CLAVE_PAGOS, iv);
+    cif.setAAD(Buffer.from(slug));
+    const datos = Buffer.concat([cif.update(valor, "utf8"), cif.final()]);
+    return Buffer.concat([iv, cif.getAuthTag(), datos]).toString("base64");
+  }
+  function descifrar(slug, valor) {
+    const b = Buffer.from(valor, "base64");
+    const des = crypto.createDecipheriv("aes-256-gcm", CLAVE_PAGOS, b.subarray(0, 12), { authTagLength: 16 });
+    des.setAAD(Buffer.from(slug));
+    des.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([des.update(b.subarray(28)), des.final()]).toString("utf8");
+  }
+  function credenciales(slug, rest) {
+    const w = rest.wompi;
+    if (!CLAVE_PAGOS || !w) return null;
+    try {
+      return { ambiente: w.ambiente, publica: w.publica, integridad: descifrar(slug, w.integridad), eventos: descifrar(slug, w.eventos) };
+    } catch {
+      return null; // cambió PAGOS_CLAVE o se dañó el dato: hay que conectar de nuevo
+    }
+  }
+  const cobraEnLinea = (slug, rest) => !!(rest.wompi && rest.wompi.activo && credenciales(slug, rest));
+  const sha256 = (v) => crypto.createHash("sha256").update(v).digest("hex");
+  const ultimoIntento = (o) => (o.intentosPago || [])[(o.intentosPago || []).length - 1];
+  // "" = sin empezar, "iniciado" = falta que Wompi confirme, "fallo" = no pasó
+  function estadoPago(o) {
+    const i = ultimoIntento(o);
+    if (!i || i.estado === "APPROVED") return "";
+    return !i.estado || i.estado === "PENDING" ? "iniciado" : "fallo";
+  }
+  // Solo https y un dominio normal: nada de javascript:, IP ni direcciones internas.
+  function enlaceDeCobro(v) {
+    try {
+      const u = new URL(v);
+      const ok = u.protocol === "https:" && !u.username && !u.password && !u.port
+        && /^([a-z0-9-]+\.)+[a-z][a-z0-9-]+$/i.test(u.hostname) && !/\.(local|localhost|internal|test)$/i.test(u.hostname);
+      return ok && u.href.length <= 500 ? u.href : "";
+    } catch {
+      return "";
+    }
+  }
+  // Datos para un pago que Tapin no puede confirmar, o null si no aplica.
+  function comoPagar(rest, o) {
+    if (o.pagado || o.devolver || o.estado === "cancelado") return null;
+    if (o.pago === ENLACE && rest.enlaceCobro) {
+      return { tipo: "enlace", ...rest.enlaceCobro, dominio: new URL(rest.enlaceCobro.url).hostname };
+    }
+    if (o.pago === "Transferencia" && rest.transferencia) return { tipo: "transferencia", ...rest.transferencia };
+    return null;
+  }
+  function puedePagarEnLinea(slug, rest, o) {
+    const i = ultimoIntento(o);
+    // Si ya tiene otros datos para pagar, no se ofrece Wompi: evita pagos dobles.
+    return !comoPagar(rest, o) && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado" && o.total > 0
+      && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
+  }
+
+  const ESTILO = `
+    ${ESTILO_BASE}
+    :root{--r-fondo:${MARCA.crema};--r-caja:#fff;--r-texto:${MARCA.texto};--r-suave:${MARCA.textoSuave};--r-borde:${MARCA.borde};--r-tenue:${MARCA.verdeClaro};}
+    html.tapin-dark{--r-fondo:#071f16;--r-caja:#1b5139;--r-texto:#f4faf6;--r-suave:#c2d1c7;--r-borde:#5c8a70;--r-tenue:#0f3525;}
+    body{background:var(--r-fondo);color:var(--r-texto);}
+    body #tapin-theme-toggle{position:absolute;top:12px;bottom:auto;right:12px;width:40px;height:40px;font-size:17px;}
+    .topbar{padding-right:68px;}
+    [hidden]{display:none!important;}
+    .r-caja{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:16px;margin-bottom:12px;}
+    .r-suave{color:var(--r-suave);font-size:.88rem;}
+    .r-fila{display:flex;gap:10px;align-items:center;justify-content:space-between;}
+    .r-btn{background:${MARCA.verdeOscuro};color:#fff;border:1px solid ${MARCA.verdeOscuro};border-radius:10px;padding:11px 16px;min-height:44px;font-weight:700;font-size:.92rem;cursor:pointer;}
+    .r-btn:disabled{opacity:.55;cursor:default;}
+    .r-btn.claro{background:var(--r-caja);color:var(--r-texto);border-color:var(--r-borde);}
+    .r-btn.rojo{background:var(--r-caja);color:${MARCA.rojo};border-color:${MARCA.rojo};}
+    html.tapin-dark .r-btn.rojo{color:#ffb4a9;border-color:#ffb4a9;}
+    .r-campo{width:100%;padding:11px 13px;border:1px solid var(--r-borde);border-radius:10px;font:inherit;font-size:1rem;margin:4px 0 12px;background:var(--r-caja);color:var(--r-texto);}
+    .r-error{background:#fdecea;color:#8a1c10;border-radius:10px;padding:12px;margin:10px 0;font-weight:600;}
+  `;
+
+  function pagina(titulo, estilos, cuerpo) {
+    return `<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet"><title>${escaparHtml(titulo)}</title>
+<style>${ESTILO}${estilos}</style></head><body>${cuerpo}</body></html>`;
+  }
+  function paginaMensaje(res, codigo, titulo, detalle) {
+    res.status(codigo).send(pagina(titulo, "", `
+      <div class="content" style="max-width:460px;text-align:center;">
+        <h1 class="titulo-pagina">${escaparHtml(titulo)}</h1>
+        <p class="r-suave">${escaparHtml(detalle)}</p>
+      </div>`));
+  }
+
+  // Nada de esto debe quedar en caché, y las claves de los enlaces no deben
+  // salir en el encabezado Referer.
+  app.use(["/menu", "/mesa", "/cocina", "/mi-panel/:slug/restaurante"], (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
+
+  // ==================== CLIENTE ====================
+  function buscarMesa(req) {
+    const negocio = obtenerNegocio(req.params.slug);
+    if (!negocio) return null;
+    const rest = leerRestaurante(req.params.slug);
+    if (req.params.codigo === GENERAL) {
+      return { negocio, rest, mesa: { codigo: GENERAL, nombre: "Menú" }, general: rest.general || "menu" };
+    }
+    const mesa = rest.mesas.find((m) => m.codigo === req.params.codigo);
+    return mesa ? { negocio, rest, mesa } : null;
+  }
+  const recibePedidos = (ctx) =>
+    ctx.rest.habilitado && ctx.rest.activo && (!ctx.general || ctx.general === "pedir");
+  // Con el enlace general, la mesa la dice el cliente: tiene que existir.
+  function nombreDeMesa(ctx, elegida) {
+    if (!ctx.general) return ctx.mesa.nombre;
+    return ctx.rest.mesas.some((x) => x.nombre === elegida) ? elegida : null;
+  }
+  // Todo el local suele compartir una IP, y con el enlace general también la
+  // misma ruta: con el límite por mesa se bloquearía un restaurante lleno.
+  function limitePorEnlace(porMesa, general) {
+    const a = limitarIntentos(porMesa, 10);
+    const b = limitarIntentos(general, 10);
+    return (req, res, next) => (req.params.codigo === GENERAL ? b : a)(req, res, next);
+  }
+
+  // Dirección corta y estable: es la que se pone en un QR que ya existe.
+  app.get("/menu/:slug", (req, res) => {
+    res.redirect(302, `/mesa/${encodeURIComponent(req.params.slug)}/${GENERAL}`);
+  });
+
+  // Lo que el cliente puede ver de su comanda.
+  function comandaPublica(slug, rest, o) {
+    return {
+      pago: o.pago, enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
+      pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
+      id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total,
+      entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
+    };
+  }
+
+  app.get("/mesa/:slug/:codigo", (req, res) => {
+    const ctx = buscarMesa(req);
+    if (!ctx || ctx.general === "no") {
+      return paginaMensaje(res, 404, ctx ? "Menú no disponible" : "Mesa no encontrada", "Este enlace no está activo. Pide ayuda en la caja.");
+    }
+    const { negocio, rest, mesa } = ctx;
+    res.send(paginaMesa(negocio.nombre, mesa.nombre, {
+      base: `/mesa/${encodeURIComponent(req.params.slug)}/${mesa.codigo}`,
+      calificar: `/r/${encodeURIComponent(req.params.slug)}`,
+      abierto: recibePedidos(ctx),
+      soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
+      mesas: ctx.general && recibePedidos(ctx) ? [...new Set(rest.mesas.map((x) => x.nombre))] : null,
+      entrega: rest.entrega,
+      cobro: rest.cobro,
+      enLinea: EN_LINEA,
+      pruebaPago: !!(rest.wompi && rest.wompi.ambiente === "test"),
+      enlacePago: ENLACE,
+      proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
+      medio: rest.transferencia ? rest.transferencia.medio : "",
+      pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
+      productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
+        ({ id, categoria, nombre, descripcion, precio, disponible })),
+    }));
+  });
+
+  // Nada de lo que se haga aquí llega al servidor: clienteMesa simula la red.
+  app.get("/demo-menu", (req, res) => {
+    const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
+      ({ id, categoria, nombre, precio, descripcion, disponible });
+    res.send(paginaMesa("Café de ejemplo", "Mesa 1", {
+      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true,
+      entrega: "recoger", cobro: "antes", enLinea: EN_LINEA, pagos: [EN_LINEA, ...PAGOS],
+      productos: [
+        p("d1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
+        p("d2", "Bebidas", "Limonada de coco", 11000),
+        p("d3", "Bebidas", "Chocolate caliente", 9000, "Con queso", false),
+        p("d4", "Para comer", "Croissant de almendras", 11000),
+        p("d5", "Para comer", "Sándwich de pollo", 18500, "Pan artesanal, pollo, lechuga y tomate"),
+      ],
+    }));
+  });
+
+  function paginaMesa(nombreNegocio, nombreMesa, datos) {
+    return pagina(`${nombreNegocio} — ${nombreMesa}`, `
+      body{overflow-x:clip;}
+      button:hover,.btn:hover{transform:none;box-shadow:none;}
+      :focus-visible{outline:3px solid ${MARCA.oro};outline-offset:2px;}
+      .m-hero{background:radial-gradient(circle at 88% 0,rgba(232,166,35,.34),transparent 46%),linear-gradient(150deg,${MARCA.verde},${MARCA.verdeOscuro} 62%,#082c1c);color:#fff;padding:26px 72px 58px 20px;}
+      .m-hero>div{max-width:640px;margin:0 auto;}
+      .m-hero h1{color:#fff;font-size:clamp(2rem,8vw,2.9rem);line-height:1.08;letter-spacing:-.02em;margin:12px 0 6px;overflow-wrap:anywhere;}
+      .m-hero p{color:#dcebe1;margin:0;}
+      .m-mesa{display:inline-block;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);border-radius:99px;padding:5px 13px;font-size:.82rem;font-weight:700;}
+      .content{max-width:680px;padding:0 16px 130px;margin-top:-34px;}
+      .r-caja{border-radius:20px;box-shadow:0 8px 24px rgba(6,46,30,.07);}
+      .m-cats{position:sticky;top:0;z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:10px 16px;background:var(--r-fondo);}
+      .m-cats::-webkit-scrollbar{display:none;}
+      .m-cats button{flex:none;min-height:42px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
+      .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
+      .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
+      .m-producto>div:first-child{min-width:0;overflow-wrap:anywhere;}
+      .m-producto h3,.m-linea h3{font-family:inherit;font-size:1.05rem;margin:0 0 3px;}
+      .m-producto .r-suave{margin:0 0 8px;line-height:1.4;}
+      .r-precio{font-weight:800;white-space:nowrap;font-size:1.03rem;}
+      .r-cant{display:flex;align-items:center;gap:4px;flex:none;border-radius:99px;}
+      .r-cant.con{background:var(--r-tenue);}
+      .r-cant b{min-width:26px;text-align:center;}
+      .r-cant button{width:44px;height:44px;padding:0;font-size:1.3rem;border-radius:50%;}
+      .r-agotado{opacity:.62;}
+      .m-etiqueta{border:1px solid var(--r-borde);border-radius:99px;padding:5px 11px;font-size:.78rem;font-weight:700;flex:none;}
+      .m-total{display:flex;justify-content:space-between;align-items:baseline;font-size:1.35rem;font-weight:800;border-top:1px dashed var(--r-borde);padding-top:14px;margin-top:4px;}
+      .m-pagos{border:0;padding:0;margin:8px 0;display:grid;gap:10px;min-width:0;}
+      .m-pagos legend{font-family:'Playfair Display',Georgia,serif;font-size:1.35rem;font-weight:700;margin-bottom:12px;padding:0;}
+      .m-pagos-titulo{font-weight:800;font-size:.9rem;color:var(--r-suave);margin-top:6px;}
+      .m-pago{display:flex;gap:14px;align-items:center;border:2px solid var(--r-borde);border-radius:16px;padding:14px;background:var(--r-caja);cursor:pointer;}
+      .m-pago:has(input:checked){border-color:${MARCA.verde};background:var(--r-tenue);}
+      html.tapin-dark .m-pago:has(input:checked){border-color:#ffdc7a;}
+      .m-pago input{width:22px;height:22px;margin:0;flex:none;accent-color:${MARCA.verde};}
+      .m-pago b,.m-pago span{display:block;color:var(--r-texto);}
+      .m-pago span span{color:var(--r-suave);font-size:.85rem;}
+      .r-barra{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--r-caja);border-top:1px solid var(--r-borde);box-shadow:0 -10px 30px rgba(6,46,30,.12);z-index:50;}
+      .r-barra .r-btn{width:100%;max-width:648px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;border-radius:16px;font-size:1.02rem;padding:12px 20px;}
+      html.tapin-dark .r-barra .r-btn,html.tapin-dark .m-pagar{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
+      .r-barra .r-btn span:first-child{min-width:0;overflow-wrap:anywhere;text-align:left;}
+      .r-estado{font-size:1.2rem;font-weight:800;margin:8px 0 14px;}
+      .r-listo{border:2px solid ${MARCA.oro};}
+      .m-pasos{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;list-style:none;margin:0 0 14px;padding:0;font-size:.74rem;color:var(--r-suave);}
+      .m-pasos li{border-top:5px solid var(--r-borde);border-radius:3px;padding-top:6px;}
+      .m-pasos li.hecho{border-color:${MARCA.verde};color:var(--r-texto);font-weight:700;}
+      html.tapin-dark .m-pasos li.hecho{border-color:#ffdc7a;}
+      .m-estado-pago{background:var(--r-tenue);border-radius:12px;padding:10px 13px;margin-top:12px;font-weight:700;}
+      .m-estado-pago.alerta{background:#fff3cd;color:#5c4400;}
+      .m-pagar{display:flex;align-items:center;justify-content:center;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
+      .m-datos-pago{border:2px dashed var(--r-borde);border-radius:14px;padding:14px;margin-top:12px;display:grid;gap:8px;}
+      .m-datos-pago .m-pagar{margin:0;}
+      .m-numero{font-size:1.2rem;min-width:0;overflow-wrap:anywhere;}
+      .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:30px;}
+      .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
+    `, `
+      <header class="m-hero"><div>
+        <span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+        <h1>${escaparHtml(nombreNegocio)}</h1>
+        <p>${datos.abierto ? "Elige lo que se te antoje y pide desde aquí." : "Mira nuestro menú."}</p>
+      </div></header>
+      <main class="content">
+        ${datos.demo ? `<div class="r-caja"><b>Demostración.</b> Haz un pedido de prueba: no se envía ni se cobra nada. <a href="/#menus">Volver a Tapin</a></div>` : ""}
+        <div id="cerrado" class="r-caja" hidden>En este momento no estamos recibiendo pedidos por aquí. Acércate a la caja.</div>
+        ${datos.mesas ? `<div class="r-caja"><label><b>¿En qué mesa estás?</b><select class="r-campo" id="mesa-elegida" autocomplete="off" style="margin-bottom:0;">
+          <option value="">Elige tu mesa</option>${datos.mesas.map((x) => `<option value="${escaparHtml(x)}">${escaparHtml(x)}</option>`).join("")}
+        </select></label></div>` : ""}
+        <div id="ordenes" aria-live="polite"></div>
+        <nav class="m-cats" id="categorias" aria-label="Categorías del menú" hidden></nav>
+        <div id="vista-menu"></div>
+        <div id="vista-carrito" hidden>
+          <button type="button" class="r-btn claro" id="volver" style="margin-top:12px;">← Seguir viendo el menú</button>
+          <h2 class="r-cat">Tu pedido</h2>
+          <div id="lineas"></div>
+          <div class="r-caja">
+            <label><b>Tu nombre</b><input class="r-campo" id="nombre" maxlength="40" autocomplete="given-name" placeholder="Para llamarte cuando esté listo"></label>
+            <div class="m-total"><span>Total</span><span id="total"></span></div>
+          </div>
+          <fieldset class="m-pagos" id="pagos"><legend>¿Cómo quieres pagar?</legend></fieldset>
+          <p class="r-suave" id="aviso-cobro" aria-live="polite"></p>
+        </div>
+        <div id="error" class="r-error" role="alert" hidden></div>
+        <div id="ayudas" class="m-ayudas">
+          <button type="button" class="r-btn claro" data-aviso="cuenta">Pedir la cuenta</button>
+          <button type="button" class="r-btn claro" data-aviso="ayuda">Necesito ayuda</button>
+        </div>
+        <p id="aviso-ok" class="r-suave" role="status"></p>
+        <div class="m-pie">Menú y pedidos con Tapin</div>
+      </main>
+      <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
+      <script>(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+    `);
+  }
+
+  app.post("/mesa/:slug/:codigo/pedir", limitePorEnlace(20, 200), (req, res) => {
+    const ctx = buscarMesa(req);
+    if (!ctx) return res.status(404).json({ error: "Mesa no encontrada." });
+    const { slug } = req.params;
+    const { negocio, rest, mesa } = ctx;
+    const body = req.body || {};
+
+    const intento = texto(body.intento, 64);
+    if (intento.length < 16) return res.status(400).json({ error: "Recarga la página e inténtalo de nuevo." });
+
+    // Si el celular reenvía el mismo pedido (mala señal, doble toque),
+    // devolvemos el que ya existe en vez de cobrarlo y prepararlo dos veces.
+    const comandas = leerComandas(slug);
+    const repetida = comandas.ordenes.find((o) => o.intento === intento && o.mesaCodigo === mesa.codigo);
+    if (repetida) return res.json(comandaPublica(slug, rest, repetida));
+
+    if (!recibePedidos(ctx)) return res.status(409).json({ error: "En este momento no estamos recibiendo pedidos." });
+
+    const nombre = texto(body.nombre, 40);
+    if (!nombre) return res.status(400).json({ error: "Escribe tu nombre para poder llamarte." });
+    const nombreMesa = nombreDeMesa(ctx, body.mesa);
+    if (!nombreMesa) return res.status(400).json({ error: "Elige en qué mesa estás." });
+    if (body.pago === EN_LINEA && !cobraEnLinea(slug, rest)) {
+      return res.status(409).json({ error: "El pago en línea no está disponible. Elige otra forma de pago.", recargar: true });
+    }
+    if (body.pago === ENLACE && !rest.enlaceCobro) {
+      return res.status(409).json({ error: "El enlace de pago no está disponible. Elige otra forma de pago.", recargar: true });
+    }
+    if (![EN_LINEA, ENLACE, ...PAGOS].includes(body.pago)) return res.status(400).json({ error: "Elige cómo vas a pagar." });
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 40) {
+      return res.status(400).json({ error: "Tu pedido está vacío o es demasiado grande." });
+    }
+
+    // El celular solo manda qué producto y cuántos. El precio sale del menú.
+    const items = [];
+    for (const it of body.items) {
+      const producto = it && rest.productos.find((p) => p.id === it.id);
+      const cantidad = it && it.cantidad;
+      if (!producto || !producto.disponible) {
+        return res.status(409).json({ error: "Un producto de tu pedido se agotó. Revisa el menú actualizado.", recargar: true });
+      }
+      if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 20) {
+        return res.status(400).json({ error: "Puedes pedir entre 1 y 20 unidades de cada producto." });
+      }
+      items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140) });
+    }
+    const total = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+    if (body.total !== total) {
+      return res.status(409).json({ error: "Los precios cambiaron. Revisa el total antes de pedir.", recargar: true });
+    }
+    const nuevas = comandas.ordenes.filter((o) => o.mesaCodigo === mesa.codigo && o.mesa === nombreMesa && o.estado === "nuevo").length;
+    if (nuevas >= MAX_NUEVAS_POR_MESA) {
+      return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
+    }
+
+    // Número corto que arranca en 1 cada día, en la hora local del negocio.
+    const dia = new Date().toLocaleDateString("en-CA", { timeZone: zonaDe(negocio) });
+    if (!rest.contador || rest.contador.dia !== dia) rest.contador = { dia, n: 0 };
+    rest.contador.n += 1;
+    guardarRestaurante(slug, rest);
+
+    const orden = {
+      id: aleatorio(16), intento, numero: rest.contador.n,
+      mesaCodigo: mesa.codigo, mesa: nombreMesa, mesaElegida: !!ctx.general, nombre, pago: body.pago,
+      items, total, estado: "nuevo", pagado: false,
+      entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
+    };
+    comandas.ordenes.push(orden);
+    guardarComandas(slug, comandas);
+    res.status(201).json(comandaPublica(slug, rest, orden));
+  });
+
+  app.get("/mesa/:slug/:codigo/orden/:id", (req, res) => {
+    const ctx = buscarMesa(req);
+    const orden = ctx && leerComandas(req.params.slug).ordenes
+      .find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
+    if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+    res.json(comandaPublica(req.params.slug, ctx.rest, orden));
+  });
+
+  // Manda al checkout de Wompi del restaurante. El monto sale del pedido
+  // guardado y va firmado, así que no se puede cambiar desde el celular.
+  app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res) => {
+    const { slug, id } = req.params;
+    const ctx = buscarMesa(req);
+    const comandas = ctx && leerComandas(slug);
+    const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
+    const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
+    if (!puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    const cred = credenciales(slug, ctx.rest);
+
+    // Se reutiliza el intento que sigue en curso, para no abrir dos cobros a la
+    // vez. Wompi no deja repetir una referencia terminada: ahí se crea otra.
+    let intento = ultimoIntento(orden);
+    if (!intento || intento.estado || intento.ambiente !== cred.ambiente || new Date(intento.vence) <= new Date()) {
+      orden.intentosPago = orden.intentosPago || [];
+      if (orden.intentosPago.length >= MAX_INTENTOS_PAGO) {
+        return paginaMensaje(res, 429, "Demasiados intentos", "Acércate a la caja para pagar.");
+      }
+      intento = {
+        referencia: `tapinmenu-${orden.id}-${orden.intentosPago.length + 1}`,
+        ambiente: cred.ambiente, estado: "",
+        vence: new Date(Date.now() + MINUTOS_PAGO * 60 * 1000).toISOString(),
+      };
+      orden.intentosPago.push(intento);
+      guardarComandas(slug, comandas);
+    }
+    const centavos = String(orden.total * 100);
+    const datos = new URLSearchParams({
+      "public-key": cred.publica, currency: "COP", "amount-in-cents": centavos, reference: intento.referencia,
+      "signature:integrity": sha256(intento.referencia + centavos + "COP" + intento.vence + cred.integridad),
+      "redirect-url": `${req.protocol}://${req.get("host")}${base}/volver`,
+      "expiration-time": intento.vence,
+    });
+    res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
+  });
+  // Al volver de Wompi no se confirma nada: la página espera el aviso firmado.
+  app.get("/mesa/:slug/:codigo/volver", (req, res) => {
+    res.redirect(303, `/mesa/${encodeURIComponent(req.params.slug)}/${encodeURIComponent(req.params.codigo)}`);
+  });
+
+  // Comprueba la firma de un aviso con el secreto de eventos del restaurante.
+  function avisoAutentico(aviso, cred) {
+    const firma = aviso && aviso.signature;
+    if (!firma || !Array.isArray(firma.properties) || firma.properties.length > 20) return false;
+    // Si Wompi no firma estos datos, no se puede confiar en ellos.
+    if (!["transaction.id", "transaction.status", "transaction.amount_in_cents"].every((p) => firma.properties.includes(p))) return false;
+    const valores = firma.properties.map((ruta) => String(ruta).split(".")
+      .reduce((o, k) => (o && typeof o === "object" ? propio(o, k) : undefined), aviso.data));
+    if (valores.some((v) => !["string", "number", "boolean"].includes(typeof v))) return false;
+    return iguales(sha256(valores.join("") + aviso.timestamp + cred.eventos), String(firma.checksum).toLowerCase());
+  }
+
+  // Cada restaurante pone esta dirección como "URL de eventos" en su Wompi.
+  app.post("/webhook/wompi/restaurante/:slug", (req, res) => {
+    const { slug } = req.params;
+    const aviso = req.body;
+    if (!obtenerNegocio(slug)) return res.status(404).json({ ok: false });
+    const rest = leerRestaurante(slug);
+    // Se acepta aunque los pagos estén apagados: puede llegar uno ya empezado.
+    const cred = credenciales(slug, rest);
+    if (!cred || !avisoAutentico(aviso, cred)) return res.status(400).json({ ok: false });
+    rest.wompi.ultimoAviso = new Date().toISOString();
+    guardarRestaurante(slug, rest);
+
+    // Desde aquí se responde 200: el aviso es real, aunque no sea de un pedido
+    // de Tapin (el restaurante puede usar su cuenta para otras ventas).
+    const tx = aviso.data.transaction;
+    const ambiente = { prod: "prod", test: "test" }[aviso.environment];
+    if (aviso.event !== "transaction.updated" || ambiente !== cred.ambiente || !/^[\w-]{1,80}$/.test(tx.id)) return res.json({ ok: true });
+    const comandas = leerComandas(slug);
+    let intento;
+    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+      .find((i) => i.referencia === tx.reference && i.ambiente === ambiente)));
+    if (!orden) return res.json({ ok: true });
+    if (tx.currency !== "COP" || tx.amount_in_cents !== orden.total * 100) {
+      console.error(`[pagos] ${slug}: el monto o la moneda no coincide con el pedido ${orden.id}`);
+      return res.json({ ok: true });
+    }
+    // Una transacción solo puede pagar un pedido, aunque el aviso se repita.
+    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
+    if (!deOtro && aplicarTransaccion(orden, intento, tx)) {
+      orden.actualizadaEl = new Date().toISOString();
+      guardarComandas(slug, comandas);
+    }
+    res.json({ ok: true });
+  });
+
+  // Devuelve true si algo cambió. Los avisos pueden repetirse o llegar en desorden.
+  function aplicarTransaccion(orden, intento, tx) {
+    if (!["PENDING", "APPROVED", "DECLINED", "VOIDED", "ERROR"].includes(tx.status)) return false;
+    orden.transacciones = orden.transacciones || [];
+    let guardada = orden.transacciones.find((x) => x.id === tx.id);
+    const previo = guardada ? guardada.estado : "";
+    // Lo aprobado solo puede pasar a anulado; lo demás ya terminado no cambia.
+    if (previo === tx.status || (previo === "APPROVED" && tx.status !== "VOIDED")
+      || ["VOIDED", "DECLINED", "ERROR"].includes(previo)) return false;
+    if (guardada) guardada.estado = tx.status;
+    else orden.transacciones.push((guardada = { id: tx.id, estado: tx.status }));
+    intento.estado = tx.status;
+
+    if (intento.ambiente === "test") { // nunca cuenta como dinero real
+      if (tx.status === "APPROVED") orden.pagoPrueba = true;
+      return true;
+    }
+    if (tx.status === "APPROVED") {
+      if (orden.pagado || orden.estado === "cancelado") {
+        orden.devolver = (orden.devolver || 0) + orden.total;
+        if (!orden.pagoTx) orden.pagoTx = tx.id;
+      } else {
+        Object.assign(orden, { pagado: true, pagoTx: tx.id, pago: EN_LINEA });
+        delete orden.pagoAnulado;
+      }
+    } else if (tx.status === "VOIDED" && previo === "APPROVED") {
+      if (orden.devolver) {
+        orden.devolver = Math.max(0, orden.devolver - orden.total);
+      } else if (orden.pagoTx === tx.id && orden.estado !== "cancelado") {
+        Object.assign(orden, { pagado: false, pagoAnulado: true });
+        delete orden.pagoTx;
+      }
+    }
+    return true;
+  }
+
+  app.post("/mesa/:slug/:codigo/aviso", limitePorEnlace(10, 100), (req, res) => {
+    const ctx = buscarMesa(req);
+    if (!ctx) return res.status(404).json({ error: "Mesa no encontrada." });
+    if (!recibePedidos(ctx)) return res.status(409).json({ error: "Acércate a la caja, por favor." });
+    const tipo = req.body && req.body.tipo;
+    if (tipo !== "cuenta" && tipo !== "ayuda") return res.status(400).json({ error: "Aviso no válido." });
+    const nombreMesa = nombreDeMesa(ctx, req.body.mesa);
+    if (!nombreMesa) return res.status(400).json({ error: "Elige en qué mesa estás." });
+    const comandas = leerComandas(req.params.slug);
+    if (!comandas.avisos.some((a) => a.mesaCodigo === ctx.mesa.codigo && a.mesa === nombreMesa && a.tipo === tipo)) {
+      comandas.avisos.push({
+        id: aleatorio(8), tipo, mesaCodigo: ctx.mesa.codigo, mesa: nombreMesa, creadoEl: new Date().toISOString(),
+      });
+      guardarComandas(req.params.slug, comandas);
+    }
+    res.json({ ok: true });
+  });
+
+  // ==================== COCINA / CAJA ====================
+  // Usa una clave propia: el personal no necesita la clave del dueño. Sigue
+  // funcionando si se deshabilita el servicio, para terminar lo abierto.
+  function cocinaAutorizada(req) {
+    if (!obtenerNegocio(req.params.slug)) return false;
+    const clave = req.get("x-cocina-clave") || (typeof req.query.k === "string" ? req.query.k : "");
+    return iguales(clave, leerRestaurante(req.params.slug).claveCocina);
+  }
+  function exigirCocina(req, res, next) {
+    if (!cocinaAutorizada(req)) return res.status(401).json({ error: "Este enlace de cocina ya no es válido." });
+    next();
+  }
+
+  app.get("/cocina/:slug", (req, res) => {
+    if (!cocinaAutorizada(req)) {
+      return paginaMensaje(res, 401, "Enlace no válido", "Pídele al dueño el enlace de cocina actualizado.");
+    }
+    const negocio = obtenerNegocio(req.params.slug);
+    const datos = { base: `/cocina/${encodeURIComponent(req.params.slug)}`, clave: String(req.query.k || "") };
+    res.send(pagina(`Cocina — ${negocio.nombre}`, `
+      .content{max-width:1500px;padding:20px 16px 60px;}
+      .r-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start;}
+      @media(max-width:1000px){.r-cols{grid-template-columns:repeat(2,minmax(0,1fr));}}
+      @media(max-width:600px){.r-cols{grid-template-columns:1fr;}}
+      .r-cols h2{font-size:1.1rem;margin:6px 0 10px;}
+      .r-num{font-size:1.35rem;font-weight:800;}
+      .r-item{font-size:1.02rem;margin:6px 0;overflow-wrap:anywhere;}
+      .r-nota{background:#fff3cd;color:#5c4400;border-radius:8px;padding:5px 9px;font-weight:700;overflow-wrap:anywhere;}
+      .r-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
+      .r-aviso{border:2px solid ${MARCA.oro};}
+      .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
+      .r-devolver b{overflow-wrap:anywhere;}
+    `, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
+      <div class="content">
+        <div class="r-fila" style="flex-wrap:wrap;margin-bottom:14px;">
+          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}</h1>
+          <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
+        </div>
+        <div id="error" class="r-error" role="alert" hidden></div>
+        <div id="avisos" aria-live="polite"></div>
+        <div class="r-cols" id="columnas"></div>
+      </div>
+      <script>(${clienteCocina.toString()})(${jsonScript(datos)});</script>
+    `));
+  });
+
+  app.get("/cocina/:slug/datos", exigirCocina, (req, res) => {
+    const { ordenes, avisos } = leerComandas(req.params.slug);
+    res.json({
+      ordenes: ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+        ({ ...o, pagoEstado: estadoPago({ intentosPago }) })),
+      avisos: avisos.map(({ mesaCodigo, ...a }) => a),
+    });
+  });
+
+  app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => {
+    const { slug, id } = req.params;
+    const { accion, desde } = req.body || {};
+    const comandas = leerComandas(slug);
+    const orden = comandas.ordenes.find((o) => o.id === id);
+    if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+
+    if (accion === "pagar") {
+      if (orden.estado === "cancelado") return res.status(409).json({ error: "Ese pedido fue cancelado." });
+      orden.pagado = true;
+      delete orden.pagoAnulado;
+    } else if (accion === "devuelto") {
+      if (!orden.devolver) return res.status(409).json({ error: "Ese pedido no tiene pagos por devolver." });
+      orden.devuelto = (orden.devuelto || 0) + orden.devolver;
+      delete orden.devolver;
+    } else if (accion === "avanzar" || accion === "cancelar") {
+      // "desde" evita que dos pantallas (o un doble toque) salten un estado.
+      if (orden.estado !== desde) return res.status(409).json({ error: "Ese pedido ya cambió en otra pantalla." });
+      const i = ESTADOS.indexOf(orden.estado);
+      if (i < 0 || i >= ESTADOS.length - 1) return res.status(409).json({ error: "Ese pedido ya está cerrado." });
+      if (accion === "avanzar" && orden.cobro === "antes" && !orden.pagado) {
+        return res.status(409).json({ error: "Primero marca el pedido como pagado." });
+      }
+      orden.estado = accion === "cancelar" ? "cancelado" : ESTADOS[i + 1];
+      if (accion === "cancelar" && orden.pagado && orden.pagoTx) orden.devolver = (orden.devolver || 0) + orden.total;
+    } else {
+      return res.status(400).json({ error: "Acción no válida." });
+    }
+    orden.actualizadaEl = new Date().toISOString();
+    guardarComandas(slug, comandas);
+    res.json({ ok: true });
+  });
+
+  app.post("/cocina/:slug/aviso/:id", exigirCocina, (req, res) => {
+    const comandas = leerComandas(req.params.slug);
+    comandas.avisos = comandas.avisos.filter((a) => a.id !== req.params.id);
+    guardarComandas(req.params.slug, comandas);
+    res.json({ ok: true });
+  });
+
+  // ==================== DUEÑO ====================
+  // Solo cuenta los intentos fallidos, para no bloquear a quien edita su menú.
+  const fallosPorIP = new Map();
+  function exigirDueno(req, res, next) {
+    const { slug } = req.params;
+    const negocio = obtenerNegocio(slug);
+    if (!negocio) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace.");
+    const ahora = Date.now();
+    for (const [ip, f] of fallosPorIP) if (f.hasta < ahora) fallosPorIP.delete(ip);
+    const fallos = fallosPorIP.get(req.ip);
+    if (fallos && fallos.n >= 10) return paginaMensaje(res, 429, "Demasiados intentos", "Espera unos minutos e inténtalo de nuevo.");
+
+    let clave = claveEfectiva(req, slug);
+    if (typeof clave !== "string") clave = "";
+    const esAdmin = adminSesionValida(req);
+    const valida = clave && tieneClaveConfigurada(negocio) && claveNegocioValida(negocio, slug, clave);
+    if (!valida && !esAdmin) {
+      if (clave) fallosPorIP.set(req.ip, { n: (fallos ? fallos.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
+      return paginaMensaje(res, 401, "No autorizado", "Entra primero a tu panel de Tapin.");
+    }
+    if (!valida) clave = generarLinkAccesoNegocio(slug, 1);
+    if (!esAdmin && !leerRestaurante(slug).habilitado) {
+      return paginaMensaje(res, 402, "Servicio no activado", "Escríbele a Tapin para activar los menús y pedidos en tu negocio.");
+    }
+    req.esAdmin = esAdmin;
+    req.negocio = negocio;
+    req.claveDueno = clave;
+    next();
+  }
+  const rutaPanel = "/mi-panel/:slug/restaurante";
+  const urlPanel = (req, sub = "") =>
+    `/mi-panel/${encodeURIComponent(req.params.slug)}/restaurante${sub}?key=${encodeURIComponent(req.claveDueno)}`;
+
+  app.get(rutaPanel, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    if (!rest.claveCocina) {
+      rest.claveCocina = aleatorio(16);
+      guardarRestaurante(slug, rest);
+    }
+    const origen = `${req.protocol}://${req.get("host")}`;
+    const s = encodeURIComponent(slug);
+    const e = escaparHtml;
+    const url = (sub) => e(urlPanel(req, sub));
+    const enlace = (u) => `
+      <div class="r-fila"><input class="r-campo" readonly value="${e(u)}" aria-label="Enlace">
+      <button type="button" class="r-btn claro" data-copiar="${e(u)}">Copiar</button></div>`;
+    const campos = (p = {}) => `
+      <label>Nombre<input class="r-campo" name="nombre" maxlength="80" required value="${e(p.nombre)}"></label>
+      <label>Categoría<input class="r-campo" name="categoria" maxlength="40" required list="categorias" placeholder="Ej: Bebidas calientes" value="${e(p.categoria)}"></label>
+      <label>Precio en COP<input class="r-campo" name="precio" data-precio inputmode="decimal" maxlength="14" autocomplete="off" required placeholder="Ej: 75.5 = $75.500" value="${e(p.precio)}"></label>
+      <p class="r-suave" data-precio-ver role="status"></p>
+      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>`;
+    const opcion = (valor, actual, nombre) => `<option value="${valor}"${valor === actual ? " selected" : ""}>${nombre}</option>`;
+
+    const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
+    const producto = (p) => `
+      <details class="r-caja">
+        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <form method="POST" action="${url("/producto")}" style="margin-top:14px;">
+          <input type="hidden" name="id" value="${e(p.id)}">${campos(p)}
+          <button type="submit" class="r-btn">Guardar cambios</button>
+        </form>
+        <div class="r-fila" style="margin-top:10px;justify-content:flex-start;">
+          <form method="POST" action="${url(`/producto/${p.id}/disponible`)}">
+            <input type="hidden" name="disponible" value="${p.disponible ? "no" : "si"}">
+            <button type="submit" class="r-btn claro">${p.disponible ? "Marcar agotado" : "Volver a vender"}</button>
+          </form>
+          <form method="POST" action="${url(`/producto/${p.id}/borrar`)}" data-confirmar="¿Borrar este producto del menú?">
+            <button type="submit" class="r-btn rojo">Borrar</button>
+          </form>
+        </div>
+      </details>`;
+    const productos = categorias.map((cat) => {
+      const lista = rest.productos.filter((p) => p.categoria === cat);
+      return `
+      <details class="r-caja p-grupo" data-recordar="${e(cat)}">
+        <summary><b>${e(cat)}</b><span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span></summary>
+        ${lista.map(producto).join("")}
+      </details>`;
+    }).join("");
+
+    const mesas = rest.mesas.map((m) => `
+      <details class="r-caja">
+        <summary><b>${e(m.nombre)}</b></summary>
+        ${enlace(`${origen}/mesa/${s}/${m.codigo}`)}
+        <form method="POST" action="${url(`/mesa/${m.codigo}/borrar`)}" data-confirmar="La tarjeta de esta mesa dejará de funcionar. ¿Borrarla?">
+          <button type="submit" class="r-btn rojo">Borrar mesa</button>
+        </form>
+      </details>`).join("");
+
+    const general = rest.general || "menu";
+    const w = rest.wompi;
+    const cred = credenciales(slug, rest);
+    const { enlaceCobro, transferencia } = rest;
+    const quitarCobro = (ruta, pregunta) => `
+      <form method="POST" action="${url(ruta)}" data-confirmar="${pregunta}" style="margin-top:10px;">
+        <input type="hidden" name="quitar" value="si"><button type="submit" class="r-btn rojo">Quitar</button>
+      </form>`;
+    const modo = rest.activo ? "si" : rest.soloMenu ? "menu" : "no";
+    res.send(pagina(`Pedidos — ${req.negocio.nombre}`, `
+      .content{max-width:760px;padding:32px 16px 80px;}
+      .content h2{font-size:1.7rem;margin:26px 0 4px;}
+      .p-seccion>.r-suave{margin:0 0 18px;}
+      .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
+      .p-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
+      .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
+      .content .p-nav a[aria-current]{background:${MARCA.verdeOscuro};color:#fff;}
+      .p-nav a[aria-current] small{color:#dcebe1;}
+      html.tapin-dark .content .p-nav a[aria-current],html.tapin-dark .p-nav a[aria-current] small{color:#062e1e;}
+      html.tapin-dark .content .p-nav a[aria-current]{background:#ffdc7a;}
+      .p-grupo>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;min-height:40px;font-size:1.08rem;}
+      .p-grupo>summary::-webkit-details-marker{display:none;}
+      .p-grupo[open]>summary{margin-bottom:12px;}
+      .p-grupo .r-caja{box-shadow:none;}
+      .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
+      @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
+      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
+      .r-fila .r-campo{margin:8px 0;min-width:0;}
+      textarea.r-campo{resize:vertical;}
+      .imp-fila{border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
+      .imp-fila>.r-fila,.imp-fila>.r-nota-imp{grid-column:1/-1;}
+      .imp-fila .r-campo{margin-bottom:8px;}
+      .imp-fila.revisar{border:2px solid ${MARCA.oro};}
+      .r-nota-imp{font-weight:700;}
+      .cobro>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;min-height:48px;}
+      .cobro>summary::-webkit-details-marker{display:none;}
+      .cobro[open]>summary{margin-bottom:14px;}
+      .cobro small{display:block;color:var(--r-suave);font-size:.84rem;margin-top:2px;}
+      .cobro-estado{flex:none;max-width:45%;text-align:center;border-radius:99px;padding:9px 15px;font-size:.84rem;font-weight:800;background:${MARCA.verdeOscuro};color:#fff;}
+      .cobro-estado.si{background:var(--r-tenue);color:var(--r-texto);}
+      html.tapin-dark .cobro-estado:not(.si){background:#ffdc7a;color:#062e1e;}
+      .cobro .r-caja{box-shadow:none;}
+      @media(max-width:560px){.imp-fila{grid-template-columns:1fr;}}
+    `, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 28)}</div>
+        <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}">&larr; Volver al panel</a></div>
+      <div class="content">
+        <div class="eyebrow">Menús y pedidos · ${e(req.negocio.nombre)}</div>
+        <h1 class="titulo-pagina">Pedidos desde la mesa</h1>
+        <p class="subtitulo">Tus clientes abren el menú en su celular y, si lo permites, piden directo a la cocina.</p>
+        ${req.query.error === "vacio" ? `<div class="r-error" role="alert">Antes de abrir el menú, agrega al menos un producto y una mesa.</div>` : ""}
+
+        ${req.esAdmin ? `
+        <form class="r-caja" method="POST" action="${url("/habilitar")}">
+          <p><b>Solo administrador:</b> este servicio está ${rest.habilitado ? "activado" : "desactivado"} para este negocio.</p>
+          <input type="hidden" name="habilitado" value="${rest.habilitado ? "no" : "si"}">
+          <button type="submit" class="r-btn">${rest.habilitado ? "Desactivar servicio" : "Activar servicio"}</button>
+        </form>` : ""}
+
+        <nav class="p-nav" aria-label="Secciones del panel">
+          <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
+          <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
+          <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
+          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (transferencia ? 1 : 0)}</small></a>
+          <a href="#cocina"><b>Cocina</b><small>Pantalla</small></a>
+        </nav>
+
+        <section class="p-seccion" id="atencion" data-seccion>
+        <h2>Atención</h2>
+        <p class="r-suave">Elige qué puede hacer el cliente y cómo recibe y paga su pedido.</p>
+        <form class="r-caja" method="POST" action="${url("/config")}">
+          <label>¿Qué puede hacer el cliente?<select class="r-campo" name="activo">
+            ${opcion("no", modo, "Nada todavía (cerrado)")}${opcion("menu", modo, "Solo ver el menú")}${opcion("si", modo, "Ver el menú y pedir desde la mesa")}</select></label>
+          <p class="r-suave">La entrega y el momento del pago solo se usan si el cliente puede pedir.</p>
+          <label>Moneda<select class="r-campo" name="moneda">
+            <option value="COP" selected>COP: peso colombiano</option>
+            <option value="USD" disabled>USD: dólar (próximamente)</option></select></label>
+          <label>Cuando el pedido está listo<select class="r-campo" name="entrega">
+            ${opcion("recoger", rest.entrega, "El cliente lo recoge en la barra")}${opcion("mesa", rest.entrega, "Se lo llevamos a la mesa")}</select></label>
+          <label>El cliente paga<select class="r-campo" name="cobro">
+            ${opcion("antes", rest.cobro, "Antes de prepararlo")}${opcion("despues", rest.cobro, "Al final")}</select></label>
+          <button type="submit" class="r-btn">Guardar</button>
+        </form>
+
+        </section>
+
+        <section class="p-seccion" id="menu" data-seccion>
+        <h2>Menú</h2>
+        <p class="r-suave">Sube todo de una vez o agrega productos. Abre una categoría para editarla.</p>
+        <details class="r-caja" id="importar"${rest.productos.length ? "" : " open"}>
+          <summary><b>Subir todo el menú</b></summary>
+          <p class="r-suave">Pega tu menú desde WhatsApp, Word, un PDF o Excel. Pon cada categoría en una línea y cada producto con su precio en otra. Podrás revisarlo antes de guardar.</p>
+          <label>Tu menú<textarea class="r-campo" id="imp-texto" rows="9" maxlength="40000" placeholder="Bebidas&#10;Capuchino - Con leche cremada $8.500&#10;Limonada 7.000&#10;&#10;Para comer&#10;Sándwich de pollo 18.500"></textarea></label>
+          <p class="r-suave">Desde Excel, copia las columnas así: Categoría, Nombre, Descripción y Precio. Si un producto ya existe con la misma categoría y nombre, se actualizará su precio.</p>
+          <button type="button" class="r-btn" id="imp-leer">Revisar menú</button>
+          <div id="imp-error" class="r-error" role="alert" hidden></div>
+          <div id="imp-revision" hidden>
+            <h3 id="imp-resumen" tabindex="-1"></h3>
+            <div id="imp-filas"></div>
+            <button type="button" class="r-btn" id="imp-guardar">Guardar en el menú</button>
+          </div>
+        </details>
+        ${productos || `<p class="r-suave">Todavía no tienes productos.</p>`}
+        <details class="r-caja"><summary><b>+ Agregar un solo producto</b></summary>
+          <form method="POST" action="${url("/producto")}" style="margin-top:14px;">${campos()}
+            <button type="submit" class="r-btn">Agregar al menú</button></form>
+        </details>
+        <datalist id="categorias">${categorias.map((c) => `<option value="${e(c)}"></option>`).join("")}</datalist>
+
+        </section>
+
+        <section class="p-seccion" id="mesas" data-seccion>
+        <h2>Mesas y QR</h2>
+        <p class="r-suave">Cada enlace identifica su mesa. Puedes usarlo en un QR o en una tarjeta NFC. También sirve para un punto como "Barra".</p>
+        ${mesas}
+        <form class="r-caja" method="POST" action="${url("/mesa")}">
+          <label>Nombre<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Mesa 1"></label>
+          <button type="submit" class="r-btn">Agregar mesa</button>
+        </form>
+
+        <h3 class="p-sub">¿Ya tienes un QR?</h3>
+        <div class="r-caja">
+          <p class="r-suave">Si puedes cambiar o redirigir el enlace de tu QR, usa este. Sirve para el mismo QR en todas las mesas, y no tienes que reimprimirlo.</p>
+          ${enlace(`${origen}/menu/${s}`)}
+          <form method="POST" action="${url("/general")}">
+            <label>Con este enlace, el cliente puede<select class="r-campo" name="general">
+              ${opcion("menu", general, "Solo ver el menú (recomendado)")}${opcion("pedir", general, "Elegir su mesa y pedir")}${opcion("no", general, "Nada (enlace apagado)")}</select></label>
+            <p class="r-suave">Para elegir mesa y pedir, también debes permitir los pedidos en Atención. Cualquiera con este enlace podría pedir, incluso desde fuera. Si lo permites, cobra antes de preparar y no lo publiques en redes.</p>
+            <button type="submit" class="r-btn">Guardar</button>
+          </form>
+        </div>
+
+        </section>
+
+        <section class="p-seccion" id="pagos" data-seccion>
+        <h2>Cobros</h2>
+        <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
+        <h3 class="p-sub">Se confirman automáticamente</h3>
+        <details class="r-caja cobro"${w ? " open" : ""}>
+          <summary><span><b>Wompi</b><small>Pago en línea</small></span>
+            <span class="cobro-estado${w && w.activo && cred ? " si" : ""}">${!CLAVE_PAGOS ? "No disponible" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
+        ${!CLAVE_PAGOS ? `<div class="r-caja"><p>Los pagos en línea todavía no están disponibles. Por ahora, cobra en la caja.</p></div>` : `
+        <div class="r-caja">
+          <p>El cliente paga con Wompi y el dinero entra a <b>tu cuenta de Wompi</b>. Tapin no recibe tu dinero. Wompi te cobra sus tarifas.</p>
+          ${!w ? "" : !cred ? `<div class="r-error" role="alert">No pudimos abrir tu conexión. Vuelve a conectar tu cuenta.</div>` : `
+          <p><b>${w.ambiente === "test" ? "Modo de prueba" : "Dinero real"} · ${w.activo ? "Activado" : "Apagado"}</b><br>
+            <span class="r-suave">Llave pública terminada en ${e(w.publica.slice(-4))}. ${w.ultimoAviso
+              ? `Último aviso de Wompi: ${e(new Date(w.ultimoAviso).toLocaleString("es-CO", { timeZone: zonaDe(req.negocio) }))}.`
+              : "Todavía no ha llegado ningún aviso de Wompi."}</span></p>
+          ${w.ambiente === "test" ? `<p class="r-nota-imp">Los pagos de prueba no son dinero real y no marcan el pedido como pagado. No los actives mientras atiendes clientes.</p>` : ""}
+          <form method="POST" action="${url("/wompi/activo")}" ${w.activo ? "" : `data-confirmar="¿Confirmas que esta cuenta de Wompi es de tu restaurante y que ya pusiste la URL de eventos?"`}>
+            <input type="hidden" name="activo" value="${w.activo ? "no" : "si"}">
+            <button type="submit" class="r-btn">${w.activo ? "Apagar pagos en línea" : "Activar pagos en línea"}</button>
+          </form>`}
+        </div>
+        <details class="r-caja"${w && cred ? "" : " open"}>
+          <summary><b>${w ? "Cambiar la cuenta conectada" : "Conectar mi cuenta de Wompi"}</b></summary>
+          <p><b>1.</b> En Wompi, abre la sección de desarrolladores y pon esta dirección como <b>URL de eventos</b>. Usa el mismo ambiente que tus llaves: pruebas o producción.</p>
+          ${enlace(`${origen}/webhook/wompi/restaurante/${s}`)}
+          <p class="r-suave">Wompi acepta una sola URL de eventos por ambiente. Si ya la usas para otra tienda o página, no la cambies: podrías dañar esos pagos. Escríbenos primero.</p>
+          <p><b>2.</b> Copia estos datos. No necesitamos tu llave privada (empieza por prv_): nunca la pegues aquí.</p>
+          <form method="POST" action="${url("/wompi")}" autocomplete="off">
+            <label>Llave pública<input class="r-campo" name="publica" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="pub_test_... o pub_prod_..."></label>
+            <label>Secreto de integridad<input class="r-campo" type="password" name="integridad" required maxlength="160" autocomplete="new-password"></label>
+            <label>Secreto de eventos<input class="r-campo" type="password" name="eventos" required maxlength="160" autocomplete="new-password"></label>
+            <p class="r-suave">Guardamos los secretos cifrados y no los volvemos a mostrar. Empieza con las llaves de prueba.</p>
+            <button type="submit" class="r-btn">Guardar conexión</button>
+          </form>
+          ${w ? `<form method="POST" action="${url("/wompi/quitar")}" data-confirmar="Se apagarán los pagos en línea y se borrarán los datos de conexión. ¿Continuar?" style="margin-top:10px;">
+            <button type="submit" class="r-btn rojo">Desconectar Wompi</button></form>` : ""}
+        </details>`}
+        </details>
+
+        <h3 class="p-sub">Los confirma tu equipo</h3>
+        <div class="r-caja cobro r-fila">
+          <span><b>En la caja</b><small>Efectivo, datáfono o transferencia</small></span>
+          <span class="cobro-estado si">Disponible</span>
+        </div>
+
+        <details class="r-caja cobro">
+          <summary><span><b>Nequi, Daviplata, Bre-B o banco</b><small>Transferencia</small></span>
+            <span class="cobro-estado${transferencia ? " si" : ""}">${transferencia ? "Agregado" : "Conectar"}</span></summary>
+          <p>El cliente verá estos datos después de hacer su pedido. Cualquiera que pida podrá verlos, así que usa una cuenta del negocio. Nunca pongas claves ni códigos.</p>
+          <p class="r-nota-imp">Un comprobante puede ser falso. Comprueba en tu cuenta que llegó el dinero.</p>
+          <form method="POST" action="${url("/transferencia")}" autocomplete="off">
+            <label>Medio<select class="r-campo" name="medio">${MEDIOS_TRANSFERENCIA.map((x) => opcion(x, transferencia && transferencia.medio, x)).join("")}</select></label>
+            <label>Número, llave o cuenta<input class="r-campo" name="numero" required maxlength="80" autocomplete="off" placeholder="Si es un banco, incluye el banco y el tipo de cuenta" value="${e(transferencia && transferencia.numero)}"></label>
+            <label>Nombre del titular<input class="r-campo" name="titular" required maxlength="80" autocomplete="off" value="${e(transferencia && transferencia.titular)}"></label>
+            <button type="submit" class="r-btn">${transferencia ? "Guardar cambios" : "Agregar datos"}</button>
+          </form>
+          ${transferencia ? quitarCobro("/transferencia", "Los clientes ya no verán estos datos. ¿Quitarlos?") : ""}
+        </details>
+
+        <details class="r-caja cobro">
+          <summary><span><b>Bold, Mercado Pago u otro</b><small>Con tu enlace de cobro</small></span>
+            <span class="cobro-estado${enlaceCobro ? " si" : ""}">${enlaceCobro ? "Agregado" : "Conectar"}</span></summary>
+          <p>Crea un enlace de cobro en tu cuenta y pégalo aquí. Debe servir para varios clientes y dejar que cada uno escriba el valor. No necesitamos tus llaves ni tu contraseña.</p>
+          <p class="r-nota-imp">Tapin no sabe si el cliente pagó. Antes de preparar o entregar el pedido, comprueba en tu cuenta que llegó el valor exacto.</p>
+          <form method="POST" action="${url("/enlace-cobro")}">
+            <label>¿Cuál usas?<select class="r-campo" name="proveedor">${PROVEEDORES.map((x) => opcion(x, enlaceCobro && enlaceCobro.proveedor, x)).join("")}</select></label>
+            <label>Enlace de cobro<input class="r-campo" type="url" name="url" required maxlength="500" placeholder="https://..." value="${e(enlaceCobro && enlaceCobro.url)}"></label>
+            <button type="submit" class="r-btn">${enlaceCobro ? "Guardar cambios" : "Agregar enlace"}</button>
+          </form>
+          ${enlaceCobro ? quitarCobro("/enlace-cobro", "Los clientes ya no podrán pagar con este enlace. ¿Quitarlo?") : ""}
+        </details>
+
+        </section>
+
+        <section class="p-seccion" id="cocina" data-seccion>
+        <h2>Cocina y caja</h2>
+        <p class="r-suave">Aquí llegan los pedidos y se marcan los pagos.</p>
+        <div class="r-caja">
+          <p class="r-suave">Ábrela en una tablet o computador y déjala encendida. Quien tenga este enlace puede ver y cambiar los pedidos.</p>
+          ${enlace(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}
+          <form method="POST" action="${url("/clave-cocina")}" data-confirmar="El enlace actual dejará de funcionar en todas las pantallas. ¿Continuar?">
+            <button type="submit" class="r-btn claro">Cambiar enlace</button>
+          </form>
+        </div>
+        </section>
+      </div>
+      <script>${leerPrecioCOP.toString()}
+${leerMenuPegado.toString()}
+(${clientePanel.toString()})(${jsonScript({
+        guardar: urlPanel(req, "/importar"), maximo: MAX_IMPORTAR,
+        inicial: !rest.productos.length ? "menu" : !rest.mesas.length ? "mesas" : "atencion",
+        actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
+      })});</script>
+    `));
+  });
+
+  app.post(`${rutaPanel}/habilitar`, exigirDueno, (req, res) => {
+    if (!req.esAdmin) return paginaMensaje(res, 403, "No autorizado", "Solo Tapin puede activar este servicio.");
+    const rest = leerRestaurante(req.params.slug);
+    rest.habilitado = req.body.habilitado === "si";
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req));
+  });
+
+  app.post(`${rutaPanel}/general`, exigirDueno, (req, res) => {
+    if (!["no", "menu", "pedir"].includes(req.body.general)) {
+      return paginaMensaje(res, 400, "Opción no válida", "Vuelve al panel y elige una de las opciones.");
+    }
+    const rest = leerRestaurante(req.params.slug);
+    rest.general = req.body.general;
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  // Cambiar las llaves con un pago en curso impediría confirmar ese pago.
+  function hayPagosEnCurso(slug) {
+    const limite = Date.now() - 30 * 60 * 1000;
+    return leerComandas(slug).ordenes.some((o) => {
+      const i = ultimoIntento(o);
+      return i && estadoPago(o) === "iniciado" && (i.estado === "PENDING" || new Date(i.vence).getTime() > limite);
+    });
+  }
+  const avisoEnCurso = (res) => paginaMensaje(res, 409, "Hay un pago en curso", "Apaga los pagos en línea, espera unos 45 minutos y vuelve a intentarlo.");
+
+  app.post(`${rutaPanel}/enlace-cobro`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    if (req.body.quitar === "si") {
+      delete rest.enlaceCobro;
+    } else {
+      const url = enlaceDeCobro(texto(req.body.url, 600));
+      if (!url || !PROVEEDORES.includes(req.body.proveedor)) {
+        return paginaMensaje(res, 400, "Revisa el enlace", "Elige el sistema y pega un enlace de cobro completo que empiece por https://");
+      }
+      rest.enlaceCobro = { proveedor: req.body.proveedor, url };
+    }
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+  app.post(`${rutaPanel}/transferencia`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    if (req.body.quitar === "si") {
+      delete rest.transferencia;
+    } else {
+      const datos = { medio: req.body.medio, numero: texto(req.body.numero, 80), titular: texto(req.body.titular, 80) };
+      if (!MEDIOS_TRANSFERENCIA.includes(datos.medio) || !datos.numero || !datos.titular) {
+        return paginaMensaje(res, 400, "Revisa los datos", "Elige el medio y escribe el número, llave o cuenta y el nombre del titular.");
+      }
+      rest.transferencia = datos;
+    }
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+
+  app.post(`${rutaPanel}/wompi`, exigirDueno, (req, res) => {
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    const { slug } = req.params;
+    const [publica, integridad, eventos] = ["publica", "integridad", "eventos"].map((k) => texto(req.body[k], 160));
+    const ambiente = (/^pub_(test|prod)_[A-Za-z0-9]{8,}$/.exec(publica) || [])[1];
+    const secreto = (valor, tipo) => new RegExp(`^${ambiente}_${tipo}_[A-Za-z0-9]{8,}$`).test(valor);
+    if (!ambiente || !secreto(integridad, "integrity") || !secreto(eventos, "events")) {
+      return paginaMensaje(res, 400, "Revisa los datos de Wompi", "La llave pública y los dos secretos deben ser correctos y del mismo ambiente: prueba o producción. No uses tu llave privada.");
+    }
+    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    const rest = leerRestaurante(slug);
+    rest.wompi = { ambiente, publica, integridad: cifrar(slug, integridad), eventos: cifrar(slug, eventos), activo: false };
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+  app.post(`${rutaPanel}/wompi/activo`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const activar = req.body.activo === "si";
+    if (!rest.wompi || (activar && !credenciales(slug, rest))) {
+      return paginaMensaje(res, 409, "Conecta tu cuenta", "Primero conecta la cuenta de Wompi de tu restaurante.");
+    }
+    rest.wompi.activo = activar;
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+  app.post(`${rutaPanel}/wompi/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    const rest = leerRestaurante(slug);
+    delete rest.wompi;
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+
+  app.post(`${rutaPanel}/config`, exigirDueno, (req, res) => {
+    if (req.body.moneda && req.body.moneda !== "COP") {
+      return paginaMensaje(res, 400, "Moneda no disponible", "Por ahora solo puedes trabajar en COP.");
+    }
+    const rest = leerRestaurante(req.params.slug);
+    rest.moneda = "COP";
+    const quiereActivar = req.body.activo === "si" || req.body.activo === "menu";
+    const completo = rest.productos.length > 0 && rest.mesas.length > 0;
+    rest.activo = completo && req.body.activo === "si";
+    rest.soloMenu = completo && req.body.activo === "menu";
+    rest.entrega = req.body.entrega === "mesa" ? "mesa" : "recoger";
+    rest.cobro = req.body.cobro === "despues" ? "despues" : "antes";
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + (quiereActivar && !completo ? "&error=vacio" : "") + "#atencion");
+  });
+
+  // Devuelve el producto limpio, o null si algo no es válido.
+  function datosProducto(p) {
+    if (!p || typeof p !== "object") return null;
+    const datos = {
+      nombre: texto(p.nombre, 80),
+      categoria: texto(p.categoria, 40),
+      descripcion: texto(p.descripcion, 200),
+      precio: leerPrecioCOP(p.precio),
+    };
+    return datos.nombre && datos.categoria && datos.precio !== null ? datos : null;
+  }
+
+  // Guarda la lista ya revisada por el dueño: todo o nada. Si un producto ya
+  // existe (misma categoría y nombre), actualiza su precio y conserva lo demás.
+  app.post(`${rutaPanel}/importar`, exigirDueno, (req, res) => {
+    const lista = req.body && req.body.productos;
+    if (!Array.isArray(lista) || !lista.length || lista.length > MAX_IMPORTAR) {
+      return res.status(400).json({ error: `Puedes guardar entre 1 y ${MAX_IMPORTAR} productos a la vez.` });
+    }
+    const rest = leerRestaurante(req.params.slug);
+    const clave = (p) => `${p.categoria}\n${p.nombre}`.toLowerCase();
+    const actuales = new Map(rest.productos.map((p) => [clave(p), p]));
+    const vistos = new Set();
+    let nuevos = 0;
+    let actualizados = 0;
+    for (const [i, item] of lista.entries()) {
+      const datos = datosProducto(item);
+      if (!datos) return res.status(400).json({ error: `Revisa el producto ${i + 1}: necesita nombre, categoría y precio.` });
+      if (vistos.has(clave(datos))) return res.status(400).json({ error: `“${datos.nombre}” está repetido.` });
+      vistos.add(clave(datos));
+      const actual = actuales.get(clave(datos));
+      if (actual) {
+        actual.precio = datos.precio;
+        if (datos.descripcion) actual.descripcion = datos.descripcion;
+        actualizados++;
+      } else {
+        rest.productos.push({ id: aleatorio(6), disponible: true, ...datos });
+        nuevos++;
+      }
+    }
+    if (nuevos && rest.productos.length > MAX_PRODUCTOS) {
+      return res.status(400).json({ error: `El menú no puede tener más de ${MAX_PRODUCTOS} productos.` });
+    }
+    guardarRestaurante(req.params.slug, rest);
+    res.json({ nuevos, actualizados });
+  });
+
+  app.post(`${rutaPanel}/producto`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const datos = datosProducto(req.body);
+    if (!datos) {
+      return paginaMensaje(res, 400, "Revisa el producto", "Necesita nombre, categoría y un precio válido, como 8500, 8.500 o 8.5.");
+    }
+    if (req.body.id) {
+      const producto = rest.productos.find((p) => p.id === req.body.id);
+      if (!producto) return paginaMensaje(res, 404, "Producto no encontrado", "Puede que ya lo hayas borrado.");
+      Object.assign(producto, datos);
+    } else {
+      if (rest.productos.length >= MAX_PRODUCTOS) return paginaMensaje(res, 400, "Menú lleno", `El máximo es de ${MAX_PRODUCTOS} productos.`);
+      rest.productos.push({ id: aleatorio(6), disponible: true, ...datos });
+    }
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#menu");
+  });
+
+  app.post(`${rutaPanel}/producto/:id/disponible`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const producto = rest.productos.find((p) => p.id === req.params.id);
+    if (producto) {
+      producto.disponible = req.body.disponible === "si";
+      guardarRestaurante(req.params.slug, rest);
+    }
+    res.redirect(303, urlPanel(req) + "#menu");
+  });
+
+  app.post(`${rutaPanel}/producto/:id/borrar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    rest.productos = rest.productos.filter((p) => p.id !== req.params.id);
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#menu");
+  });
+
+  app.post(`${rutaPanel}/mesa`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const nombre = texto(req.body.nombre, 40);
+    if (!nombre) return paginaMensaje(res, 400, "Falta el nombre", "Escribe un nombre para la mesa.");
+    if (rest.mesas.length >= 200) return paginaMensaje(res, 400, "Demasiadas mesas", "El máximo es de 200 mesas.");
+    rest.mesas.push({ codigo: aleatorio(6), nombre });
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/mesa/:codigo/borrar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    rest.mesas = rest.mesas.filter((m) => m.codigo !== req.params.codigo);
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/clave-cocina`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    rest.claveCocina = aleatorio(16);
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  // Para mostrar u ocultar el acceso en el panel principal. Nunca lanza un
+  // error: un archivo dañado aquí no debe tumbar el panel de reseñas.
+  return {
+    habilitado(slug) {
+      try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
+    },
+  };
+};
+
+// ==================== CÓDIGO DEL NAVEGADOR ====================
+// Estas funciones NO corren en el servidor: se insertan en las páginas con
+// .toString(), así que no pueden usar nada definido arriba. Todo el texto
+// escrito por personas se pinta con textContent, nunca con innerHTML.
+
+function clienteMesa(D) {
+  const $ = (id) => document.getElementById(id);
+  const crear = (tag, clase, contenido) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (contenido != null) el.textContent = contenido;
+    return el;
+  };
+  const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
+  const leer = (k, defecto) => {
+    try { return JSON.parse(localStorage.getItem(D.base + k)) || defecto; } catch (_) { return defecto; }
+  };
+  const guardar = (k, v) => { try { localStorage.setItem(D.base + k, JSON.stringify(v)); } catch (_) {} };
+
+  // En la demo, "red" responde como el servidor, pero todo queda en la página.
+  const simuladas = {};
+  async function redDemo(url, opciones) {
+    const responder = (status, cuerpo) =>
+      ({ ok: status < 400, status, headers: { get: () => "application/json" }, json: async () => cuerpo });
+    if (url.endsWith("/aviso")) return responder(200, { ok: true });
+    if (url.endsWith("/pedir")) {
+      const pedido = JSON.parse(opciones.body);
+      const id = "demo" + Date.now();
+      simuladas[id] = {
+        inicio: Date.now(),
+        orden: {
+          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total,
+          pagado: pedido.pago === D.enLinea, enLinea: pedido.pago === D.enLinea, pagoEstado: "", pagable: false,
+          entrega: D.entrega, cobro: D.cobro,
+          items: pedido.items.map((i) => ({ nombre: D.productos.find((p) => p.id === i.id).nombre, cantidad: i.cantidad })),
+        },
+      };
+      return responder(201, { ...simuladas[id].orden, estado: "nuevo" });
+    }
+    const s = simuladas[url.split("/").pop()];
+    if (!s) return responder(404, {});
+    const paso = Math.min(3, Math.floor((Date.now() - s.inicio) / 6000));
+    return responder(200, { ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado: s.orden.pagado || paso > 0 });
+  }
+  const red = D.demo ? redDemo : (url, opciones) => fetch(url, opciones);
+
+  const carrito = leer(":carrito", {}); // { idProducto: { cantidad, nota } }
+  let intento = leer(":intento", "");
+  // Solo mostramos los pedidos de esta visita (últimas 6 horas).
+  let mias = leer(":ordenes", []).filter((o) => Date.now() - o.t < 6 * 3600 * 1000);
+  const estados = {};
+  let enCarrito = false;
+  let enviando = false;
+  // No se recuerda entre visitas: la próxima vez puede estar en otra mesa.
+  const pagoElegido = () => (document.querySelector("input[name=pago]:checked") || {}).value;
+  const mesaElegida = () => (D.mesas ? $("mesa-elegida").value : "");
+  function faltaMesa() {
+    if (!D.mesas || mesaElegida()) return false;
+    error("Elige en qué mesa estás.");
+    $("mesa-elegida").scrollIntoView({ block: "center" });
+    $("mesa-elegida").focus();
+    return true;
+  }
+
+  const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
+  const total = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
+  const error = (msg) => { $("error").textContent = msg || ""; $("error").hidden = !msg; };
+
+  function carritoCambio() {
+    intento = ""; // un pedido distinto necesita un identificador distinto
+    guardar(":intento", intento);
+    guardar(":carrito", carrito);
+  }
+  function cambiar(id, delta) {
+    if (enviando) return;
+    const actual = carrito[id] || { cantidad: 0, nota: "" };
+    const cantidad = Math.min(20, actual.cantidad + delta);
+    if (cantidad < 1) delete carrito[id];
+    else carrito[id] = { cantidad, nota: actual.nota };
+    carritoCambio();
+    pintar();
+    // Al repintar se pierde el foco: se devuelve al mismo botón (o al de agregar).
+    const botones = [...document.querySelectorAll("[data-producto]")].filter((b) => b.dataset.producto === id);
+    const foco = botones.find((b) => Number(b.dataset.delta) === delta) || botones[0];
+    if (foco) foco.focus({ preventScroll: true });
+  }
+  function control(p) {
+    const cantidad = carrito[p.id] ? carrito[p.id].cantidad : 0;
+    const caja = crear("div", "r-cant" + (cantidad ? " con" : ""));
+    const boton = (signo, delta, etiqueta) => {
+      const b = crear("button", delta > 0 ? "r-btn" : "r-btn claro", signo);
+      b.type = "button";
+      b.setAttribute("aria-label", etiqueta + " " + p.nombre);
+      b.disabled = enviando;
+      b.dataset.producto = p.id;
+      b.dataset.delta = delta;
+      b.onclick = () => cambiar(p.id, delta);
+      return b;
+    };
+    if (cantidad) caja.append(boton("−", -1, "Quitar"), crear("b", "", cantidad));
+    caja.append(boton("+", 1, "Agregar"));
+    return caja;
+  }
+
+  const categorias = [...new Set(D.productos.map((p) => p.categoria))];
+  function pintarMenu() {
+    const vista = $("vista-menu");
+    vista.replaceChildren();
+    categorias.forEach((cat, i) => {
+      const titulo = crear("h2", "r-cat", cat);
+      titulo.id = "cat-" + i;
+      vista.append(titulo);
+      for (const p of D.productos.filter((x) => x.categoria === cat)) {
+        const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado"));
+        const info = crear("div");
+        info.append(crear("h3", "", p.nombre));
+        if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
+        info.append(crear("div", "r-precio", pesos(p.precio)));
+        caja.append(info);
+        if (!p.disponible) caja.append(crear("span", "m-etiqueta", "Agotado"));
+        else if (D.abierto) caja.append(control(p));
+        vista.append(caja);
+      }
+    });
+  }
+  function pintarCarrito() {
+    const vista = $("lineas");
+    vista.replaceChildren();
+    for (const l of lineas()) {
+      const caja = crear("div", "r-caja m-linea");
+      const fila = crear("div", "r-fila");
+      const info = crear("div");
+      info.append(crear("h3", "", l.p.nombre), crear("div", "r-precio", pesos(l.p.precio * l.cantidad)));
+      fila.append(info, control(l.p));
+      const nota = crear("input", "r-campo");
+      nota.maxLength = 140;
+      nota.placeholder = "¿Algún cambio? Ej: sin cebolla";
+      nota.setAttribute("aria-label", "Nota para " + l.p.nombre);
+      nota.value = l.nota;
+      nota.disabled = enviando;
+      nota.style.marginTop = "12px";
+      nota.oninput = () => { carrito[l.p.id].nota = nota.value; carritoCambio(); };
+      caja.append(fila, nota);
+      vista.append(caja);
+    }
+  }
+  function pintar() {
+    const n = lineas().reduce((s, l) => s + l.cantidad, 0);
+    if (!n) enCarrito = false;
+    $("cerrado").hidden = D.abierto;
+    if (D.soloMenu) $("cerrado").textContent = "Este es nuestro menú. Cuando estés listo, haz tu pedido con nuestro equipo.";
+    $("ayudas").hidden = !D.abierto;
+    $("vista-menu").hidden = enCarrito;
+    $("vista-carrito").hidden = !enCarrito;
+    $("volver").disabled = enviando;
+    if (D.mesas) $("mesa-elegida").disabled = enviando;
+    for (const x of document.querySelectorAll("input[name=pago]")) x.disabled = enviando;
+    $("categorias").hidden = enCarrito || categorias.length < 2;
+    $("ordenes").hidden = enCarrito;
+    $("barra").hidden = !D.abierto || !n;
+    $("principal").disabled = enviando;
+    const desde = mesaElegida() ? " desde " + mesaElegida() : "";
+    $("principal-texto").textContent = enviando ? "Enviando…"
+      : !enCarrito ? "Ver pedido (" + n + ")"
+        : (pagoElegido() === D.enLinea ? "Pedir y pagar" : "Enviar pedido") + desde;
+    $("principal-total").textContent = pesos(total());
+    $("total").textContent = pesos(total());
+    $("aviso-cobro").textContent = pagoElegido() === D.enLinea
+      ? (D.demo ? "Esto es una demostración: no se abrirá Wompi ni se cobrará nada."
+        : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
+          : "Te llevaremos a Wompi para pagar. El dinero va directo al restaurante.")
+      : pagoElegido() === D.enlacePago ? "Envía el pedido y verás el enlace para pagar. El restaurante comprobará que llegó el dinero."
+      : pagoElegido() === "Transferencia" && D.medio ? "Envía el pedido y verás los datos para transferir. El restaurante comprobará que llegó el dinero."
+      : D.cobro === "antes" ? "Envía el pedido y paga en la caja. Después empezamos a prepararlo."
+        : "Pagas directamente en el restaurante al final.";
+    if (enCarrito) pintarCarrito(); else pintarMenu();
+  }
+
+  function mensajeEstado(o) {
+    if (o.estado === "cancelado") return "Pedido cancelado. Acércate a la caja.";
+    if (o.estado === "nuevo") {
+      return o.cobro === "antes" && !o.pagado ? "Falta el pago para empezar a prepararlo." : "Recibido. Pronto empezamos a prepararlo.";
+    }
+    if (o.estado === "preparando") return "Lo estamos preparando.";
+    if (o.estado === "listo") return o.entrega === "mesa" ? "¡Listo! Ya te lo llevamos." : "¡Listo! Pasa a recogerlo.";
+    return "Entregado. ¡Buen provecho!";
+  }
+  // [texto, necesita atención]
+  function mensajePago(o) {
+    if (o.devolver) return ["Hay un pago por devolver. Muestra este pedido en la caja.", true];
+    if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : "Pagado", false];
+    if (o.prueba) return ["Pago de prueba aprobado. No es dinero real.", true];
+    if (o.comoPagar) return ["Pago pendiente. El restaurante tiene que comprobar que llegó.", true];
+    if (o.pagoEstado === "iniciado") return ["Esperando a que Wompi confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
+    if (o.estado === "cancelado") return null;
+    if (o.pagoEstado === "fallo") return [o.pagable ? "El pago no se completó. Inténtalo otra vez o paga en la caja." : "El pago no se completó. Paga en la caja.", true];
+    return [o.pagable ? "Pago pendiente" : "Pago pendiente en la caja", false];
+  }
+  // Pagos que Tapin no puede confirmar: muestra los datos y qué hacer después.
+  function datosDePago(o) {
+    const d = o.comoPagar;
+    const caja = crear("div", "m-datos-pago");
+    if (d.tipo === "enlace") {
+      const a = crear("a", "m-pagar", "Abrir " + (d.proveedor === "Otro" ? "enlace de pago" : d.proveedor));
+      a.href = d.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      caja.append(crear("b", "", "Paga exactamente " + pesos(o.total)), a, crear("div", "r-suave", "Se abrirá " + d.dominio));
+    } else {
+      const copiar = crear("button", "r-btn claro", "Copiar");
+      copiar.type = "button";
+      copiar.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(d.numero);
+          copiar.textContent = "Copiado";
+        } catch (_) {
+          copiar.textContent = "Cópialo a mano";
+        }
+        setTimeout(() => { copiar.textContent = "Copiar"; }, 2000);
+      };
+      const fila = crear("div", "r-fila");
+      fila.append(crear("b", "m-numero", d.numero), copiar);
+      caja.append(crear("b", "", "Transfiere exactamente " + pesos(o.total)), crear("div", "r-suave", d.medio + " · A nombre de " + d.titular), fila);
+    }
+    caja.append(crear("div", "r-suave", "Después, muestra el comprobante y el pedido #" + o.numero + " en la caja. Si ya pagaste, no pagues otra vez."));
+    return caja;
+  }
+  let firmaOrdenes = "";
+  function pintarOrdenes() {
+    // Solo se repinta si algo cambió, para no mover el botón de pagar.
+    const visibles = mias.map(({ id }) => estados[id]).filter(Boolean);
+    const firma = JSON.stringify(visibles);
+    if (firma === firmaOrdenes) return;
+    firmaOrdenes = firma;
+    $("ordenes").replaceChildren(...visibles.map((o) => {
+      const caja = crear("section", "r-caja" + (o.estado === "listo" ? " r-listo" : ""));
+      const fila = crear("div", "r-fila");
+      fila.append(crear("b", "", "Pedido #" + o.numero), crear("span", "r-precio", pesos(o.total)));
+      caja.append(fila, crear("div", "r-estado", mensajeEstado(o)));
+      const paso = ["nuevo", "preparando", "listo", "entregado"].indexOf(o.estado);
+      if (paso >= 0) {
+        const pasos = crear("ol", "m-pasos");
+        ["Recibido", "Preparando", "Listo", "Entregado"].forEach((nombre, i) => {
+          const li = crear("li", i <= paso ? "hecho" : "", nombre);
+          if (i === paso) li.setAttribute("aria-current", "step");
+          pasos.append(li);
+        });
+        caja.append(pasos);
+      }
+      caja.append(crear("div", "r-suave", o.items.map((i) => i.cantidad + " × " + i.nombre).join(", ")));
+      const pago = mensajePago(o);
+      if (pago) caja.append(crear("div", "m-estado-pago" + (pago[1] ? " alerta" : ""), pago[0]));
+      if (o.comoPagar) caja.append(datosDePago(o));
+      if (o.pagable) {
+        const a = crear("a", "m-pagar", (o.pagoEstado === "iniciado" ? "Continuar con el pago" : o.pagoEstado === "fallo" ? "Intentar otra vez" : "Pagar en línea")
+          + (D.pruebaPago ? " (PRUEBA)" : "") + " · " + pesos(o.total));
+        a.href = D.base + "/orden/" + o.id + "/pagar";
+        if (o.pagoEstado === "iniciado") {
+          a.onclick = (ev) => { if (!confirm("¿Todavía no terminaste de pagar? Si ya pagaste, espera la confirmación.")) ev.preventDefault(); };
+        }
+        caja.append(a);
+      }
+      if (o.estado === "entregado") {
+        const a = crear("a", "", "¿Cómo te fue? Califícanos");
+        a.href = D.calificar;
+        a.style.cssText = "display:inline-block;margin-top:14px;";
+        caja.append(a);
+      }
+      return caja;
+    }));
+  }
+  const terminada = (o) => o && !o.devolver && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
+  async function actualizarOrdenes() {
+    for (const { id } of [...mias]) {
+      if (terminada(estados[id])) continue;
+      try {
+        const r = await red(D.base + "/orden/" + id);
+        if (r.ok) estados[id] = await r.json();
+        else if (r.status === 404) {
+          mias = mias.filter((x) => x.id !== id);
+          guardar(":ordenes", mias);
+        }
+      } catch (_) { /* sin señal: se reintenta en la próxima vuelta */ }
+    }
+    pintarOrdenes();
+  }
+  async function ciclo() {
+    await actualizarOrdenes();
+    setTimeout(ciclo, 5000);
+  }
+
+  async function enviar() {
+    if (faltaMesa()) return;
+    const nombre = $("nombre").value.trim();
+    if (!nombre) { error("Escribe tu nombre para poder llamarte."); $("nombre").focus(); return; }
+    error("");
+    if (!intento) {
+      intento = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      guardar(":intento", intento);
+      guardar(":mesa", mesaElegida());
+    }
+    const pedido = {
+      intento, nombre, mesa: mesaElegida(), pago: pagoElegido(), total: total(),
+      items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
+    };
+    enviando = true;
+    pintar();
+    try {
+      const r = await red(D.base + "/pedir", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(pedido),
+      });
+      const tipo = r.headers.get("content-type") || "";
+      const datos = tipo.includes("json") ? await r.json() : { error: "Espera unos minutos e inténtalo de nuevo, o acércate a la caja." };
+      if (r.ok) {
+        guardar(":nombre", nombre);
+        mias.unshift({ id: datos.id, t: Date.now() });
+        guardar(":ordenes", mias);
+        estados[datos.id] = datos;
+        for (const id of Object.keys(carrito)) delete carrito[id];
+        carritoCambio();
+        pintarOrdenes();
+        window.scrollTo({ top: 0 });
+        // El pedido ya quedó guardado: si el pago falla, se retoma desde su tarjeta.
+        if (datos.pago === D.enLinea && datos.pagable && !datos.pagoEstado) location.href = D.base + "/orden/" + datos.id + "/pagar";
+      } else {
+        error(datos.error || "No se pudo enviar el pedido.");
+        if (datos.recargar) setTimeout(() => location.reload(), 2500);
+      }
+    } catch (_) {
+      error("No hay conexión. Toca el botón de enviar otra vez: no se va a duplicar.");
+    }
+    enviando = false;
+    pintar();
+  }
+
+  if (D.mesas) {
+    $("mesa-elegida").onchange = () => {
+      error("");
+      // Otra mesa es otro pedido; la misma (tras recargar) sigue sin duplicarse.
+      if (intento && leer(":mesa", "") !== mesaElegida()) carritoCambio();
+      pintar();
+    };
+  }
+  const detalles = {
+    [D.enLinea]: "Con los medios que acepte el restaurante en Wompi",
+    Efectivo: "En la caja del restaurante",
+    Tarjeta: "Con el datáfono del restaurante",
+    [D.enlacePago]: "El restaurante comprueba el pago",
+    Transferencia: D.medio ? D.medio + ". Verás los datos después de pedir" : "Pide los datos en la caja",
+  };
+  const desdeCelular = (p) => p === D.enLinea || p === D.enlacePago || (p === "Transferencia" && !!D.medio);
+  const grupoPagos = [D.pagos.filter(desdeCelular), D.pagos.filter((p) => !desdeCelular(p))];
+  const conTitulos = grupoPagos[0].length > 0 && grupoPagos[1].length > 0;
+  grupoPagos.flat().forEach((p, i) => {
+    if (conTitulos && (i === 0 || i === grupoPagos[0].length)) {
+      $("pagos").append(crear("div", "m-pagos-titulo", i === 0 ? "Desde tu celular" : "En el restaurante"));
+    }
+    const opcion = crear("label", "m-pago");
+    const radio = crear("input");
+    Object.assign(radio, { type: "radio", name: "pago", value: p, checked: i === 0, onchange: pintar });
+    const textos = crear("span");
+    textos.append(crear("b", "", p === D.enLinea ? "Pagar en línea" + (D.pruebaPago ? " (PRUEBA)" : "")
+      : p === D.enlacePago ? (D.proveedor === "Otro" ? "Enlace de pago" : "Pagar con " + D.proveedor) : p), crear("span", "", detalles[p]));
+    opcion.append(radio, textos);
+    $("pagos").append(opcion);
+  });
+  categorias.forEach((cat, i) => {
+    const b = crear("button", "", cat);
+    b.type = "button";
+    b.onclick = () => $("cat-" + i).scrollIntoView({
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+    $("categorias").append(b);
+  });
+  $("nombre").value = leer(":nombre", "");
+  $("volver").onclick = () => { enCarrito = false; error(""); pintar(); };
+  $("principal").onclick = () => {
+    if (enCarrito) return enviar();
+    enCarrito = true;
+    pintar();
+    window.scrollTo({ top: 0 });
+  };
+  for (const b of document.querySelectorAll("[data-aviso]")) {
+    b.onclick = async () => {
+      if (faltaMesa()) return;
+      b.disabled = true;
+      try {
+        const r = await red(D.base + "/aviso", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: b.dataset.aviso, mesa: mesaElegida() }),
+        });
+        $("aviso-ok").textContent = r.ok ? "Listo, ya avisamos." : "No pudimos avisar. Acércate a la caja.";
+      } catch (_) {
+        $("aviso-ok").textContent = "No hay conexión. Acércate a la caja.";
+      }
+      setTimeout(() => { b.disabled = false; }, 5000);
+    };
+  }
+  pintar();
+  ciclo();
+}
+
+function clienteCocina(D) {
+  const $ = (id) => document.getElementById(id);
+  const crear = (tag, clase, contenido) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (contenido != null) el.textContent = contenido;
+    return el;
+  };
+  const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
+  const cabeceras = { "Content-Type": "application/json", "x-cocina-clave": D.clave };
+  const columnas = [
+    ["nuevo", "Nuevos", "Empezar a preparar"],
+    ["preparando", "Preparando", "Marcar listo"],
+    ["listo", "Listos", "Marcar entregado"],
+    ["entregado", "Entregados por cobrar", null],
+  ];
+  let vistos = null; // null = primera carga, para no sonar por lo que ya estaba
+  let audio = null;
+  let ultimo = "";
+  let errorAccion = "";
+  let errorRed = "";
+
+  function pintarError() {
+    const msg = errorRed || errorAccion;
+    $("error").textContent = msg;
+    $("error").hidden = !msg;
+  }
+  function sonar() {
+    if (!audio) return;
+    [0, 0.25, 0.5].forEach((t) => {
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.frequency.value = 880;
+      g.gain.value = 0.3;
+      o.connect(g);
+      g.connect(audio.destination);
+      o.start(audio.currentTime + t);
+      o.stop(audio.currentTime + t + 0.15);
+    });
+  }
+  async function enviar(ruta, cuerpo) {
+    errorAccion = "";
+    try {
+      const r = await fetch(D.base + ruta, { method: "POST", headers: cabeceras, body: JSON.stringify(cuerpo) });
+      if (!r.ok) errorAccion = (await r.json()).error || "No se pudo guardar el cambio.";
+    } catch (_) {
+      errorAccion = "No se guardó el cambio: no hay conexión.";
+    }
+    await cargar();
+  }
+  function boton(etiqueta, clase, alTocar) {
+    const b = crear("button", "r-btn " + clase, etiqueta);
+    b.type = "button";
+    b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
+    return b;
+  }
+  function tarjeta(o, textoAvanzar) {
+    const caja = crear("div", "r-caja");
+    const fila = crear("div", "r-fila");
+    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")));
+    const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
+    caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
+    for (const i of o.items) {
+      caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
+      if (i.nota) caja.append(crear("div", "r-nota", i.nota));
+    }
+    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+      : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
+        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a Wompi"
+          : "Sin pagar (" + o.pago + ")")));
+    const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
+    if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
+    if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    const acciones = crear("div", "r-acciones");
+    const ruta = "/orden/" + o.id;
+    const faltaPago = o.cobro === "antes" && !o.pagado;
+    if (textoAvanzar && !faltaPago) {
+      acciones.append(boton(textoAvanzar, "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
+    }
+    if (!o.pagado) {
+      acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
+        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de Wompi antes de cobrarle. ¿Marcar como pagado?")) return;
+        if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        await enviar(ruta, { accion: "pagar" });
+      }));
+    }
+    if (textoAvanzar) {
+      acciones.append(boton("Cancelar", "rojo", async () => {
+        const pregunta = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : o.pagoEstado === "iniciado" ? " El cliente empezó un pago en línea. Si se aprueba, te avisaremos para que lo devuelvas." : "");
+        if (confirm(pregunta)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
+      }));
+    }
+    caja.append(acciones);
+    return caja;
+  }
+  function pintar(datos) {
+    const devoluciones = datos.ordenes.filter((o) => o.devolver).map((o) => {
+      const caja = crear("div", "r-caja r-devolver r-fila");
+      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de Wompi. Transacción: " + (o.pagoTx || "búscala en Wompi")),
+        boton("Ya lo devolví", "claro", async () => {
+          if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar("/orden/" + o.id, { accion: "devuelto" });
+        }));
+      return caja;
+    });
+    $("avisos").replaceChildren(...devoluciones, ...datos.avisos.map((a) => {
+      const caja = crear("div", "r-caja r-aviso r-fila");
+      caja.append(crear("b", "", a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
+        boton("Atendido", "claro", () => enviar("/aviso/" + a.id, {})));
+      return caja;
+    }));
+    $("columnas").replaceChildren(...columnas.map(([estado, titulo, avanzar]) => {
+      const col = crear("section");
+      const lista = datos.ordenes.filter((o) => o.estado === estado && !(estado === "entregado" && o.pagado));
+      col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
+      if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
+      col.append(...lista.map((o) => tarjeta(o, avanzar)));
+      return col;
+    }));
+  }
+  async function cargar() {
+    try {
+      const r = await fetch(D.base + "/datos", { headers: cabeceras });
+      if (r.status === 401) errorRed = "Este enlace de cocina ya no es válido. Pídele el nuevo al dueño.";
+      else if (!r.ok) errorRed = "El servidor tuvo un problema. Puede que falten pedidos en esta pantalla.";
+      else {
+        const datos = await r.json();
+        errorRed = "";
+        // También suena cuando se confirma un pago o aparece una devolución.
+        const ids = [...datos.ordenes, ...datos.avisos].map((x) => x.id + (x.pagoTx ? "-pago" : "") + (x.devolver ? "-devolver" : ""));
+        if (vistos && ids.some((id) => !vistos.has(id))) sonar();
+        vistos = new Set(ids);
+        // Solo se repinta si algo cambió, para no mover botones bajo el dedo.
+        const firma = JSON.stringify(datos);
+        if (firma !== ultimo) { ultimo = firma; pintar(datos); }
+      }
+    } catch (_) {
+      errorRed = "SIN CONEXIÓN: no están entrando pedidos nuevos a esta pantalla. Revisa el internet.";
+    }
+    pintarError();
+  }
+  async function ciclo() {
+    await cargar();
+    setTimeout(ciclo, 4000);
+  }
+  $("sonido").onclick = async () => {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    await audio.resume();
+    sonar();
+    $("sonido").textContent = "Sonido activado";
+  };
+  ciclo();
+}
+
+// Lee un precio en COP. Uno o dos decimales son miles abreviados, como se
+// escriben en los menús: "75.5" = 75500. Devuelve null si no es un precio.
+function leerPrecioCOP(v) {
+  if (typeof v !== "string") return null;
+  const n = v.replace(/cop|pesos|\$|\s/gi, "");
+  let valor = null;
+  if (/^\d{1,3}[.,]\d{1,2}$/.test(n)) {
+    const [miles, resto] = n.split(/[.,]/);
+    valor = Number(miles + resto.padEnd(3, "0"));
+  } else {
+    const entero = n.replace(/[.,]00$/, "");
+    if (/^(\d{1,3}([.,]\d{3})+|\d{1,8})$/.test(entero)) valor = Number(entero.replace(/[.,]/g, ""));
+  }
+  return valor !== null && valor <= 10000000 ? valor : null;
+}
+
+// Convierte un menú pegado en productos. Nunca adivina un precio: si no está
+// claro, lo deja vacío (null) con un aviso para que lo revise una persona.
+function leerMenuPegado(entrada) {
+  const MINIMO = 1000; // "8" puede ser miles o una cantidad; "350", mililitros
+  const limpio = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  const sinTilde = (v) => limpio(v).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  function aPrecio(v) {
+    const valor = leerPrecioCOP(limpio(v));
+    return valor !== null && valor >= MINIMO ? valor : null;
+  }
+  // "75.5" se lee como $75.500, pero se dice: también podría ser un tamaño.
+  function notaDe(v, precio) {
+    const corto = limpio(v).replace(/cop|pesos|\$|\s/gi, "");
+    return precio !== null && /^\d{1,3}[.,]\d{1,2}$/.test(corto) ? "Leímos " + corto + " como $" + precio.toLocaleString("es-CO") : "";
+  }
+  const productos = [];
+  let categoria = "Menú";
+  let columnas = null;
+  function agregar(cat, nombre, descripcion, precio, aviso, nota) {
+    productos.push({
+      categoria: limpio(cat).slice(0, 40) || categoria, nombre: limpio(nombre).slice(0, 80),
+      descripcion: limpio(descripcion).slice(0, 200), precio, aviso: aviso || "", nota: nota || "",
+    });
+  }
+
+  for (const original of String(entrada).split(/\r?\n/)) {
+    if (!original.trim()) continue;
+
+    // Filas copiadas de Excel: columnas separadas por tabulaciones.
+    const celdas = original.split("\t").map(limpio);
+    if (celdas.filter(Boolean).length > 1) {
+      const titulos = celdas.map(sinTilde);
+      if (titulos.some((x) => x === "precio" || x === "valor")) {
+        const buscar = (...nombres) => titulos.findIndex((x) => nombres.includes(x));
+        columnas = {
+          categoria: buscar("categoria", "seccion"), nombre: buscar("nombre", "producto", "plato"),
+          descripcion: buscar("descripcion", "detalle", "ingredientes"), precio: buscar("precio", "valor"),
+        };
+        if (columnas.nombre < 0) columnas = null;
+        continue;
+      }
+      let cat, nombre, descripcion, celdaPrecio;
+      if (columnas) {
+        const celda = (c) => (columnas[c] < 0 ? "" : celdas[columnas[c]] || "");
+        [cat, nombre, descripcion, celdaPrecio] = ["categoria", "nombre", "descripcion", "precio"].map(celda);
+      } else {
+        while (celdas.length && !celdas[celdas.length - 1]) celdas.pop();
+        let i = celdas.findIndex((c, k) => k > 0 && aPrecio(c) !== null);
+        if (i < 0) i = celdas.length - 1;
+        const antes = celdas.slice(0, i);
+        celdaPrecio = celdas[i];
+        if (antes.length === 1) antes.unshift("");
+        [cat, nombre] = antes;
+        descripcion = [...antes.slice(2), ...celdas.slice(i + 1)].filter(Boolean).join(" ");
+      }
+      if (cat) categoria = cat.slice(0, 40);
+      const precio = aPrecio(celdaPrecio);
+      agregar(cat, nombre, descripcion, precio, precio === null ? "Revisa el precio" : "", notaDe(celdaPrecio, precio));
+      continue;
+    }
+
+    const linea = limpio(original).replace(/^[•·*\-–—]+\s*/, "");
+    if (!linea) continue;
+    // Un PDF puede copiarse todo en una línea. No se analiza (sería muy lento)
+    // ni se recorta en silencio: se pide separarla.
+    if (linea.length > 300) {
+      agregar("", linea, "", null, "Esta línea es muy larga: sepárala en un producto por línea y vuelve a revisar");
+      continue;
+    }
+    const r = linea.match(/^(.*?)[\s.:·…\-–—|]*\$?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?|\d+(?:[.,]\d{1,2})?)\s*(?:cop|pesos)?$/i);
+    if (r && limpio(r[1])) {
+      const varios = /\d{1,3}[.,]\d{3}|\$|\d{4,}/.test(r[1]);
+      const precio = varios ? null : aPrecio(r[2]);
+      const partes = r[1].match(/^(.+?)(?:\s+[-–—|]\s+|:\s+)(.+)$/);
+      agregar("", varios || !partes ? r[1] : partes[1], varios || !partes ? "" : partes[2], precio,
+        varios ? "Parece tener varios precios: crea un producto por cada uno" : precio === null ? "Revisa el precio" : "", notaDe(r[2], precio));
+      continue;
+    }
+    // Números sueltos ("8 mil", "12k", "20.000 / 35.000 grande"): no es una categoría.
+    if (/\$|\d{1,3}[.,]\d{3}|\d\s*(k|mil)\b/i.test(linea)) {
+      agregar("", linea, "", null, "Revisa el nombre y el precio");
+      continue;
+    }
+    // Sin precio: una frase larga o en minúscula describe el producto anterior;
+    // lo demás es el título de una categoría.
+    const anterior = productos[productos.length - 1];
+    if (anterior && !anterior.descripcion && (linea.length > 40 || /^[a-záéíóúñ(]/.test(linea) || /\.$/.test(linea))) {
+      anterior.descripcion = linea.slice(0, 200);
+    } else {
+      categoria = limpio(linea.replace(/[:\s]+$/, "")).slice(0, 40);
+    }
+  }
+  return productos;
+}
+
+function clientePanel(D) {
+  const $ = (id) => document.getElementById(id);
+  const secciones = [...document.querySelectorAll("[data-seccion]")];
+  function mostrarSeccion(mover) {
+    const pedida = location.hash.slice(1);
+    const actual = secciones.some((s) => s.id === pedida) ? pedida : D.inicial;
+    for (const s of secciones) s.hidden = s.id !== actual;
+    for (const a of document.querySelectorAll(".p-nav a")) {
+      if (a.hash === "#" + actual) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    }
+    if (mover && pedida === actual) document.querySelector(".p-nav").scrollIntoView({ block: "start" });
+  }
+  addEventListener("hashchange", () => mostrarSeccion(true));
+  mostrarSeccion(true);
+  // Recuerda las categorías abiertas, para seguir ahí después de guardar.
+  const CLAVE = "tapin-categorias:" + location.pathname;
+  let abiertas = [];
+  try { abiertas = JSON.parse(sessionStorage.getItem(CLAVE)) || []; } catch (_) {}
+  const grupos = [...document.querySelectorAll("[data-recordar]")];
+  for (const g of grupos) {
+    g.open = abiertas.includes(g.dataset.recordar);
+    g.addEventListener("toggle", () => {
+      try { sessionStorage.setItem(CLAVE, JSON.stringify(grupos.filter((x) => x.open).map((x) => x.dataset.recordar))); } catch (_) {}
+    });
+  }
+  const crear = (tag, clase, contenido) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (contenido != null) el.textContent = contenido;
+    return el;
+  };
+  const clave = (p) => (p.categoria.trim() + "\n" + p.nombre.trim()).toLowerCase();
+  const actuales = new Map(D.actuales.map((p) => [clave(p), p]));
+  for (const campo of document.querySelectorAll("[data-precio]")) {
+    const ver = campo.closest("form").querySelector("[data-precio-ver]");
+    const mostrar = () => {
+      const valor = leerPrecioCOP(campo.value);
+      ver.textContent = !campo.value.trim() ? "" : valor === null ? "Escribe un precio válido" : "Tus clientes verán: $" + valor.toLocaleString("es-CO");
+      campo.setCustomValidity(campo.value.trim() && valor === null ? "Escribe un precio válido" : "");
+    };
+    campo.oninput = mostrar;
+    mostrar();
+  }
+  const error = (msg) => { $("imp-error").textContent = msg || ""; $("imp-error").hidden = !msg; };
+  let filas = [];
+
+  function revisar() {
+    const veces = new Map();
+    for (const f of filas) veces.set(clave(f.p), (veces.get(clave(f.p)) || 0) + 1);
+    let pendientes = 0;
+    for (const { p, caja, nota } of filas) {
+      let problema = "";
+      if (!p.nombre.trim() || !p.categoria.trim()) problema = "Falta el nombre o la categoría";
+      else if (leerPrecioCOP(p.precio) === null) problema = p.aviso || "Escribe un precio válido";
+      else if (veces.get(clave(p)) > 1) problema = "Está repetido";
+      const actual = actuales.get(clave(p));
+      const precio = leerPrecioCOP(p.precio);
+      nota.textContent = problema || (!actual ? "Nuevo: $" + precio.toLocaleString("es-CO")
+        : actual.precio === precio ? "Ya existe con el mismo precio"
+          : "Actualiza el precio: $" + actual.precio.toLocaleString("es-CO") + " → $" + precio.toLocaleString("es-CO")) + (p.nota ? ". " + p.nota : "");
+      caja.classList.toggle("revisar", !!problema);
+      if (problema) pendientes++;
+    }
+    $("imp-resumen").textContent = filas.length + (filas.length === 1 ? " producto" : " productos")
+      + (pendientes ? " · " + pendientes + " por revisar" : " · Todo listo");
+    $("imp-guardar").disabled = !filas.length || pendientes > 0 || filas.length > D.maximo;
+    error(filas.length > D.maximo ? "Puedes guardar hasta " + D.maximo + " productos a la vez. Quita algunos y súbelos después." : "");
+  }
+  function agregarFila(producto) {
+    const p = { ...producto, precio: producto.precio === null ? "" : String(producto.precio) };
+    const caja = crear("div", "imp-fila");
+    const fila = { p, caja, nota: crear("span", "r-nota-imp") };
+    const cabeza = crear("div", "r-fila");
+    const quitar = crear("button", "r-btn claro", "Quitar");
+    quitar.type = "button";
+    quitar.onclick = () => {
+      filas = filas.filter((x) => x !== fila);
+      caja.remove();
+      revisar();
+    };
+    cabeza.append(fila.nota, quitar);
+    caja.append(cabeza);
+    for (const [campo, titulo, maximo] of [["nombre", "Nombre", 80], ["precio", "Precio en COP (75.5 = $75.500)", 14], ["categoria", "Categoría", 40], ["descripcion", "Descripción", 200]]) {
+      const etiqueta = crear("label", "", titulo);
+      const entrada = crear("input", "r-campo");
+      entrada.maxLength = maximo;
+      entrada.value = p[campo];
+      if (campo === "precio") entrada.inputMode = "decimal";
+      entrada.oninput = () => {
+        p[campo] = entrada.value.trim();
+        if (campo === "precio") p.nota = ""; // ya lo corrigió una persona
+        revisar();
+      };
+      etiqueta.append(entrada);
+      caja.append(etiqueta);
+    }
+    filas.push(fila);
+    $("imp-filas").append(caja);
+  }
+  $("imp-leer").onclick = () => {
+    const productos = leerMenuPegado($("imp-texto").value);
+    if (!productos.length) return error("No encontramos productos. Pon cada producto con su precio en una línea.");
+    filas = [];
+    $("imp-filas").replaceChildren();
+    productos.forEach(agregarFila);
+    $("imp-revision").hidden = false;
+    revisar();
+    $("imp-resumen").focus();
+  };
+  $("imp-guardar").onclick = async () => {
+    $("imp-guardar").disabled = true;
+    try {
+      const r = await fetch(D.guardar, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ productos: filas.map(({ p }) => ({ categoria: p.categoria, nombre: p.nombre, descripcion: p.descripcion, precio: p.precio })) }),
+      });
+      if (r.ok) {
+        history.replaceState(null, "", "#menu");
+        return location.reload();
+      }
+      const tipo = r.headers.get("content-type") || "";
+      error(tipo.includes("json") ? (await r.json()).error : "No se pudo guardar. Vuelve a entrar a tu panel e inténtalo de nuevo.");
+    } catch (_) {
+      error("No hay conexión. Tu lista sigue aquí: inténtalo de nuevo.");
+    }
+    $("imp-guardar").disabled = false;
+  };
+
+  for (const f of document.querySelectorAll("[data-confirmar]")) {
+    f.addEventListener("submit", (ev) => { if (!confirm(f.dataset.confirmar)) ev.preventDefault(); });
+  }
+  for (const b of document.querySelectorAll("[data-copiar]")) {
+    b.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.copiar);
+        b.textContent = "Copiado";
+      } catch (_) {
+        b.previousElementSibling.select();
+        b.textContent = "Cópialo a mano";
+      }
+      setTimeout(() => { b.textContent = "Copiar"; }, 2000);
+    });
+  }
+}
+
+module.exports.leerMenuPegado = leerMenuPegado; // para las pruebas
+module.exports.leerPrecioCOP = leerPrecioCOP;

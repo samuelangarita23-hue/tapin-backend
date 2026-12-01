@@ -3478,6 +3478,13 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
                       border:1.5px solid ${MARCA.borde};border-radius:100px;padding:8px 16px;text-decoration:none;">
               Cambiar mi clave
             </a>
+            ${adminSesionValida(req) || pedidosRestaurante.habilitado(slug) ? `
+            <a href="/mi-panel/${slug}/restaurante?key=${req.query.key}"
+               style="font-size:0.76rem;font-weight:700;color:${MARCA.verdeOscuro};background:#fff;
+                      border:1.5px solid ${MARCA.borde};border-radius:100px;padding:8px 16px;text-decoration:none;">
+              Menú y pedidos
+            </a>
+            ` : ""}
             ${fs.existsSync(path.join(ACTAS_FIRMADAS_DIR, `${slug}.pdf`)) ? `
             <a href="/entrega/${slug}/firmada.pdf?key=${req.query.key}"
                style="font-size:0.76rem;font-weight:700;color:${MARCA.verdeOscuro};background:#fff;
@@ -5784,7 +5791,7 @@ app.get("/respaldo", limitarIntentosAdmin, (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.status(401).send("No autorizado. Agrega ?key=TU_CLAVE a la URL.");
   }
-  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json"];
+  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "restaurantes.json", "comandas.json"];
   const respaldo = { generadoEl: new Date().toISOString() };
   for (const archivo of archivos) {
     const ruta = path.join(DATA_DIR, archivo);
@@ -5812,7 +5819,7 @@ app.get("/respaldo-correo", limitarIntentosAdmin, async (req, res) => {
   if (!destino) {
     return res.status(400).send("Falta a quién mandarlo — agrega &a=tu@correo.com o configura ADMIN_EMAIL/EMAIL_USER en Render.");
   }
-  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json"];
+  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "restaurantes.json", "comandas.json"];
   const respaldo = { generadoEl: new Date().toISOString() };
   for (const archivo of archivos) {
     const ruta = path.join(DATA_DIR, archivo);
@@ -5979,13 +5986,14 @@ app.get("/conoce", (req, res) => {
             <a href="#como-funciona">Cómo funciona</a>
             <a href="#beneficios">Beneficios</a>
             <a href="#precios">Precios</a>
+            <a href="/#menus">Menús y pedidos</a>
             <a class="site-order" href="/pedido">Pedir tarjeta</a>
           </nav>
         </header>
         <div class="hero">
           <div>${logoSvg("#FFFFFF", 34)}</div>
-          <h1>Así funciona Tapin</h1>
-          <p>Tarjeta NFC para negocios en Colombia que convierte cada visita en una reseña de Google en segundos — la forma más simple de aumentar las reseñas de Google de tu negocio y cuidar tu reputación online, sin arriesgarte a que una calificación negativa se publique.</p>
+          <h1>Así funcionan las reseñas con Tapin</h1>
+          <p>Tarjeta NFC para negocios en Colombia que convierte cada visita en una reseña de Google en segundos — la forma más simple de aumentar las reseñas de Google de tu negocio y conocer mejor tu actividad.</p>
 
           <div class="tarjeta-wrap">
             <div class="tarjeta-nfc">
@@ -6026,7 +6034,7 @@ app.get("/conoce", (req, res) => {
             <b>Consejo clave:</b> los datos de Tapin son tan buenos como la cantidad de gente que use la tarjeta. Si solo la usa 1 de cada 10 clientes, lo que ves en tu panel no representa lo que realmente pasa en tu negocio. Anímala con todos — en caja, en la mesa, al despedirte — para que tus estadísticas reflejen la realidad, no solo a los clientes más entusiastas.
           </div>
 
-          <div class="seccion-titulo" id="beneficios">Qué incluye tu tarjeta</div>
+          <div class="seccion-titulo" id="beneficios">Qué incluye tu tarjeta de reseñas</div>
           <div class="planes">
             <div class="plan pro" style="max-width:420px;margin:0 auto;">
               <div class="plan-nombre">Pago único</div>
@@ -6063,6 +6071,8 @@ app.get("/conoce", (req, res) => {
           <div class="nota">
             <b>Sobre las reseñas:</b> más volumen de reseñas totales, buenas y malas, es lo que Google y tus clientes realmente valoran — un perfil con solo reseñas positivas suele generar desconfianza. Tapin te ayuda a que más clientes lleguen a dejar su reseña, y tu panel te da las estadísticas para saber cuándo y por qué sube o baja tu actividad.
           </div>
+
+          <div class="nota"><b>¿Tienes un restaurante o cafetería?</b> Tapin también ofrece menús digitales y pedidos desde la mesa. <a href="/#menus">Conoce los menús y pedidos →</a></div>
 
           <a class="cta" href="/pedido">Pedir mi tarjeta Tapin →</a>
         </main>
@@ -7276,18 +7286,18 @@ app.get("/", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Tapin — Convierte cada visita en una reseña de Google</title>
-        <meta name="description" content="Tapin: tarjeta NFC para negocios en Colombia que aumenta las reseñas de Google en segundos. Estadísticas y reportes automáticos incluidos para gestionar tu reputación online.">
+        <title>Tapin — Reseñas de Google, menús y pedidos con un toque</title>
+        <meta name="description" content="Tapin ayuda a los negocios en Colombia a conseguir más reseñas en Google y, en restaurantes y cafeterías, a mostrar su menú y recibir pedidos desde la mesa.">
         <meta name="google-site-verification" content="H7LUjIzom1urhBIS-T8yWBsUl1T2-o6NBbVAiEZf-Nw" />
         <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d432b'/%3E%3Ctext x='32' y='46' text-anchor='middle' font-family='Arial,sans-serif' font-size='42' font-weight='700' fill='%23fbf6e9'%3ET%3C/text%3E%3C/svg%3E">
-        <meta property="og:title" content="Tapin — Convierte cada visita en una reseña de Google">
-        <meta property="og:description" content="Tarjeta NFC para negocios en Colombia: aumenta tus reseñas de Google y gestiona tu reputación online con estadísticas y reportes automáticos.">
+        <meta property="og:title" content="Tapin — Reseñas de Google, menús y pedidos con un toque">
+        <meta property="og:description" content="Tapin ayuda a los negocios en Colombia a conseguir más reseñas en Google y, en restaurantes y cafeterías, a mostrar su menú y recibir pedidos desde la mesa.">
         <meta property="og:type" content="website">
         <meta property="og:url" content="https://tapincol.com">
         <meta property="og:locale" content="es_CO">
         <meta name="twitter:card" content="summary">
-        <meta name="twitter:title" content="Tapin — Convierte cada visita en una reseña de Google">
-        <meta name="twitter:description" content="Tarjeta NFC para negocios: un toque y tus clientes te dejan reseña en Google.">
+        <meta name="twitter:title" content="Tapin — Reseñas de Google, menús y pedidos con un toque">
+        <meta name="twitter:description" content="Reseñas de Google, menús digitales y pedidos desde la mesa para tu negocio.">
         <link rel="canonical" href="https://tapincol.com">
         <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
         <style>
@@ -7313,7 +7323,7 @@ app.get("/", (req, res) => {
           .hero-cta-main{background:var(--gold);color:var(--ink);box-shadow:0 14px 26px rgba(232,166,35,.3);}
           .hero-cta-alt{border:1.5px solid rgba(255,255,255,.5);color:#fff;}
 
-          .tarjeta-wrap{margin:52px auto 8px;height:230px;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;}
+          .tarjeta-wrap{margin:52px auto 8px;height:230px;display:flex;align-items:center;justify-content:center;gap:34px;position:relative;z-index:1;}
           .tarjeta-nfc{width:210px;height:210px;border-radius:22px;position:relative;background:#FFFFFF;box-shadow:0 30px 60px rgba(0,0,0,0.4), 0 0 0 1px rgba(255,255,255,0.08);animation:flotar 4.5s ease-in-out infinite;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;}
           .tarjeta-logo{position:absolute;top:18px;left:22px;font-size:1.05rem;font-weight:800;letter-spacing:-0.02em;color:${MARCA.texto};}
           .tarjeta-nfc-icono{position:absolute;top:18px;right:20px;width:22px;height:22px;opacity:0.7;}
@@ -7327,6 +7337,10 @@ app.get("/", (req, res) => {
           .tarjeta-estrellas{color:${MARCA.oro};font-size:1.05rem;letter-spacing:2px;margin:6px 0 8px;}
           .tarjeta-texto{font-size:0.68rem;color:${MARCA.textoSuave};text-align:center;line-height:1.3;margin-bottom:10px;}
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
+          .tarjeta-menu{animation-delay:-2.2s;}
+          .tarjeta-menu-titulo{font-family:'Playfair Display',Georgia,serif;font-size:1.5rem;font-weight:700;color:${MARCA.verdeOscuro};margin:18px 0 8px;}
+          .tarjeta-menu-linea{width:100%;display:flex;justify-content:space-between;font-size:.72rem;color:${MARCA.texto};padding:4px 0;border-bottom:1px solid ${MARCA.borde};}
+          .tarjeta-menu .tarjeta-texto{margin:12px 0 0;}
           @keyframes flotar{0%{transform:translateY(0) rotate(-4deg);}50%{transform:translateY(-16px) rotate(2deg);}100%{transform:translateY(0) rotate(-4deg);}}
           @media (prefers-reduced-motion: reduce){.tarjeta-nfc{animation:none;}}
 
@@ -7340,8 +7354,19 @@ app.get("/", (req, res) => {
           .seccion-titulo{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2.2rem,4vw,3.4rem);line-height:1.03;letter-spacing:-.05em;text-align:center;margin:0 0 16px;color:var(--ink);}
           .seccion-sub{text-align:center;color:var(--muted);max-width:560px;margin:0 auto 50px;font-size:1rem;}
 
-          #como-funciona,#accesos,#precios,.faq{padding:68px 40px;border-radius:34px;margin-bottom:76px;}
-          #como-funciona,#precios{background:rgba(255,255,255,.42);border:1px solid rgba(222,220,204,.75);}
+          #como-funciona,#menus,#accesos,#precios,.faq{padding:68px 40px;border-radius:34px;margin-bottom:76px;}
+          html.tapin-dark body .acceso-2{background:#1b5139!important;color:#f4faf6!important;}
+          .servicios{margin-bottom:110px;}
+          .servicios .plan{display:flex;flex-direction:column;}
+          .servicios h3{font-family:'Playfair Display',Georgia,serif;font-size:1.65rem;margin:10px 0 8px;color:var(--ink);}
+          .servicios .plan>p{color:var(--muted);margin:0 0 20px;}
+          .servicios .plan>a{margin-top:auto;font-weight:800;color:var(--forest);text-decoration:none;}
+          html.tapin-dark body .servicios .plan>a{color:#ffdc7a;}
+          .menus-opciones{font-family:'Playfair Display',Georgia,serif;font-size:1.65rem;text-align:center;margin:44px 0 22px;}
+          #menus .hero-cta-alt{border-color:var(--forest);color:var(--forest);}
+          html.tapin-dark #menus .hero-cta-alt{border-color:#ffdc7a;color:#ffdc7a;}
+          html.tapin-dark body[data-tapin-page="principal"] #menus{background:rgba(27,81,57,.62)!important;border:1px solid #5c8a70!important;}
+          #como-funciona,#menus,#precios{background:rgba(255,255,255,.42);border:1px solid rgba(222,220,204,.75);}
           #accesos{background:rgba(232,239,230,.62);border:1px solid rgba(202,218,202,.8);}
           .faq{background:rgba(247,239,214,.58);border:1px solid rgba(226,208,158,.7);max-width:none;}
           #accesos .accesos{margin-bottom:0;}
@@ -7362,7 +7387,7 @@ app.get("/", (req, res) => {
           .paso h3{font-family:'Playfair Display',Georgia,serif;font-size:1.25rem;margin:0 0 8px;color:var(--ink);}
           .paso p{font-size:.88rem;color:var(--muted);line-height:1.55;margin:0;}
 
-          .accesos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:1fr;gap:18px;margin-bottom:110px;align-items:stretch;}
+          .accesos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:18px;margin-bottom:110px;align-items:stretch;}
           .acceso{border-radius:24px;padding:32px 28px;text-decoration:none;color:var(--ink);position:relative;overflow:hidden;box-shadow:0 14px 28px rgba(9,49,30,.08);transition:transform .2s ease,box-shadow .2s ease;min-height:240px;height:100%;display:flex;flex-direction:column;align-self:stretch;}
           .acceso:hover{transform:translateY(-6px);box-shadow:0 22px 40px rgba(9,49,30,.16);}
           .acceso-1{background:linear-gradient(135deg,#0a3e29,#146542);color:#fff;}
@@ -7428,8 +7453,16 @@ app.get("/", (req, res) => {
             .site-nav a:not(.site-order){display:none;}
             .site-order{padding:10px 15px;}
             .hero h1{font-size:2.4rem;}
+            .tarjeta-wrap{gap:14px;}
+            .tarjeta-nfc{width:150px;height:190px;padding:14px;}
+            .tarjeta-nfc .tarjeta-logo{top:14px;left:14px;}
+            .tarjeta-nfc .tarjeta-nfc-icono{top:12px;right:12px;}
+            .tarjeta-nfc .tarjeta-google{font-size:1.3rem;}
+            .tarjeta-menu-titulo{font-size:1.25rem;}
+            .tarjeta-menu-linea{font-size:.64rem;}
+            .servicios{margin-bottom:60px;}
             .contenido{padding:60px 20px;}
-            #como-funciona,#accesos,#precios,.faq{padding:46px 20px;border-radius:24px;margin-bottom:48px;}
+            #como-funciona,#menus,#accesos,#precios,.faq{padding:46px 20px;border-radius:24px;margin-bottom:48px;}
             .stats-strip{grid-template-columns:1fr;}
             .stats-strip div{border-right:none;border-bottom:1px solid var(--line);}
             .stats-strip div:last-child{border-bottom:none;}
@@ -7437,7 +7470,7 @@ app.get("/", (req, res) => {
             .flujo{padding:28px 20px;}
             .planes,.precios-grid{flex-direction:column;}
             .site-footer{flex-direction:column;}
-            .site-footer span:last-child{display:flex;gap:16px;margin-top:6px;}
+            .site-footer span:last-child{display:flex;flex-wrap:wrap;gap:16px;margin-top:6px;}
           }
         </style>
       </head>
@@ -7445,7 +7478,8 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#como-funciona">Cómo funciona</a>
+            <a href="#como-funciona">Reseñas</a>
+            <a href="#menus">Menús y pedidos</a>
             <a href="#accesos">Accesos</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
@@ -7455,11 +7489,11 @@ app.get("/", (req, res) => {
 
         <div class="hero">
           <div class="hero-kicker">HECHO EN COLOMBIA · SIN COMPLICACIONES · SIN FRICCIÓN</div>
-          <h1>Más reseñas. Mejor reputación.</h1>
-          <p>Tapin convierte cada visita a tu negocio en una reseña de Google. El cliente acerca su celular a tu tarjeta y listo.</p>
+          <h1>Un toque. Más para tu negocio.</h1>
+          <p>Consigue más reseñas en Google y, si tienes un restaurante o cafetería, muestra tu menú y recibe pedidos desde la mesa. Tus clientes solo usan su celular.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="/pedido">Pedir mi tarjeta →</a>
-            <a class="hero-cta-alt" href="#como-funciona">Ver cómo funciona</a>
+            <a class="hero-cta-main" href="#servicios">Ver los dos servicios</a>
+            <a class="hero-cta-alt" href="/demo-menu">Probar el menú</a>
           </div>
           <div class="tarjeta-wrap">
             <div class="tarjeta-nfc">
@@ -7479,22 +7513,48 @@ app.get("/", (req, res) => {
                 <path d="M22 3C23.5 4.5 24.3 6.4 24.3 8.5" stroke="${MARCA.oro}" stroke-width="1.4" stroke-linecap="round" opacity="0.5"/>
               </svg>
             </div>
+            <div class="tarjeta-nfc tarjeta-menu">
+              <div class="tarjeta-logo">${logoSvg(MARCA.texto, 16)}</div>
+              <div class="tarjeta-menu-titulo">Menú</div>
+              <div class="tarjeta-menu-linea"><span>Capuchino</span><span>$8.500</span></div>
+              <div class="tarjeta-menu-linea"><span>Croissant</span><span>$11.000</span></div>
+              <div class="tarjeta-texto">Mira el menú<br>y pide desde tu mesa</div>
+            </div>
           </div>
         </div>
 
         <div class="contenido">
           <div class="stats-strip">
-            <div><strong>Sin complicaciones</strong><span>Funciona desde cualquier celular</span></div>
-            <div><strong>1 toque</strong><span>Para abrir tu enlace de reseñas</span></div>
-            <div><strong>En segundos</strong><span>Listo para usar al recibirlo</span></div>
+            <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
+            <div><strong>Desde el celular</strong><span>Para dejar una reseña o abrir el menú</span></div>
+            <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
+          </div>
+
+          <div class="servicios" id="servicios">
+            <div class="seccion-titulo">Dos servicios para tu negocio</div>
+            <div class="seccion-sub">Usa el que necesite tu negocio, o los dos.</div>
+            <div class="planes">
+              <div class="plan">
+                <div class="plan-nombre">Para todo tipo de negocio</div>
+                <h3>Reseñas de Google</h3>
+                <p>Tus clientes llegan directo a dejar su reseña, y tú ves la actividad de tu tarjeta en un panel.</p>
+                <a href="#como-funciona">Ver cómo funcionan las reseñas →</a>
+              </div>
+              <div class="plan">
+                <div class="plan-nombre">Para restaurantes y cafeterías</div>
+                <h3>Menús y pedidos</h3>
+                <p>Tus clientes ven el menú y, si quieres, piden desde la mesa. Los pedidos llegan directo a la cocina.</p>
+                <a href="#menus">Ver cómo funcionan los menús →</a>
+              </div>
+            </div>
           </div>
 
           <div id="como-funciona">
-            <div class="seccion-titulo">Así funciona Tapin</div>
-            <div class="seccion-sub">Todo incluido en tu tarjeta — el cliente toca y va directo a Google, y tú ves todas las estadísticas desde tu panel.</div>
+            <div class="seccion-titulo">Así funcionan las reseñas</div>
+            <div class="seccion-sub">Todo incluido en tu tarjeta de reseñas — el cliente toca y va directo a Google, y tú ves todas las estadísticas desde tu panel.</div>
 
             <div class="flujo flujo-pro">
-              <div class="flujo-cabecera"><h3>Con tu tarjeta Tapin</h3></div>
+              <div class="flujo-cabecera"><h3>Con tu tarjeta de reseñas</h3></div>
               <p class="flujo-descripcion">El cliente toca la tarjeta y va directo a dejar su reseña en Google — sin pasos de por medio. Mientras tanto, tú ves todas las estadísticas de tu negocio desde tu panel.</p>
               <div class="pasos">
                 <div class="paso"><div class="paso-num">1</div><h3>Recibe tu código</h3><p>Tu código de activación llega con tu pedido para que puedas comenzar fácilmente.</p></div>
@@ -7506,11 +7566,34 @@ app.get("/", (req, res) => {
             </div>
           </div>
 
+          <div id="menus">
+            <div class="seccion-titulo">Menús y pedidos desde la mesa</div>
+            <div class="seccion-sub">Para restaurantes y cafeterías: muestra tu menú o deja que tus clientes pidan desde su celular, sin esperar a que les tomen la orden.</div>
+            <div class="pasos">
+              <div class="paso"><div class="paso-num">1</div><h3>Abre el menú</h3><p>El cliente usa un QR o un enlace desde su celular, sin instalar nada. Según el enlace, la mesa ya viene incluida o la elige el cliente.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide a su gusto</h3><p>Elige los productos, agrega notas como “sin cebolla” y envía el pedido.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Llega a la cocina</h3><p>El pedido aparece en una tablet o computador, con el número de pedido y la mesa.</p></div>
+              <div class="paso"><div class="paso-num">4</div><h3>Sabe cuándo está listo</h3><p>El cliente sigue su pedido. Tú decides si lo recoge en la barra o se lo llevan a la mesa.</p></div>
+              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de Wompi.</p></div>
+            </div>
+            <h3 class="menus-opciones">Elige la opción que necesita tu negocio</h3>
+            <div class="pasos">
+              <div class="paso"><h3>Solo menú</h3><p>Tus clientes ven el menú en su celular y piden como siempre. Ideal para empezar.</p></div>
+              <div class="paso"><h3>Pedir y recoger</h3><p>El cliente pide y paga, y recoge cuando está listo. Ideal para cafeterías y comida rápida.</p></div>
+              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>El cliente pide desde su celular, le llevas la comida y paga al final. Ideal para restaurantes.</p></div>
+            </div>
+            <div class="hero-cta-row">
+              <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
+              <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
+            </div>
+          </div>
+
           <div id="accesos">
             <div class="seccion-titulo">Elige cómo continuar</div>
             <div class="seccion-sub">Encuentra el acceso que necesitas.</div>
             <div class="accesos">
-              <a class="acceso acceso-1" href="/pedido"><div class="acceso-badge">RECOMENDADO</div><div class="acceso-icono">✦</div><h3>Pedir tarjeta</h3><p>Solicita tu Tapin y recíbela configurada para tu negocio.</p><span class="acceso-flecha">Quiero mi Tapin →</span></a>
+              <a class="acceso acceso-1" href="/pedido"><div class="acceso-icono">✦</div><h3>Tarjeta de reseñas</h3><p>Pide tu tarjeta y actívala con los datos de tu negocio.</p><span class="acceso-flecha">Pedir mi tarjeta →</span></a>
+              <a class="acceso acceso-2" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener"><div class="acceso-icono">☰</div><h3>Menús y pedidos</h3><p>Cuéntanos sobre tu restaurante o cafetería y cotiza el servicio.</p><span class="acceso-flecha">Cotizar por WhatsApp →</span></a>
               <a class="acceso acceso-3" href="/mis-negocios"><div class="acceso-icono">▣</div><h3>Tengo un negocio</h3><p>Activa tu tarjeta o entra al panel de tu negocio.</p><span class="acceso-flecha">Entrar a mi negocio →</span></a>
               <a class="acceso acceso-4" href="/descubre"><div class="acceso-icono">⌖</div><h3>Descubrir negocios</h3><p>Explora el mapa de negocios que ya usan Tapin.</p><span class="acceso-flecha">Ver el mapa →</span></a>
             </div>
@@ -7518,10 +7601,10 @@ app.get("/", (req, res) => {
 
           <div id="precios">
             <div class="seccion-titulo">Lo que cuesta, sin letra pequeña</div>
-            <div class="seccion-sub">Un solo pago. Todo incluido — sin mensualidades ni sorpresas después.</div>
+            <div class="seccion-sub">Tu tarjeta de reseñas es un solo pago, sin mensualidades ni sorpresas después. Los menús y pedidos se cotizan aparte.</div>
             <div class="planes">
               <div class="plan pro" style="max-width:420px;margin:0 auto;">
-                <div class="plan-nombre">Pago único</div>
+                <div class="plan-nombre">Tarjeta de reseñas · Pago único</div>
                 <div class="plan-precio">$${PRECIO_BASICO_COP.toLocaleString("es-CO")}<span> COP</span></div>
                 <ul>
                   <li><span class="check">✓</span> Tarjeta NFC física + envío incluido</li>
@@ -7534,10 +7617,22 @@ app.get("/", (req, res) => {
                     <li><span class="check">✓</span> Acta de entrega formal</li>
                 </ul>
               </div>
+              <div class="plan" style="max-width:420px;margin:0 auto;">
+                <div class="plan-nombre">Menús y pedidos</div>
+                <div class="plan-precio" style="font-size:2.1rem;">A tu medida</div>
+                <ul>
+                  <li><span class="check">✓</span> Solo menú, pedir y recoger, o recibir en la mesa</li>
+                  <li><span class="check">✓</span> Un enlace por mesa y uno general para tu QR actual</li>
+                  <li><span class="check">✓</span> Pantalla para la cocina y la caja</li>
+                  <li><span class="check">✓</span> Cambios de precios y productos agotados desde tu panel</li>
+                  <li><span class="check">✓</span> El cliente le paga directo a tu negocio</li>
+                </ul>
+                <a class="cta" style="margin-top:20px;" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
+              </div>
             </div>
             <div class="precios-grid">
               <div class="precio-card">
-                <div class="precio-card-titulo">Compra de tarjetas</div>
+                <div class="precio-card-titulo">Compra de tarjetas de reseñas</div>
                 <div class="precio-card-sub">Precio por unidad según cuántas pidas de una vez</div>
                 <table class="tabla-precios">
                   <tr><th>Cantidad</th><th>Precio c/u</th><th>Ahorro</th></tr>
@@ -7553,7 +7648,7 @@ app.get("/", (req, res) => {
 
           <div class="faq" id="preguntas">
             <div class="seccion-titulo">Dudas frecuentes</div>
-            <div class="seccion-sub">Lo esencial antes de pedir y activar tu tarjeta Tapin.</div>
+            <div class="seccion-sub">Lo esencial sobre las reseñas, los menús y los pedidos.</div>
             <div class="faq-list">
               <details class="faq-item">
                 <summary>¿Necesito instalar una aplicación?</summary>
@@ -7561,15 +7656,23 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Cómo usa el cliente la tarjeta?</summary>
-                <p>Acerca su celular a la tarjeta mediante NFC. El enlace se abre en segundos para continuar con la reseña.</p>
+                <p>Acerca su celular a la tarjeta mediante NFC. La tarjeta de reseñas abre Google. El menú se abre con un QR o un enlace del restaurante.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo activo mi Tapin cuando lo recibo?</summary>
+                <summary>¿Cómo activo mi tarjeta de reseñas?</summary>
                 <p>Recibes un código de activación, completas los datos de tu negocio y conectas tu perfil de Google. El proceso está diseñado para hacerse en pocos minutos.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Qué incluye la tarjeta?</summary>
-                <p>Todo: la tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades ni funciones bloqueadas.</p>
+                <summary>¿Cómo funcionan los menús y pedidos?</summary>
+                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de Wompi. El dinero va directo a ti, y Wompi cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
+              </details>
+              <details class="faq-item">
+                <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>
+                <p>Muchas veces sí. Si puedes cambiar o redirigir el enlace de tu QR, puede abrir el menú de Tapin sin que tengas que imprimirlo de nuevo. Escríbenos y lo revisamos contigo.</p>
+              </details>
+              <details class="faq-item">
+                <summary>¿Qué incluye la tarjeta de reseñas?</summary>
+                <p>La tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades. El servicio de menús y pedidos se cotiza aparte.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Qué estadísticas veo en mi panel?</summary>
@@ -7984,7 +8087,10 @@ app.get("/pagar/:id", (req, res) => {
 // documentación oficial de eventos antes de confiar ciegamente en producción.
 function verificarChecksumWompi(payload) {
   if (!process.env.WOMPI_EVENTS_SECRET) return false;
-  if (!payload || !payload.signature || !payload.signature.properties) return false;
+  const firmados = payload?.signature?.properties;
+  if (!Array.isArray(firmados)) return false;
+  // El aviso aprueba pedidos y entrega códigos: estos datos deben venir firmados.
+  if (!["transaction.id", "transaction.status", "transaction.amount_in_cents"].every((p) => firmados.includes(p))) return false;
 
   try {
     const valores = payload.signature.properties.map((ruta) => {
@@ -8001,6 +8107,113 @@ function verificarChecksumWompi(payload) {
   }
 }
 
+// ---------- Verificación de pagos con Wompi ----------
+// Wompi exige la llave PRIVADA (solo en el servidor) para consultar una
+// transacción; sin ella responde 404. Todas las llaves deben ser del mismo
+// ambiente: "test" (pruebas) o "prod" (real).
+function ambienteLlaveWompi(llave) {
+  const partes = /^(?:(?:pub|prv)_(test|prod)_|(test|prod)_events_)/.exec(llave || "");
+  return partes ? partes[1] || partes[2] : null;
+}
+function idTransaccionWompiValido(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+}
+
+// Devuelve la transacción, o null si no se pudo consultar. null significa
+// "no sabemos": nunca se debe tomar como pago aprobado ni como rechazado.
+async function consultarTransaccionWompi(id) {
+  if (!idTransaccionWompiValido(id)) return null;
+  const ambiente = ambienteLlaveWompi(process.env.WOMPI_PUBLIC_KEY);
+  const privada = process.env.WOMPI_PRIVATE_KEY || "";
+  if (!ambiente || !privada.startsWith(`prv_${ambiente}_`)) {
+    console.error("[Wompi] Falta WOMPI_PRIVATE_KEY o no es del mismo ambiente que WOMPI_PUBLIC_KEY.");
+    return null;
+  }
+  try {
+    const resp = await fetch(`${baseWompi()}/transactions/${id}`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${privada}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      console.error(`[Wompi] La consulta de la transacción respondió ${resp.status}.`);
+      return null;
+    }
+    const tx = (await resp.json())?.data;
+    return tx?.id === id ? tx : null;
+  } catch (err) {
+    console.error("[Wompi] Error consultando transacción:", err.message);
+    return null;
+  }
+}
+
+// Aplica una transacción ya verificada (por el webhook o por la consulta con
+// llave privada) a su pedido. Devuelve false si no corresponde a ese pedido.
+// No tiene ningún "await" entre leer y guardar: así el webhook y la página no
+// se pisan, y los códigos y el correo salen una sola vez.
+function aplicarPagoPedido(pedidoId, tx, baseUrl) {
+  const pedidos = leerPedidos();
+  if (!Object.hasOwn(pedidos, pedidoId)) return false;
+  const pedido = pedidos[pedidoId];
+  if (
+    !idTransaccionWompiValido(tx.id) ||
+    tx.reference !== `tapin-${pedidoId}` ||
+    tx.amount_in_cents !== pedido.monto * 100 ||
+    tx.currency !== "COP"
+  ) {
+    console.error(`[pago Wompi] La transacción no corresponde al pedido ${pedidoId}: no se aplicó.`);
+    return false;
+  }
+
+  if (tx.status === "APPROVED" && pedido.codigosGenerados) {
+    // Ya se entregaron los códigos: no se repiten ni los códigos ni el correo.
+    if (pedido.estado !== "aprobado") {
+      pedido.estado = "aprobado";
+      guardarPedidos(pedidos);
+    }
+  } else if (tx.status === "APPROVED") {
+    const cantidadComprada = pedido.cantidad || 1;
+    const codigos = leerCodigos();
+    const nuevosCodigos = [];
+    for (let i = 0; i < cantidadComprada; i++) {
+      let nuevo;
+      do {
+        nuevo = generarCodigo();
+      } while (codigos[nuevo]);
+      codigos[nuevo] = {
+        activado: false,
+        creado: new Date().toISOString(),
+        proIncluido: pedido.proIncluido || false,
+        planProTipo: pedido.planProTipo || null,
+      };
+      nuevosCodigos.push(nuevo);
+    }
+    guardarCodigos(codigos);
+    pedido.codigosGenerados = nuevosCodigos;
+
+    pedido.estado = "aprobado";
+    guardarPedidos(pedidos);
+
+    const filasCodigos = nuevosCodigos
+      .map((c) => `<li style="margin-bottom:8px;"><b style="letter-spacing:0.05em;">${c}</b> — <a href="${baseUrl}/activar/${c}">Activar esta tarjeta</a></li>`)
+      .join("");
+    enviarEmail(
+      pedido.email,
+      nuevosCodigos.length === 1 ? "Tu código de activación Tapin" : `Tus ${nuevosCodigos.length} códigos de activación Tapin`,
+      `<div style="font-family:-apple-system,Arial,sans-serif;max-width:460px;">
+         <h2 style="color:${MARCA.verdeOscuro};">¡Gracias por tu compra, ${pedido.nombreNegocio}!</h2>
+         <p>Tu pago fue aprobado. Cuando te llegue${nuevosCodigos.length > 1 ? "n" : ""} la${nuevosCodigos.length > 1 ? "s" : ""} tarjeta${nuevosCodigos.length > 1 ? "s" : ""} física${nuevosCodigos.length > 1 ? "s" : ""}, activa cada una con su link:</p>
+         <ul style="padding-left:18px;">${filasCodigos}</ul>
+         <p style="font-size:0.8rem;color:#888;">Si tienes más de una tarjeta, usa el mismo correo al activarlas para verlas todas juntas en <a href="${baseUrl}/mis-negocios">tu panel</a>.</p>
+       </div>`
+    ).catch((err) => console.error("[pago Wompi] Error enviando códigos:", err.message));
+  } else if ((tx.status === "DECLINED" || tx.status === "ERROR") && pedido.estado !== "aprobado") {
+    // Un intento fallido que llega tarde nunca quita un pago ya aprobado.
+    pedido.estado = "rechazado";
+    guardarPedidos(pedidos);
+  }
+  return true;
+}
+
 // Wompi le pega a esta URL automáticamente cada vez que cambia el estado de una
 // transacción — así el pedido se marca como pagado aunque el cliente cierre el
 // navegador antes de volver a /pago-confirmado.
@@ -8014,6 +8227,13 @@ app.post("/webhook/wompi", (req, res) => {
     return res.status(400).json({ ok: false, motivo: "Checksum inválido." });
   }
 
+  const ambiente = ambienteLlaveWompi(process.env.WOMPI_PUBLIC_KEY);
+  const ambienteSecreto = ambienteLlaveWompi(process.env.WOMPI_EVENTS_SECRET) || ambiente;
+  if (!ambiente || payload.environment !== ambiente || ambienteSecreto !== ambiente) {
+    console.error("[webhook Wompi] el aviso o las llaves son de ambientes distintos — aviso ignorado.");
+    return res.status(400).json({ ok: false, motivo: "Ambiente incorrecto." });
+  }
+
   const transaccion = payload?.data?.transaction;
   if (!transaccion) return res.status(400).json({ ok: false, motivo: "Sin datos de transacción." });
 
@@ -8021,17 +8241,8 @@ app.post("/webhook/wompi", (req, res) => {
   const referencia = transaccion.reference || "";
   const pedidoId = referencia.startsWith("tapin-") ? referencia.slice("tapin-".length) : null;
 
-  if (pedidoId) {
-    const pedidos = leerPedidos();
-    if (pedidos[pedidoId]) {
-      if (transaccion.status === "APPROVED") {
-        pedidos[pedidoId].estado = "aprobado";
-      } else if (transaccion.status === "DECLINED" || transaccion.status === "ERROR") {
-        pedidos[pedidoId].estado = "rechazado";
-      }
-      guardarPedidos(pedidos);
-      console.log(`[webhook Wompi] pedido ${pedidoId} actualizado a "${pedidos[pedidoId].estado}"`);
-    }
+  if (pedidoId && aplicarPagoPedido(pedidoId, transaccion, `${req.protocol}://${req.get("host")}`)) {
+    console.log(`[webhook Wompi] pedido ${pedidoId}: aviso "${transaccion.status}" procesado`);
   }
 
   // Wompi solo necesita un 200 OK para saber que el aviso llegó bien.
@@ -8039,82 +8250,28 @@ app.post("/webhook/wompi", (req, res) => {
 });
 
 app.get("/pago-confirmado", async (req, res) => {
-  const pedidoId = req.query.pedido;
-  const transaccionId = req.query.id;
+  const pedidoId = typeof req.query.pedido === "string" ? req.query.pedido : "";
+  const tx = await consultarTransaccionWompi(req.query.id);
+  const baseUrl = `${req.protocol}://${req.get("host")}`;
+  const estado = tx && aplicarPagoPedido(pedidoId, tx, baseUrl) ? tx.status : "desconocido";
+
+  // Se lee DESPUÉS de la consulta, para incluir lo que haya guardado el webhook.
   const pedidos = leerPedidos();
-  const pedido = pedidos[pedidoId];
-
-  let estado = "desconocido";
-  let mensaje = "No pudimos confirmar el estado de tu pago automáticamente.";
-
-  if (transaccionId && process.env.WOMPI_PUBLIC_KEY) {
-    try {
-      const base = process.env.WOMPI_PUBLIC_KEY.startsWith("pub_prod_")
-        ? "https://production.wompi.co/v1"
-        : "https://sandbox.wompi.co/v1";
-      const resp = await fetch(`${base}/transactions/${transaccionId}`);
-      const data = await resp.json();
-      estado = data?.data?.status || "desconocido";
-    } catch (err) {
-      console.error("Error consultando transacción Wompi:", err.message);
-    }
-  }
-
-  if (pedido) {
-    if (estado === "APPROVED") {
-      const yaGenerado = pedido.estado === "aprobado" && pedido.codigosGenerados;
-      pedido.estado = "aprobado";
-      mensaje = pedido.proIncluido
-        ? "¡Pago aprobado! Tu tarjeta Tapin va en camino, con tu primer mes de Plan Pro ya incluido."
-        : "¡Pago aprobado! Tu tarjeta Tapin va en camino.";
-
-      // Generamos un código de activación por cada tarjeta comprada, y se los
-      // mandamos por correo de una vez — no dependemos de que Samuel los
-      // genere a mano después. Solo se hace la primera vez que se confirma
-      // (si alguien recarga esta página, no se duplican códigos ni correos).
-      if (!yaGenerado) {
-        const cantidadComprada = pedido.cantidad || 1;
-        const codigos = leerCodigos();
-        const nuevosCodigos = [];
-        for (let i = 0; i < cantidadComprada; i++) {
-          let nuevo;
-          do {
-            nuevo = generarCodigo();
-          } while (codigos[nuevo]);
-          codigos[nuevo] = {
-            activado: false,
-            creado: new Date().toISOString(),
-            proIncluido: pedido.proIncluido || false,
-            planProTipo: pedido.planProTipo || null,
-          };
-          nuevosCodigos.push(nuevo);
-        }
-        guardarCodigos(codigos);
-        pedido.codigosGenerados = nuevosCodigos;
-
-        const baseUrl = `${req.protocol}://${req.get("host")}`;
-        const filasCodigos = nuevosCodigos
-          .map((c) => `<li style="margin-bottom:8px;"><b style="letter-spacing:0.05em;">${c}</b> — <a href="${baseUrl}/activar/${c}">Activar esta tarjeta</a></li>`)
-          .join("");
-        enviarEmail(
-          pedido.email,
-          nuevosCodigos.length === 1 ? "Tu código de activación Tapin" : `Tus ${nuevosCodigos.length} códigos de activación Tapin`,
-          `<div style="font-family:-apple-system,Arial,sans-serif;max-width:460px;">
-             <h2 style="color:${MARCA.verdeOscuro};">¡Gracias por tu compra, ${pedido.nombreNegocio}!</h2>
-             <p>Tu pago fue aprobado. Cuando te llegue${nuevosCodigos.length > 1 ? "n" : ""} la${nuevosCodigos.length > 1 ? "s" : ""} tarjeta${nuevosCodigos.length > 1 ? "s" : ""} física${nuevosCodigos.length > 1 ? "s" : ""}, activa cada una con su link:</p>
-             <ul style="padding-left:18px;">${filasCodigos}</ul>
-             <p style="font-size:0.8rem;color:#888;">Si tienes más de una tarjeta, usa el mismo correo al activarlas para verlas todas juntas en <a href="${baseUrl}/mis-negocios">tu panel</a>.</p>
-           </div>`
-        ).catch((err) => console.error("[pago-confirmado] Error enviando códigos:", err.message));
-      }
-    } else if (estado === "DECLINED" || estado === "ERROR") {
-      pedido.estado = "rechazado";
-      mensaje = "El pago no pudo procesarse. Puedes intentar de nuevo.";
-    } else if (estado === "PENDING") {
-      mensaje = "Tu pago está siendo procesado. Te avisamos por correo cuando se confirme.";
-    }
-    pedidos[pedidoId] = pedido;
-    guardarPedidos(pedidos);
+  const pedido = Object.hasOwn(pedidos, pedidoId) ? pedidos[pedidoId] : null;
+  let mensaje = "Estamos confirmando tu pago. No pagues de nuevo: espera unos minutos y recarga esta página.";
+  if (estado === "VOIDED") {
+    mensaje = "Este pago fue anulado.";
+  } else if (pedido?.estado === "aprobado") {
+    mensaje = pedido.proIncluido
+      ? "¡Pago aprobado! Tu tarjeta Tapin va en camino, con tu primer mes de Plan Pro ya incluido."
+      : "¡Pago aprobado! Tu tarjeta Tapin va en camino.";
+  } else if (estado === "DECLINED" || estado === "ERROR") {
+    mensaje = "El pago no pudo procesarse. Puedes intentar de nuevo.";
+  } else if (estado === "PENDING") {
+    mensaje = "Tu pago está siendo procesado. Te avisamos por correo cuando se confirme.";
+  } else if (pedido?.estado === "rechazado") {
+    // No se pudo consultar, pero el aviso firmado de Wompi ya dijo que no pasó.
+    mensaje = "Wompi nos avisó que el pago no pasó. Si ves el cobro en tu cuenta, no pagues de nuevo: escríbenos.";
   }
 
   res.send(`
@@ -8264,43 +8421,44 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
     return res.status(401).send("No autorizado.");
   }
 
-  const transaccionId = req.query.id;
-  let estado = "desconocido";
+  const tx = await consultarTransaccionWompi(req.query.id);
+  // Se vuelve a leer DESPUÉS de la consulta, para no pisar cambios recientes.
+  const negocioActual = obtenerNegocio(slug);
+  if (!negocioActual) return res.status(404).send("Negocio no encontrado.");
 
-  if (transaccionId && process.env.WOMPI_PUBLIC_KEY) {
-    try {
-      const base = baseWompi();
-      const resp = await fetch(`${base}/transactions/${transaccionId}`);
-      const data = await resp.json();
-      estado = data?.data?.status || "desconocido";
-      const referenciaRecibida = data?.data?.reference || "";
-      const esAnual = referenciaRecibida.startsWith(`tapin-upgrade-anual-${slug}-`);
-      const referenciaOk = esAnual || referenciaRecibida.startsWith(`tapin-upgrade-${slug}-`);
-      const montoOk = esAnual
-        ? data?.data?.amount_in_cents === PRECIO_PRO_ANUAL_COP * 100
-        : ESCALONES_PRO.some((e) => data?.data?.amount_in_cents === e.precio * 100);
-      if (estado === "APPROVED" && referenciaOk && montoOk) {
-        if (esAnual) {
-          const unAnioDespues = new Date();
-          unAnioDespues.setFullYear(unAnioDespues.getFullYear() + 1);
-          guardarCambiosNegocio(slug, negocio, {
-            plan: "pro",
-            billingType: "anual",
-            proAnualHasta: unAnioDespues.toISOString(),
-          });
-          registrarAuditoria(slug, negocio, `Mejoraste a Plan Pro anual (vence ${unAnioDespues.toLocaleDateString("es-CO")})`);
-        } else {
-          guardarCambiosNegocio(slug, negocio, { plan: "pro", billingType: "mensual" });
-          registrarAuditoria(slug, negocio, "Mejoraste a Plan Pro");
-        }
-      }
-    } catch (err) {
-      console.error("[mejorar-a-pro] Error consultando transacción:", err.message);
+  // La referencia debe ser exactamente "tapin-upgrade-[anual-]SLUG-FECHA".
+  const referencia = String(tx?.reference || "");
+  const esDe = (prefijo) => referencia.startsWith(prefijo) && /^\d+$/.test(referencia.slice(prefijo.length));
+  const esAnual = esDe(`tapin-upgrade-anual-${slug}-`);
+  const montoOk = esAnual
+    ? tx?.amount_in_cents === PRECIO_PRO_ANUAL_COP * 100
+    : ESCALONES_PRO.some((e) => tx?.amount_in_cents === e.precio * 100);
+  const corresponde = (esAnual || esDe(`tapin-upgrade-${slug}-`)) && montoOk && tx?.currency === "COP";
+  const estado = corresponde ? tx.status : "desconocido";
+
+  // Cada transacción se aplica una sola vez: recargar no suma otro año.
+  const yaAplicadas = negocioActual.transaccionesPro || [];
+  if (estado === "APPROVED" && !yaAplicadas.includes(tx.id)) {
+    const transaccionesPro = [...yaAplicadas, tx.id];
+    if (esAnual) {
+      const unAnioDespues = new Date();
+      unAnioDespues.setFullYear(unAnioDespues.getFullYear() + 1);
+      guardarCambiosNegocio(slug, negocioActual, {
+        plan: "pro",
+        billingType: "anual",
+        proAnualHasta: unAnioDespues.toISOString(),
+        transaccionesPro,
+      });
+      registrarAuditoria(slug, negocioActual, `Mejoraste a Plan Pro anual (vence ${unAnioDespues.toLocaleDateString("es-CO")})`);
+    } else {
+      guardarCambiosNegocio(slug, negocioActual, { plan: "pro", billingType: "mensual", transaccionesPro });
+      registrarAuditoria(slug, negocioActual, "Mejoraste a Plan Pro");
     }
   }
 
   const negocioActualizado = obtenerNegocio(slug);
-  const yaEsPro = esPro(negocioActualizado);
+  // Se decide por ESTE pago, no con esPro(): esPro() siempre devuelve true.
+  const pagoAprobado = estado === "APPROVED";
 
   res.send(`
     <html>
@@ -8323,7 +8481,7 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
       <body>
         <div class="box">
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 26)}</div>
-          ${yaEsPro
+          ${pagoAprobado
             ? (negocioActualizado.billingType === "anual"
                 ? `<h1>¡Listo! ${negocio.nombre} ya está en Plan Pro.</h1>
                    <p>Pagaste el año completo — queda activo hasta el ${new Date(negocioActualizado.proAnualHasta).toLocaleDateString("es-CO")}, sin cobros automáticos ni tarjeta que registrar.</p>
@@ -8332,9 +8490,11 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
                    <p>Ahora registra tu tarjeta para que el cobro de los próximos meses sea automático.</p>
                    <a class="boton" href="/suscripcion/${slug}?key=${req.query.key}">Registrar tarjeta para el cobro mensual</a>`)
             : estado === "PENDING"
-              ? `<h1>Tu pago está siendo procesado</h1><p>En unos minutos se activa el Plan Pro. Te avisamos por correo.</p>`
-              : `<h1>No pudimos confirmar el pago</h1><p>Si ya pagaste, espera un momento y recarga esta página. Si el pago falló, puedes intentarlo de nuevo.</p>
-                 <a class="boton" href="/mejorar-a-pro/${slug}?key=${req.query.key}">Intentar de nuevo</a>`}
+              ? `<h1>Tu pago está siendo procesado</h1><p>No pagues de nuevo. Espera unos minutos y recarga esta página para activar el plan.</p>`
+              : ["DECLINED", "ERROR", "VOIDED"].includes(estado)
+                ? `<h1>${estado === "VOIDED" ? "Este pago fue anulado" : "El pago no pudo procesarse"}</h1><p>Puedes intentarlo de nuevo.</p>
+                   <a class="boton" href="/mejorar-a-pro/${slug}?key=${req.query.key}${esAnual ? "&plan=anual" : ""}">Intentar de nuevo</a>`
+                : `<h1>Estamos confirmando tu pago</h1><p>No pagues de nuevo. Espera unos minutos y recarga esta página.</p>`}
         </div>
       </body>
     </html>
@@ -8885,6 +9045,14 @@ function avisarErrorCritico(origen, err) {
 // caer en silencio por un error suelto en cualquier parte del código.
 process.on("uncaughtException", (err) => avisarErrorCritico("uncaughtException", err));
 process.on("unhandledRejection", (err) => avisarErrorCritico("unhandledRejection", err));
+
+// ---------- Menús y pedidos desde la mesa ----------
+// Todo vive en restaurante.js; aquí solo le pasamos lo que necesita.
+const pedidosRestaurante = require("./restaurante")(app, {
+  DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
+  claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
+  generarLinkAccesoNegocio, limitarIntentos,
+});
 
 // Debe ir DESPUÉS de todas las rutas — Express solo la usa cuando algo
 // lanza un error dentro de una ruta y nadie lo atrapó explícitamente.
