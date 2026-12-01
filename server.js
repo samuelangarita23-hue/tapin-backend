@@ -87,6 +87,10 @@ app.use((req, res, next) => {
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json()); // necesario para recibir el webhook de Wompi (manda JSON)
 
+// Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
+// existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
+if (process.env.TAPIN_SOLO_PRUEBAS === "si") require("./pruebas")(app);
+
 // Selector de tema disponible en todas las páginas HTML. Solo cambia la
 // apariencia y recuerda la preferencia en el navegador; no altera datos,
 // sesiones, rutas ni la lógica de negocio.
@@ -7574,7 +7578,7 @@ app.get("/", (req, res) => {
               <div class="paso"><div class="paso-num">2</div><h3>Pide a su gusto</h3><p>Elige los productos, agrega notas como “sin cebolla” y envía el pedido.</p></div>
               <div class="paso"><div class="paso-num">3</div><h3>Llega a la cocina</h3><p>El pedido aparece en una tablet o computador, con el número de pedido y la mesa.</p></div>
               <div class="paso"><div class="paso-num">4</div><h3>Sabe cuándo está listo</h3><p>El cliente sigue su pedido. Tú decides si lo recoge en la barra o se lo llevan a la mesa.</p></div>
-              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de Wompi.</p></div>
+              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de pagos.</p></div>
             </div>
             <h3 class="menus-opciones">Elige la opción que necesita tu negocio</h3>
             <div class="pasos">
@@ -7664,7 +7668,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Cómo funcionan los menús y pedidos?</summary>
-                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de Wompi. El dinero va directo a ti, y Wompi cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
+                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
               </details>
               <details class="faq-item">
                 <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>

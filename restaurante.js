@@ -11,8 +11,14 @@
 //   - En la caja: el personal marca el pedido como pagado.
 //   - Con un enlace de cobro o una transferencia: Tapin no puede ver si el
 //     dinero llegó. Solo muestra los datos; la caja lo comprueba y lo marca.
-//   - En línea: con la cuenta Wompi DEL RESTAURANTE (nunca la de Tapin). Solo el
-//     aviso firmado de Wompi confirma el pago; volver a la página no prueba nada.
+//   - En línea: con la cuenta DEL RESTAURANTE (nunca la de Tapin). Volver a la
+//     página no prueba nada. Confirman el pago:
+//       Wompi: su aviso firmado.
+//       Mercado Pago, Bold y PlacetoPay: la respuesta de su API, que Tapin consulta desde el
+//       servidor. No se usan avisos (webhooks): no hay nada que falsificar.
+//     Solo un sistema está activo a la vez, para evitar pagos dobles.
+//     Mercado Pago se conecta con OAuth: requiere MP_CLIENT_ID y MP_CLIENT_SECRET
+//     (de la aplicación de Tapin) y registrar TAPIN_URL + /conectar/mercadopago/volver.
 // No se pide la llave privada del restaurante. Sus secretos se guardan cifrados
 // con PAGOS_CLAVE (variable de entorno de 32 caracteres o más). Sin ella, los
 // pagos en línea quedan apagados. Tapin no hace devoluciones: solo las recuerda.
@@ -23,9 +29,12 @@ const crypto = require("crypto");
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
-const EN_LINEA = "En línea"; // Wompi: se confirma solo
+const EN_LINEA = "En línea"; // se confirma solo
+const SISTEMAS = { wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay" };
 const ENLACE = "Enlace de pago"; // de Bold, Mercado Pago u otro: lo confirma la caja
-const PROVEEDORES = ["Bold", "Mercado Pago", "Otro"];
+// Solo son sugerencias: el dueño puede escribir el nombre de cualquier sistema.
+const PROVEEDORES = ["PayU", "ePayco", "Addi", "Sistecrédito", "Credibanco", "Redeban", "Bold", "Mercado Pago"];
+const MAX_TRANSFERENCIAS = 6;
 const MEDIOS_TRANSFERENCIA = ["Nequi", "Daviplata", "Llave Bre-B", "Cuenta bancaria"];
 const MINUTOS_PAGO = 15; // tiempo para completar cada intento de pago
 const MAX_INTENTOS_PAGO = 10;
@@ -110,6 +119,9 @@ module.exports = function montarRestaurante(app, deps) {
     return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
   }
 
+  // En el servicio de pruebas no se puede guardar ni usar nada con dinero real.
+  const SOLO_PRUEBAS = process.env.TAPIN_SOLO_PRUEBAS === "si";
+
   // ---------- Cuenta Wompi de cada restaurante ----------
   const CLAVE_PAGOS = (process.env.PAGOS_CLAVE || "").length >= 32
     ? crypto.createHash("sha256").update(process.env.PAGOS_CLAVE).digest() : null;
@@ -130,17 +142,367 @@ module.exports = function montarRestaurante(app, deps) {
   }
   function credenciales(slug, rest) {
     const w = rest.wompi;
-    if (!CLAVE_PAGOS || !w) return null;
+    if (!CLAVE_PAGOS || !w || (SOLO_PRUEBAS && w.ambiente !== "test")) return null;
     try {
       return { ambiente: w.ambiente, publica: w.publica, integridad: descifrar(slug, w.integridad), eventos: descifrar(slug, w.eventos) };
     } catch {
       return null; // cambió PAGOS_CLAVE o se dañó el dato: hay que conectar de nuevo
     }
   }
-  const cobraEnLinea = (slug, rest) => !!(rest.wompi && rest.wompi.activo && credenciales(slug, rest));
+  const MP = {
+    id: process.env.MP_CLIENT_ID || "", secreto: process.env.MP_CLIENT_SECRET || "",
+    prueba: SOLO_PRUEBAS || process.env.MP_MODO_PRUEBA === "si",
+    volver: (process.env.TAPIN_URL || "https://tapincol.com").replace(/\/+$/, "") + "/conectar/mercadopago/volver",
+  };
+  const mpDisponible = !!(CLAVE_PAGOS && MP.id && MP.secreto);
+
+  // Datos descifrados de un sistema conectado, o null si no se puede usar.
+  function conexion(slug, rest, sistema) {
+    if (sistema === "wompi") return credenciales(slug, rest);
+    const x = rest[sistema];
+    if (!CLAVE_PAGOS || !x || (SOLO_PRUEBAS && x.ambiente !== "test")) return null;
+    try {
+      if (sistema === "bold") return { ...x, llave: descifrar(slug, x.llave) };
+      if (sistema === "placetopay") return servidorP2P(x.servidor) === x.servidor ? { ...x, secreto: descifrar(slug, x.secreto) } : null;
+      if (sistema === "mercadopago" && new Date(x.vence) > new Date()) {
+        return { ...x, acceso: descifrar(slug, x.acceso), renovacion: x.renovacion ? descifrar(slug, x.renovacion) : "" };
+      }
+    } catch { /* cambió PAGOS_CLAVE o se dañó el dato: hay que reconectar */ }
+    return null;
+  }
+  const sistemaActivo = (slug, rest) =>
+    Object.keys(SISTEMAS).find((x) => rest[x] && rest[x].activo && conexion(slug, rest, x)) || "";
+  const cobraEnLinea = (slug, rest) => !!sistemaActivo(slug, rest);
+  const nombreSistema = (i) => SISTEMAS[(i && i.sistema) || "wompi"];
+  function activarSistema(rest, sistema, activar) {
+    if (activar) for (const x of Object.keys(SISTEMAS)) if (rest[x]) rest[x].activo = false;
+    rest[sistema].activo = activar;
+  }
+
+  // Llama a una API de pagos. null = "no sabemos": nunca aprueba ni rechaza.
+  // No registra cuerpos ni encabezados, porque pueden llevar secretos.
+  async function llamarApi(url, { metodo = "GET", autorizacion, cuerpo } = {}) {
+    try {
+      const r = await fetch(url, {
+        method: metodo, redirect: "error", signal: AbortSignal.timeout(8000),
+        headers: {
+          Accept: "application/json",
+          ...(autorizacion ? { Authorization: autorizacion } : {}),
+          ...(cuerpo ? { "Content-Type": "application/json" } : {}),
+        },
+        body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+      });
+      if (!r.ok) {
+        console.error(`[pagos] ${new URL(url).hostname} respondió ${r.status}`);
+        return null;
+      }
+      const datos = await r.json();
+      return datos && typeof datos === "object" ? datos : null;
+    } catch (err) {
+      console.error(`[pagos] ${new URL(url).hostname} no respondió bien: ${err.name}`);
+      return null;
+    }
+  }
+  // Una tarea a la vez por clave (por ejemplo, dos toques en "Pagar").
+  const turnos = new Map();
+  async function conTurno(clave, tarea) {
+    const previa = turnos.get(clave) || Promise.resolve();
+    const actual = previa.catch(() => {}).then(tarea);
+    turnos.set(clave, actual);
+    try {
+      return await actual;
+    } finally {
+      if (turnos.get(clave) === actual) turnos.delete(clave);
+    }
+  }
+  // El cliente solo se manda a la página oficial de pago de cada sistema.
+  function paginaOficial(url, dominios) {
+    try {
+      const u = new URL(url);
+      return u.protocol === "https:" && !u.username && !u.port
+        && dominios.some((d) => u.hostname === d || u.hostname.endsWith("." + d)) ? u.href : "";
+    } catch {
+      return "";
+    }
+  }
+
+  // La dirección de producción la entrega PlacetoPay a cada comercio. Solo se
+  // aceptan sus servidores de Checkout: ahí se envía la autenticación.
+  function servidorP2P(v) {
+    try {
+      const u = new URL(v);
+      return u.protocol === "https:" && !u.username && !u.password && !u.port
+        && /^checkout(-[a-z0-9]{1,20})?\.placetopay\.com$/.test(u.hostname) ? u.origin : "";
+    } catch {
+      return "";
+    }
+  }
+  // La llave secreta nunca viaja: solo una firma que sirve unos minutos.
+  function autenticacionP2P(con) {
+    const unico = aleatorio(16);
+    const seed = new Date().toISOString();
+    return {
+      login: con.login, seed, nonce: Buffer.from(unico).toString("base64"),
+      tranKey: crypto.createHash("sha256").update(unico + seed + con.secreto).digest("base64"),
+    };
+  }
+  async function consultarP2P(con, intento, total, vencido) {
+    const r = await llamarApi(`${con.servidor}/api/session/${intento.cobro}`, { metodo: "POST", cuerpo: { auth: autenticacionP2P(con) } });
+    const pago = r && r.request && r.request.payment;
+    const estado = r && r.status && r.status.status;
+    if (!pago || !pago.amount || typeof estado !== "string") return null;
+    if (String(r.requestId) !== intento.cobro || pago.reference !== intento.referencia
+      || pago.amount.currency !== "COP" || pago.amount.total !== total) {
+      console.error("[pagos] la respuesta de PlacetoPay no coincide con el pedido: no se aplicó");
+      return null;
+    }
+    const txs = [];
+    let pendiente = false;
+    for (const x of Array.isArray(r.payment) ? r.payment : []) {
+      const suEstado = x && x.status && x.status.status;
+      if (suEstado === "REJECTED") continue;
+      // Su ejemplo trae los nombres con un espacio al final ("total ").
+      const monto = Object.fromEntries(Object.entries((x && x.amount && x.amount.to) || {}).map(([k, v]) => [k.trim(), v]));
+      const coincide = x && x.reference === intento.referencia && monto.currency === "COP" && monto.total === total
+        && /^\d{1,30}$/.test(String(x.internalReference));
+      if (suEstado === "APPROVED" && coincide && x.refunded === true) txs.push({ id: String(x.internalReference), status: "VOIDED" });
+      else if (suEstado === "APPROVED" && coincide && x.refunded === false && estado === "APPROVED") txs.push({ id: String(x.internalReference), status: "APPROVED" });
+      else pendiente = true; // no está claro: no se aprueba ni se ofrece otro cobro
+    }
+    if (estado === "APPROVED" && !txs.length) pendiente = true;
+    return { txs, pendiente, fin: vencido && estado === "REJECTED" && !pendiente };
+  }
+
+  const BOLD_API = "https://integrations.api.bold.co/online/link/v1";
+  const MP_API = "https://api.mercadopago.com";
+
+  // Guarda la respuesta de OAuth. Devuelve null si está incompleta.
+  function datosMP(slug, r) {
+    if (!r || typeof r.access_token !== "string" || !r.access_token || !/^\d{1,20}$/.test(String(r.user_id)) || !(r.expires_in > 0)) return null;
+    // En modo de prueba no se acepta un permiso que pueda mover dinero real.
+    if (MP.prueba && r.live_mode !== false && !r.access_token.startsWith("TEST")) return null;
+    return {
+      usuario: String(r.user_id),
+      ambiente: r.live_mode === true && !MP.prueba && !r.access_token.startsWith("TEST") ? "prod" : "test",
+      acceso: cifrar(slug, r.access_token),
+      renovacion: typeof r.refresh_token === "string" && r.refresh_token ? cifrar(slug, r.refresh_token) : "",
+      vence: new Date(Date.now() + r.expires_in * 1000).toISOString(),
+    };
+  }
+  // El permiso dura unos 180 días: se renueva cuando le quedan menos de 30.
+  async function conexionMP(slug) {
+    const actual = conexion(slug, leerRestaurante(slug), "mercadopago");
+    if (!actual || !mpDisponible || !actual.renovacion || new Date(actual.vence) - Date.now() > 30 * 864e5) return actual;
+    return conTurno("renovar:" + slug, async () => {
+      const antes = conexion(slug, leerRestaurante(slug), "mercadopago");
+      if (!antes || new Date(antes.vence) - Date.now() > 30 * 864e5 || (antes.reintentar || 0) > Date.now()) return antes;
+      const r = await llamarApi(MP_API + "/oauth/token", {
+        metodo: "POST",
+        cuerpo: { client_id: MP.id, client_secret: MP.secreto, grant_type: "refresh_token", refresh_token: antes.renovacion },
+      });
+      const rest = leerRestaurante(slug);
+      const ahora = conexion(slug, rest, "mercadopago");
+      // Si mientras tanto lo desconectaron o cambió la cuenta, no se pisa.
+      if (!ahora || ahora.acceso !== antes.acceso) return ahora;
+      const nuevos = datosMP(slug, r);
+      if (nuevos && nuevos.usuario === antes.usuario && nuevos.ambiente === antes.ambiente) {
+        if (!nuevos.renovacion) nuevos.renovacion = rest.mercadopago.renovacion;
+        rest.mercadopago = { ...rest.mercadopago, ...nuevos };
+        delete rest.mercadopago.reintentar;
+      } else {
+        rest.mercadopago.reintentar = Date.now() + 36e5; // sigue sirviendo el actual
+      }
+      guardarRestaurante(slug, rest);
+      return conexion(slug, rest, "mercadopago");
+    });
+  }
+  const conexionActual = (slug, sistema) =>
+    (sistema === "mercadopago" ? conexionMP(slug) : Promise.resolve(conexion(slug, leerRestaurante(slug), sistema)));
+  function cuentaDe(sistema, con) {
+    if (sistema === "bold") return sha256(con.llave).slice(0, 24);
+    if (sistema === "placetopay") return sha256(con.servidor + "|" + con.login).slice(0, 24);
+    return con.usuario;
+  }
+
+  // Crea el cobro en la cuenta del restaurante. Devuelve { cobro, url } o null.
+  async function crearCobro(sistema, con, orden, referencia, vence, volver, cliente) {
+    if (sistema === "placetopay") {
+      const r = await llamarApi(con.servidor + "/api/session", {
+        metodo: "POST",
+        cuerpo: {
+          locale: "es_CO", auth: autenticacionP2P(con),
+          payment: { reference: referencia, description: `Pedido ${orden.numero}`, amount: { currency: "COP", total: orden.total }, allowPartial: false },
+          expiration: new Date(vence - 5 * 36e5).toISOString().replace(/\.\d+Z$/, "-05:00"),
+          returnUrl: volver,
+          ipAddress: cliente.ip, userAgent: cliente.navegador, // PlacetoPay los exige
+        },
+      });
+      const cobro = r && r.status && r.status.status === "OK" ? String(r.requestId) : "";
+      const url = paginaOficial(r && r.processUrl, ["placetopay.com"]);
+      return /^[1-9]\d{0,19}$/.test(cobro) && url && servidorP2P(url) ? { cobro, url } : null;
+    }
+    if (sistema === "bold") {
+      const r = await llamarApi(BOLD_API, {
+        metodo: "POST", autorizacion: "x-api-key " + con.llave,
+        cuerpo: {
+          amount_type: "CLOSE", amount: { currency: "COP", total_amount: orden.total, tip_amount: 0 },
+          reference: referencia, description: `Pedido ${orden.numero}`,
+          expiration_date: vence * 1e6, // nanosegundos, como en sus ejemplos de código
+          ...(volver.startsWith("https://") ? { callback_url: volver } : {}),
+        },
+      });
+      const cobro = r && r.payload && r.payload.payment_link;
+      const url = paginaOficial(r && r.payload && r.payload.url, ["checkout.bold.co"]);
+      if (!/^LNK_[A-Za-z0-9]{1,60}$/.test(cobro || "") || !url) return null;
+      // Se vuelve a leer: confirma el monto y si es de prueba o de dinero real.
+      return (await estadoBold(con, { cobro, referencia, ambiente: con.ambiente }, orden.total)) ? { cobro, url } : null;
+    }
+    const r = await llamarApi(MP_API + "/checkout/preferences", {
+      metodo: "POST", autorizacion: "Bearer " + con.acceso,
+      cuerpo: {
+        items: [{ id: orden.id, title: `Pedido ${orden.numero}`, quantity: 1, currency_id: "COP", unit_price: orden.total }],
+        external_reference: referencia,
+        back_urls: { success: volver, pending: volver, failure: volver },
+        ...(volver.startsWith("https://") ? { auto_return: "approved" } : {}),
+        payment_methods: { excluded_payment_types: [{ id: "ticket" }] }, // sin pagos en efectivo que tardan días
+        expires: true,
+        expiration_date_to: new Date(vence - 5 * 36e5).toISOString().replace("Z", "-05:00"),
+      },
+    });
+    if (!r || typeof r.id !== "string" || r.external_reference !== referencia || String(r.collector_id) !== con.usuario) return null;
+    const url = paginaOficial(con.ambiente === "test" ? r.sandbox_init_point : r.init_point, ["mercadopago.com", "mercadopago.com.co"]);
+    return url ? { cobro: r.id.slice(0, 120), url } : null;
+  }
+
+  async function estadoBold(con, intento, total) {
+    const r = await llamarApi(`${BOLD_API}/${intento.cobro}`, { autorizacion: "x-api-key " + con.llave });
+    const x = r && r.payload && typeof r.payload === "object" ? r.payload : r;
+    if (!x) return null;
+    if (x.id !== intento.cobro || x.reference !== intento.referencia || x.total !== total || x.amount_type !== "CLOSE"
+      || x.is_sandbox !== (intento.ambiente === "test")) {
+      console.error("[pagos] la respuesta de Bold no coincide con el pedido: no se aplicó");
+      return null;
+    }
+    return x;
+  }
+
+  // Le pregunta al sistema de pago. null = "no sabemos".
+  // fin = este cobro ya no se puede pagar, así que se puede crear otro.
+  async function consultarCobro(con, intento, total) {
+    const vencido = Date.now() > new Date(intento.vence).getTime() + 2 * 60 * 1000;
+    if (intento.sistema === "placetopay") return consultarP2P(con, intento, total, vencido);
+    if (intento.sistema === "bold") {
+      const x = await estadoBold(con, intento, total);
+      if (!x) return null;
+      return {
+        txs: x.status === "PAID" ? [{ id: typeof x.transaction_id === "string" && x.transaction_id ? x.transaction_id : intento.cobro, status: "APPROVED" }] : [],
+        pendiente: x.status === "PROCESSING",
+        // Un enlace rechazado quizá se pueda volver a pagar: se espera a que venza.
+        fin: x.status === "EXPIRED" || (vencido && ["REJECTED", "CANCELLED"].includes(x.status)),
+      };
+    }
+    const busqueda = new URLSearchParams({
+      external_reference: intento.referencia, sort: "date_created", criteria: "desc",
+      range: "date_created", begin_date: "NOW-30DAYS", end_date: "NOW",
+    });
+    const r = await llamarApi(`${MP_API}/v1/payments/search?${busqueda}`, { autorizacion: "Bearer " + con.acceso });
+    const x = Array.isArray(r) ? r[0] : r; // la documentación muestra las dos formas
+    if (!x || !Array.isArray(x.results)) return null;
+    const txs = [];
+    let pendiente = false;
+    for (const pago of x.results) {
+      // La búsqueda puede incluir compras hechas por esta cuenta: deben ser cobros.
+      if (!pago || pago.external_reference !== intento.referencia || String(pago.collector_id) !== con.usuario) continue;
+      if (Number(pago.transaction_amount) !== total || pago.currency_id !== "COP"
+        || (typeof pago.live_mode === "boolean" && pago.live_mode !== (intento.ambiente === "prod"))) {
+        console.error("[pagos] un pago de Mercado Pago no coincide con el pedido: no se aplicó");
+        pendiente = true; // podría haber dinero de por medio: no se ofrece otro cobro
+        continue;
+      }
+      const devuelto = Number(pago.transaction_amount_refunded) >= total;
+      if (["refunded", "charged_back"].includes(pago.status) || (pago.status === "approved" && devuelto)) txs.push({ id: String(pago.id), status: "VOIDED" });
+      else if (pago.status === "approved") txs.push({ id: String(pago.id), status: "APPROVED" });
+      else if (!["rejected", "cancelled"].includes(pago.status)) pendiente = true;
+    }
+    return { txs, pendiente, fin: vencido && !pendiente };
+  }
+
+  // Cuánto esperar entre consultas, o null si ya no hace falta consultar.
+  function esperaConsulta(i) {
+    if (!i.sistema || i.sistema === "wompi" || i.estado === "EXPIRED") return null;
+    const edad = Date.now() - new Date(i.vence).getTime();
+    if (edad > 24 * 36e5 || (["APPROVED", "VOIDED"].includes(i.estado) && edad > 36e5)) return null;
+    if (["APPROVED", "VOIDED"].includes(i.estado)) return 60 * 1000; // por si pagan dos veces
+    return edad < 5 * 60 * 1000 ? 6000 : edad < 2 * 36e5 ? 60 * 1000 : 10 * 60 * 1000;
+  }
+  const ultimaConsulta = new Map();
+  // Consulta un intento y aplica el resultado. true = se pudo consultar.
+  async function revisarIntento(slug, ordenId, referencia) {
+    return conTurno(`revisar:${slug}:${referencia}`, async () => {
+      const buscar = () => {
+        const comandas = leerComandas(slug);
+        const orden = comandas.ordenes.find((o) => o.id === ordenId);
+        const intento = orden && (orden.intentosPago || []).find((i) => i.referencia === referencia);
+        return intento ? { comandas, orden, intento } : null;
+      };
+      const antes = buscar();
+      if (!antes || !SISTEMAS[antes.intento.sistema]) return false;
+      ultimaConsulta.set(`${slug}:${referencia}`, Date.now());
+      const con = await conexionActual(slug, antes.intento.sistema);
+      // Solo sirve la misma cuenta que creó el cobro.
+      if (!con || cuentaDe(antes.intento.sistema, con) !== antes.intento.cuenta) return false;
+      const r = await consultarCobro(con, antes.intento, antes.orden.total);
+      if (!r) return false;
+
+      // Se lee otra vez DESPUÉS de consultar y se guarda sin más esperas, para
+      // no pisar lo que haya cambiado la cocina mientras tanto.
+      const d = buscar();
+      if (!d) return false;
+      const antesTexto = JSON.stringify(d.orden);
+      for (const tx of r.txs) {
+        if (!/^[\w-]{1,80}$/.test(tx.id)) continue;
+        tx.id = `${d.intento.sistema}-${tx.id}`.slice(0, 80);
+        const deOtro = d.comandas.ordenes.some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
+        if (!deOtro) aplicarTransaccion(d.orden, d.intento, tx);
+      }
+      if (!["APPROVED", "VOIDED"].includes(d.intento.estado)) {
+        d.intento.estado = r.pendiente ? "PENDING" : r.fin ? "EXPIRED" : "";
+      }
+      if (JSON.stringify(d.orden) !== antesTexto) {
+        d.orden.actualizadaEl = new Date().toISOString();
+        guardarComandas(slug, d.comandas);
+      }
+      return true;
+    });
+  }
+  // Revisa en segundo plano lo que haga falta, sin hacer esperar a nadie.
+  let consultando = 0;
+  function revisarPendientes(slug, ordenes) {
+    for (const o of ordenes) {
+      for (const i of o.intentosPago || []) {
+        const espera = esperaConsulta(i);
+        const clave = `${slug}:${i.referencia}`;
+        if (espera === null) { ultimaConsulta.delete(clave); continue; }
+        if (consultando >= 6 || Date.now() - (ultimaConsulta.get(clave) || 0) < espera) continue;
+        consultando++;
+        ultimaConsulta.set(clave, Date.now());
+        revisarIntento(slug, o.id, i.referencia)
+          .catch((err) => console.error("[pagos] error revisando un pago:", err.message))
+          .finally(() => { consultando--; });
+      }
+    }
+  }
+  // Aunque el cliente cierre la página y la cocina esté apagada.
+  setInterval(() => {
+    try {
+      for (const [slug, x] of Object.entries(leerJson(COMANDAS_FILE))) revisarPendientes(slug, x.ordenes || []);
+    } catch (err) {
+      console.error("[pagos] error en la revisión periódica:", err.message);
+    }
+  }, Number(process.env.PAGOS_REVISION_MS) || 30 * 1000).unref();
   const sha256 = (v) => crypto.createHash("sha256").update(v).digest("hex");
   const ultimoIntento = (o) => (o.intentosPago || [])[(o.intentosPago || []).length - 1];
-  // "" = sin empezar, "iniciado" = falta que Wompi confirme, "fallo" = no pasó
+  // "" = sin empezar, "iniciado" = falta la confirmación, "fallo" = no pasó
   function estadoPago(o) {
     const i = ultimoIntento(o);
     if (!i || i.estado === "APPROVED") return "";
@@ -157,18 +519,22 @@ module.exports = function montarRestaurante(app, deps) {
       return "";
     }
   }
+  // Antes se guardaba una sola cuenta (rest.transferencia): se sigue leyendo.
+  const cuentasTransferencia = (rest) =>
+    rest.transferencias || (rest.transferencia ? [{ id: "anterior", ...rest.transferencia }] : []);
   // Datos para un pago que Tapin no puede confirmar, o null si no aplica.
   function comoPagar(rest, o) {
     if (o.pagado || o.devolver || o.estado === "cancelado") return null;
     if (o.pago === ENLACE && rest.enlaceCobro) {
       return { tipo: "enlace", ...rest.enlaceCobro, dominio: new URL(rest.enlaceCobro.url).hostname };
     }
-    if (o.pago === "Transferencia" && rest.transferencia) return { tipo: "transferencia", ...rest.transferencia };
+    const cuentas = cuentasTransferencia(rest).map(({ medio, numero, titular }) => ({ medio, numero, titular }));
+    if (o.pago === "Transferencia" && cuentas.length) return { tipo: "transferencia", cuentas };
     return null;
   }
   function puedePagarEnLinea(slug, rest, o) {
     const i = ultimoIntento(o);
-    // Si ya tiene otros datos para pagar, no se ofrece Wompi: evita pagos dobles.
+    // Si ya tiene otros datos para pagar, no se ofrece otro cobro: evita pagos dobles.
     return !comoPagar(rest, o) && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado" && o.total > 0
       && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
   }
@@ -252,7 +618,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Lo que el cliente puede ver de su comanda.
   function comandaPublica(slug, rest, o) {
     return {
-      pago: o.pago, enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
+      pago: o.pago, pagoCon: ultimoIntento(o) ? nombreSistema(ultimoIntento(o)) : SISTEMAS[sistemaActivo(slug, rest)] || "", enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
       pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
       id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total,
       entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
@@ -274,10 +640,11 @@ module.exports = function montarRestaurante(app, deps) {
       entrega: rest.entrega,
       cobro: rest.cobro,
       enLinea: EN_LINEA,
-      pruebaPago: !!(rest.wompi && rest.wompi.ambiente === "test"),
+      sistema: SISTEMAS[sistemaActivo(req.params.slug, rest)] || "",
+      pruebaPago: (rest[sistemaActivo(req.params.slug, rest)] || {}).ambiente === "test",
       enlacePago: ENLACE,
       proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
-      medio: rest.transferencia ? rest.transferencia.medio : "",
+      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
       pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
       productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
         ({ id, categoria, nombre, descripcion, precio, disponible })),
@@ -350,9 +717,11 @@ module.exports = function montarRestaurante(app, deps) {
       html.tapin-dark .m-pasos li.hecho{border-color:#ffdc7a;}
       .m-estado-pago{background:var(--r-tenue);border-radius:12px;padding:10px 13px;margin-top:12px;font-weight:700;}
       .m-estado-pago.alerta{background:#fff3cd;color:#5c4400;}
-      .m-pagar{display:flex;align-items:center;justify-content:center;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
+      .m-pagar{display:flex;align-items:center;justify-content:center;text-align:center;padding:12px 16px;line-height:1.3;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
       .m-datos-pago{border:2px dashed var(--r-borde);border-radius:14px;padding:14px;margin-top:12px;display:grid;gap:8px;}
       .m-datos-pago .m-pagar{margin:0;}
+      .m-cuenta-pago{border-top:1px solid var(--r-borde);padding-top:10px;}
+      .m-cuenta-pago>div{min-width:0;overflow-wrap:anywhere;}
       .m-numero{font-size:1.2rem;min-width:0;overflow-wrap:anywhere;}
       .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:30px;}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
@@ -472,19 +841,89 @@ module.exports = function montarRestaurante(app, deps) {
     const orden = ctx && leerComandas(req.params.slug).ordenes
       .find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+    revisarPendientes(req.params.slug, [orden]);
     res.json(comandaPublica(req.params.slug, ctx.rest, orden));
   });
 
-  // Manda al checkout de Wompi del restaurante. El monto sale del pedido
-  // guardado y va firmado, así que no se puede cambiar desde el celular.
-  app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res) => {
+  // Mercado Pago y Bold: crea el cobro en la cuenta del restaurante, o sigue con
+  // el que ya está abierto. Nunca deja dos cobros abiertos para un pedido.
+  async function irAPagar(req, res, base) {
+    const { slug, id } = req.params;
+    const leerTodo = () => {
+      const ctx = buscarMesa(req);
+      const comandas = ctx && leerComandas(slug);
+      const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+      return orden ? { ctx, comandas, orden, sistema: sistemaActivo(slug, ctx.rest) } : null;
+    };
+    const enCurso = () => paginaMensaje(res, 409, "Estamos revisando tu pago anterior", "No pagues de nuevo. Espera unos minutos o acércate a la caja.");
+    const noAbrio = () => paginaMensaje(res, 502, "No pudimos abrir el pago", "No se hizo ningún cobro. Inténtalo otra vez o paga en la caja.");
+
+    let d = leerTodo();
+    let intento = d && ultimoIntento(d.orden);
+    if (intento && !intento.estado && intento.sistema && intento.sistema !== "wompi") {
+      if (!(await revisarIntento(slug, id, intento.referencia))) return enCurso();
+      d = leerTodo();
+      intento = d && ultimoIntento(d.orden);
+    }
+    if (!d || !puedePagarEnLinea(slug, d.ctx.rest, d.orden)) return res.redirect(303, base);
+    const { sistema } = d;
+    // Ahora cobra con Wompi y el cobro anterior ya se cerró: sigue por su camino.
+    if (sistema === "wompi" && !(intento && !intento.estado)) return res.redirect(303, `${base}/orden/${id}/pagar`);
+    if (intento && !intento.estado) {
+      const abierto = intento.sistema === "wompi" || !intento.sistema ? new Date(intento.vence) > new Date() : true;
+      if (abierto) {
+        if (intento.sistema !== sistema) return enCurso(); // empezó con otro sistema
+        const con = await conexionActual(slug, sistema);
+        if (!con || cuentaDe(sistema, con) !== intento.cuenta || con.ambiente !== intento.ambiente) return enCurso();
+        return res.redirect(303, intento.url);
+      }
+    }
+    const numero = (d.orden.intentosPago || []).length + 1;
+    if (numero > MAX_INTENTOS_PAGO) return paginaMensaje(res, 429, "Demasiados intentos", "Acércate a la caja para pagar.");
+
+    const con = await conexionActual(slug, sistema);
+    if (!con) return noAbrio();
+    // PlacetoPay lleva una referencia más corta, por si limita su tamaño.
+    const referencia = sistema === "placetopay" ? `t-${id.slice(0, 24)}-${numero}` : `tapinmenu-${id}-${numero}`;
+    const vence = Date.now() + MINUTOS_PAGO * 60 * 1000;
+    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${base}/volver`, {
+      ip: String(req.ip || "").replace(/^::ffff:/, "").slice(0, 46) || "127.0.0.1",
+      navegador: String(req.get("user-agent") || "navegador").slice(0, 255),
+    });
+    if (!creado) return noAbrio();
+
+    // Pudo cambiar mientras se creaba (pagó en la caja, lo cancelaron, cambió la
+    // cuenta). En ese caso no se entrega el enlace, y nadie puede pagarlo.
+    const ahora = leerTodo();
+    const conAhora = ahora && conexion(slug, ahora.ctx.rest, sistema);
+    if (!ahora || ahora.sistema !== sistema || !conAhora || cuentaDe(sistema, conAhora) !== cuentaDe(sistema, con)
+      || ahora.orden.total !== d.orden.total || !puedePagarEnLinea(slug, ahora.ctx.rest, ahora.orden)) {
+      return res.redirect(303, base);
+    }
+    ahora.orden.intentosPago = ahora.orden.intentosPago || [];
+    ahora.orden.intentosPago.push({
+      sistema, referencia, ambiente: con.ambiente, cuenta: cuentaDe(sistema, con),
+      cobro: creado.cobro, url: creado.url, estado: "", vence: new Date(vence).toISOString(),
+    });
+    guardarComandas(slug, ahora.comandas);
+    res.redirect(303, creado.url);
+  }
+
+  // Manda a la página de pago del sistema que usa el restaurante. El monto sale
+  // del pedido guardado, así que no se puede cambiar desde el celular.
+  app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res, next) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
     const comandas = ctx && leerComandas(slug);
     const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
-    if (!puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    const previo = ultimoIntento(orden);
+    const previoExterno = !!(previo && !previo.estado && previo.sistema && previo.sistema !== "wompi");
+    if (!previoExterno && !puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    if (previoExterno || sistemaActivo(slug, ctx.rest) !== "wompi") {
+      return conTurno(`pagar:${slug}:${id}`, () => irAPagar(req, res, base)).catch(next);
+    }
     const cred = credenciales(slug, ctx.rest);
 
     // Se reutiliza el intento que sigue en curso, para no abrir dos cobros a la
@@ -512,7 +951,7 @@ module.exports = function montarRestaurante(app, deps) {
     });
     res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
   });
-  // Al volver de Wompi no se confirma nada: la página espera el aviso firmado.
+  // Al volver de pagar no se confirma nada: la página espera la confirmación.
   app.get("/mesa/:slug/:codigo/volver", (req, res) => {
     res.redirect(303, `/mesa/${encodeURIComponent(req.params.slug)}/${encodeURIComponent(req.params.codigo)}`);
   });
@@ -584,9 +1023,10 @@ module.exports = function montarRestaurante(app, deps) {
     if (tx.status === "APPROVED") {
       if (orden.pagado || orden.estado === "cancelado") {
         orden.devolver = (orden.devolver || 0) + orden.total;
+        Object.assign(orden, { devolverEn: nombreSistema(intento), devolverTx: tx.id });
         if (!orden.pagoTx) orden.pagoTx = tx.id;
       } else {
-        Object.assign(orden, { pagado: true, pagoTx: tx.id, pago: EN_LINEA });
+        Object.assign(orden, { pagado: true, pagoTx: tx.id, pagadoCon: nombreSistema(intento), pago: EN_LINEA });
         delete orden.pagoAnulado;
       }
     } else if (tx.status === "VOIDED" && previo === "APPROVED") {
@@ -667,9 +1107,10 @@ module.exports = function montarRestaurante(app, deps) {
 
   app.get("/cocina/:slug/datos", exigirCocina, (req, res) => {
     const { ordenes, avisos } = leerComandas(req.params.slug);
+    revisarPendientes(req.params.slug, ordenes);
     res.json({
       ordenes: ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-        ({ ...o, pagoEstado: estadoPago({ intentosPago }) })),
+        ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) })),
       avisos: avisos.map(({ mesaCodigo, ...a }) => a),
     });
   });
@@ -698,7 +1139,10 @@ module.exports = function montarRestaurante(app, deps) {
         return res.status(409).json({ error: "Primero marca el pedido como pagado." });
       }
       orden.estado = accion === "cancelar" ? "cancelado" : ESTADOS[i + 1];
-      if (accion === "cancelar" && orden.pagado && orden.pagoTx) orden.devolver = (orden.devolver || 0) + orden.total;
+      if (accion === "cancelar" && orden.pagado && orden.pagadoCon) {
+        orden.devolver = (orden.devolver || 0) + orden.total;
+        Object.assign(orden, { devolverEn: orden.pagadoCon, devolverTx: orden.pagoTx });
+      }
     } else {
       return res.status(400).json({ error: "Acción no válida." });
     }
@@ -808,7 +1252,30 @@ module.exports = function montarRestaurante(app, deps) {
     const general = rest.general || "menu";
     const w = rest.wompi;
     const cred = credenciales(slug, rest);
-    const { enlaceCobro, transferencia } = rest;
+    const { enlaceCobro } = rest;
+    const cuentas = cuentasTransferencia(rest);
+    const estadoSistema = (x, disponible) => {
+      const dato = rest[x];
+      const usable = dato && conexion(slug, rest, x);
+      const nombre = !dato ? (disponible ? "Conectar" : "No disponible") : !usable ? "Reconectar" : !dato.activo ? "Apagado" : dato.ambiente === "test" ? "En prueba" : "Conectado";
+      return `<span class="cobro-estado${usable && dato.activo ? " si" : ""}">${nombre}</span>`;
+    };
+    const controlSistema = (x, detalle) => {
+      const dato = rest[x];
+      if (!dato) return "";
+      if (!conexion(slug, rest, x)) return `<div class="r-error" role="alert">La conexión ya no sirve. Vuelve a conectar tu cuenta.</div>`;
+      const otro = Object.keys(SISTEMAS).find((y) => y !== x && rest[y] && rest[y].activo);
+      return `
+          <p><b>${dato.ambiente === "test" ? "Modo de prueba" : "Dinero real"} · ${dato.activo ? "Activado" : "Apagado"}</b><br><span class="r-suave">${detalle}</span></p>
+          ${dato.ambiente === "test" ? `<p class="r-nota-imp">Los pagos de prueba no son dinero real y no marcan el pedido como pagado. No los actives mientras atiendes clientes.</p>` : ""}
+          <form method="POST" action="${url(`/${x}/activo`)}" ${dato.activo ? "" : `data-confirmar="¿Confirmas que esta cuenta de ${SISTEMAS[x]} es de tu restaurante?${otro ? ` Se apagará ${SISTEMAS[otro]}.` : ""}"`}>
+            <input type="hidden" name="activo" value="${dato.activo ? "no" : "si"}">
+            <button type="submit" class="r-btn">${dato.activo ? "Apagar" : `Cobrar con ${SISTEMAS[x]}`}</button>
+          </form>
+          <form method="POST" action="${url(`/${x}/quitar`)}" data-confirmar="Se borrarán de Tapin los datos de conexión con ${SISTEMAS[x]}. ¿Continuar?" style="margin-top:10px;">
+            <button type="submit" class="r-btn rojo">Desconectar</button>
+          </form>`;
+    };
     const quitarCobro = (ruta, pregunta) => `
       <form method="POST" action="${url(ruta)}" data-confirmar="${pregunta}" style="margin-top:10px;">
         <input type="hidden" name="quitar" value="si"><button type="submit" class="r-btn rojo">Quitar</button>
@@ -869,7 +1336,7 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
-          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (transferencia ? 1 : 0)}</small></a>
+          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
           <a href="#cocina"><b>Cocina</b><small>Pantalla</small></a>
         </nav>
 
@@ -944,6 +1411,49 @@ module.exports = function montarRestaurante(app, deps) {
         <h2>Cobros</h2>
         <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
         <h3 class="p-sub">Se confirman automáticamente</h3>
+        <p class="r-suave">Conecta el sistema que ya usa tu negocio. Puedes conectar varios, pero solo uno cobra a la vez.</p>
+
+        <details class="r-caja cobro"${rest.mercadopago ? " open" : ""}>
+          <summary><span><b>Mercado Pago</b><small>Inicia sesión y autoriza</small></span>${estadoSistema("mercadopago", mpDisponible)}</summary>
+          ${!mpDisponible && !rest.mercadopago ? `<p>Esta conexión todavía no está disponible. Mientras tanto, puedes usar tu enlace de cobro en “Otro sistema”.</p>` : `
+          <p>El cliente paga con Mercado Pago y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero ni ve tu contraseña. Mercado Pago te cobra sus tarifas.</p>
+          ${controlSistema("mercadopago", rest.mercadopago ? `Cuenta número ${e(rest.mercadopago.usuario)}` : "")}
+          ${mpDisponible ? `<form method="POST" action="${url("/mercadopago")}" style="margin-top:10px;">
+            <p class="r-suave">Te llevaremos a Mercado Pago. Entra con la cuenta del negocio y acepta la conexión. Esto le permite a Tapin crear cobros y consultar pagos. Antes de aceptar, revisa los permisos que te muestra Mercado Pago.</p>
+            <button type="submit" class="r-btn${rest.mercadopago ? " claro" : ""}">${rest.mercadopago ? "Conectar de nuevo" : "Conectar con Mercado Pago"}</button>
+          </form>` : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.bold ? " open" : ""}>
+          <summary><span><b>Bold</b><small>Con tu llave de identidad</small></span>${estadoSistema("bold", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con Bold y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. Bold te cobra sus tarifas.</p>
+          ${controlSistema("bold", rest.bold ? `Llave terminada en ${e(rest.bold.final)}` : "")}
+          ${rest.bold ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar la llave</b></summary>` : ""}
+          <form method="POST" action="${url("/bold")}" autocomplete="off" style="margin-top:10px;">
+            <p>En Bold, activa las llaves del <b>Botón de pagos</b> y copia la <b>llave de identidad</b>. Nunca pegues aquí la llave secreta.</p>
+            <label>Llave de identidad<input class="r-campo" type="password" name="llave" required maxlength="250" autocomplete="new-password"></label>
+            <label>Esta llave es<select class="r-campo" name="ambiente"><option value="test">De prueba (empieza con esta)</option><option value="prod">De producción: cobra dinero real</option></select></label>
+            <button type="submit" class="r-btn${rest.bold ? " claro" : ""}">${rest.bold ? "Cambiar llave" : "Conectar Bold"}</button>
+          </form>${rest.bold ? "</details>" : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.placetopay ? " open" : ""}>
+          <summary><span><b>PlacetoPay</b><small>Con las llaves de tu Checkout</small></span>${estadoSistema("placetopay", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con PlacetoPay y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. PlacetoPay te cobra sus tarifas y recibe la dirección IP y el tipo de navegador del cliente, porque los exige.</p>
+          ${controlSistema("placetopay", rest.placetopay ? e(rest.placetopay.servidor.replace("https://", "")) : "")}
+          ${rest.placetopay ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar los datos</b></summary>` : ""}
+          <form method="POST" action="${url("/placetopay")}" autocomplete="off" style="margin-top:10px;">
+            <p>Pídele a PlacetoPay los datos de <b>Web Checkout</b>. Empieza con los de prueba. Nunca pegues la contraseña de tu cuenta.</p>
+            <label>Dirección de Checkout<input class="r-campo" type="url" name="servidor" required maxlength="200" placeholder="https://checkout-test.placetopay.com"></label>
+            <label>Login<input class="r-campo" name="login" required maxlength="120" autocomplete="off" spellcheck="false"></label>
+            <label>Llave secreta (secretKey)<input class="r-campo" type="password" name="secreto" required maxlength="200" autocomplete="new-password"></label>
+            <p class="r-suave">La guardamos cifrada y no la volvemos a mostrar. Comprobaremos los datos cuando hagas el primer pago de prueba.</p>
+            <button type="submit" class="r-btn${rest.placetopay ? " claro" : ""}">${rest.placetopay ? "Cambiar datos" : "Conectar PlacetoPay"}</button>
+          </form>${rest.placetopay ? "</details>" : ""}`}
+        </details>
+
         <details class="r-caja cobro"${w ? " open" : ""}>
           <summary><span><b>Wompi</b><small>Pago en línea</small></span>
             <span class="cobro-estado${w && w.activo && cred ? " si" : ""}">${!CLAVE_PAGOS ? "No disponible" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
@@ -987,28 +1497,32 @@ module.exports = function montarRestaurante(app, deps) {
 
         <details class="r-caja cobro">
           <summary><span><b>Nequi, Daviplata, Bre-B o banco</b><small>Transferencia</small></span>
-            <span class="cobro-estado${transferencia ? " si" : ""}">${transferencia ? "Agregado" : "Conectar"}</span></summary>
-          <p>El cliente verá estos datos después de hacer su pedido. Cualquiera que pida podrá verlos, así que usa una cuenta del negocio. Nunca pongas claves ni códigos.</p>
+            <span class="cobro-estado${cuentas.length ? " si" : ""}">${cuentas.length > 1 ? `${cuentas.length} agregadas` : cuentas.length ? "Agregado" : "Conectar"}</span></summary>
+          <p>El cliente verá estos datos después de hacer su pedido y elegirá dónde transferir. Cualquiera que pida podrá verlos, así que usa cuentas del negocio. Nunca pongas claves ni códigos.</p>
           <p class="r-nota-imp">Un comprobante puede ser falso. Comprueba en tu cuenta que llegó el dinero.</p>
+          ${cuentas.map((x) => `<div class="r-caja r-fila"><span style="min-width:0;overflow-wrap:anywhere;"><b>${e(x.medio)}</b><small>${e(x.numero)} · ${e(x.titular)}</small></span>
+            <form method="POST" action="${url("/transferencia")}" data-confirmar="Los clientes ya no verán esta cuenta. ¿Quitarla?"><input type="hidden" name="quitar" value="${e(x.id)}"><button type="submit" class="r-btn rojo">Quitar</button></form></div>`).join("")}
+          ${cuentas.length >= MAX_TRANSFERENCIAS ? `<p class="r-suave">Ya agregaste el máximo de ${MAX_TRANSFERENCIAS} cuentas.</p>` : `
           <form method="POST" action="${url("/transferencia")}" autocomplete="off">
-            <label>Medio<select class="r-campo" name="medio">${MEDIOS_TRANSFERENCIA.map((x) => opcion(x, transferencia && transferencia.medio, x)).join("")}</select></label>
-            <label>Número, llave o cuenta<input class="r-campo" name="numero" required maxlength="80" autocomplete="off" placeholder="Si es un banco, incluye el banco y el tipo de cuenta" value="${e(transferencia && transferencia.numero)}"></label>
-            <label>Nombre del titular<input class="r-campo" name="titular" required maxlength="80" autocomplete="off" value="${e(transferencia && transferencia.titular)}"></label>
-            <button type="submit" class="r-btn">${transferencia ? "Guardar cambios" : "Agregar datos"}</button>
-          </form>
-          ${transferencia ? quitarCobro("/transferencia", "Los clientes ya no verán estos datos. ¿Quitarlos?") : ""}
+            <label>Medio<select class="r-campo" name="medio">${MEDIOS_TRANSFERENCIA.map((x) => opcion(x, "", x)).join("")}</select></label>
+            <label>Número, llave o cuenta<input class="r-campo" name="numero" required maxlength="80" autocomplete="off" placeholder="Si es un banco, incluye el banco y el tipo de cuenta"></label>
+            <label>Nombre del titular<input class="r-campo" name="titular" required maxlength="80" autocomplete="off"></label>
+            <button type="submit" class="r-btn">${cuentas.length ? "Agregar otra" : "Agregar datos"}</button>
+          </form>`}
         </details>
 
         <details class="r-caja cobro">
-          <summary><span><b>Bold, Mercado Pago u otro</b><small>Con tu enlace de cobro</small></span>
+          <summary><span><b>Otro sistema</b><small>PayU, ePayco, Addi y cualquiera con enlace</small></span>
             <span class="cobro-estado${enlaceCobro ? " si" : ""}">${enlaceCobro ? "Agregado" : "Conectar"}</span></summary>
           <p>Crea un enlace de cobro en tu cuenta y pégalo aquí. Debe servir para varios clientes y dejar que cada uno escriba el valor. No necesitamos tus llaves ni tu contraseña.</p>
           <p class="r-nota-imp">Tapin no sabe si el cliente pagó. Antes de preparar o entregar el pedido, comprueba en tu cuenta que llegó el valor exacto.</p>
           <form method="POST" action="${url("/enlace-cobro")}">
-            <label>¿Cuál usas?<select class="r-campo" name="proveedor">${PROVEEDORES.map((x) => opcion(x, enlaceCobro && enlaceCobro.proveedor, x)).join("")}</select></label>
+            <label>¿Qué sistema usas?<input class="r-campo" name="proveedor" required minlength="2" maxlength="30" list="sistemas-pago" autocomplete="off" placeholder="Ej: PayU, ePayco, Addi" value="${e(enlaceCobro && enlaceCobro.proveedor)}"></label>
+            <datalist id="sistemas-pago">${PROVEEDORES.map((x) => `<option value="${x}"></option>`).join("")}</datalist>
             <label>Enlace de cobro<input class="r-campo" type="url" name="url" required maxlength="500" placeholder="https://..." value="${e(enlaceCobro && enlaceCobro.url)}"></label>
             <button type="submit" class="r-btn">${enlaceCobro ? "Guardar cambios" : "Agregar enlace"}</button>
           </form>
+          <p class="r-suave">¿Quieres que se confirme automáticamente? <a href="https://wa.me/573003489609?text=${encodeURIComponent("Hola, quiero que Tapin confirme automáticamente los pagos de mi sistema: ")}" target="_blank" rel="noopener noreferrer">Escríbenos y dinos cuál usas</a>. Revisaremos si se puede conectar.</p>
           ${enlaceCobro ? quitarCobro("/enlace-cobro", "Los clientes ya no podrán pagar con este enlace. ¿Quitarlo?") : ""}
         </details>
 
@@ -1055,43 +1569,177 @@ ${leerMenuPegado.toString()}
   });
 
   // Cambiar las llaves con un pago en curso impediría confirmar ese pago.
-  function hayPagosEnCurso(slug) {
+  function hayPagosEnCurso(slug, sistema) {
     const limite = Date.now() - 30 * 60 * 1000;
-    return leerComandas(slug).ordenes.some((o) => {
-      const i = ultimoIntento(o);
-      return i && estadoPago(o) === "iniciado" && (i.estado === "PENDING" || new Date(i.vence).getTime() > limite);
-    });
+    return leerComandas(slug).ordenes.some((o) => (o.intentosPago || []).some((i) =>
+      (i.sistema || "wompi") === sistema && (!i.estado || i.estado === "PENDING")
+      && new Date(i.vence).getTime() > (i.estado === "PENDING" ? Date.now() - 864e5 : limite)));
   }
   const avisoEnCurso = (res) => paginaMensaje(res, 409, "Hay un pago en curso", "Apaga los pagos en línea, espera unos 45 minutos y vuelve a intentarlo.");
 
   app.post(`${rutaPanel}/enlace-cobro`, exigirDueno, (req, res) => {
+    if (SOLO_PRUEBAS) return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Aquí no se pueden agregar enlaces de cobro, porque podrían cobrar dinero real.");
     const rest = leerRestaurante(req.params.slug);
     if (req.body.quitar === "si") {
       delete rest.enlaceCobro;
     } else {
       const url = enlaceDeCobro(texto(req.body.url, 600));
-      if (!url || !PROVEEDORES.includes(req.body.proveedor)) {
-        return paginaMensaje(res, 400, "Revisa el enlace", "Elige el sistema y pega un enlace de cobro completo que empiece por https://");
+      const proveedor = texto(req.body.proveedor, 60);
+      if (!url || !/^[\p{L}\p{N}][\p{L}\p{N} .&+-]{1,29}$/u.test(proveedor)) {
+        return paginaMensaje(res, 400, "Revisa el enlace", "Escribe el nombre del sistema (hasta 30 letras o números) y pega un enlace de cobro completo que empiece por https://");
       }
-      rest.enlaceCobro = { proveedor: req.body.proveedor, url };
+      rest.enlaceCobro = { proveedor, url };
     }
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
   app.post(`${rutaPanel}/transferencia`, exigirDueno, (req, res) => {
+    if (SOLO_PRUEBAS) return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Aquí no se pueden agregar cuentas para transferir, porque alguien podría enviar dinero real.");
     const rest = leerRestaurante(req.params.slug);
-    if (req.body.quitar === "si") {
-      delete rest.transferencia;
+    const cuentas = cuentasTransferencia(rest);
+    if (req.body.quitar) {
+      rest.transferencias = req.body.quitar === "si" ? [] : cuentas.filter((x) => x.id !== req.body.quitar);
     } else {
+      if (cuentas.length >= MAX_TRANSFERENCIAS) {
+        return paginaMensaje(res, 400, "Demasiadas cuentas", `Puedes agregar hasta ${MAX_TRANSFERENCIAS}. Quita una primero.`);
+      }
       const datos = { medio: req.body.medio, numero: texto(req.body.numero, 80), titular: texto(req.body.titular, 80) };
       if (!MEDIOS_TRANSFERENCIA.includes(datos.medio) || !datos.numero || !datos.titular) {
         return paginaMensaje(res, 400, "Revisa los datos", "Elige el medio y escribe el número, llave o cuenta y el nombre del titular.");
       }
-      rest.transferencia = datos;
+      if (cuentas.some((x) => x.medio === datos.medio && x.numero === datos.numero)) {
+        return paginaMensaje(res, 400, "Esa cuenta ya está", "Agrega un número, llave o cuenta diferente.");
+      }
+      rest.transferencias = [...cuentas, { id: aleatorio(6), ...datos }];
     }
+    delete rest.transferencia; // ya quedó en la lista
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
+
+  // ---------- Bold: con la llave de identidad (nunca la secreta) ----------
+  app.post(`${rutaPanel}/bold`, exigirDueno, (req, res, next) => {
+    const { slug } = req.params;
+    const llave = texto(req.body.llave, 300);
+    const ambiente = req.body.ambiente;
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!/^[\w.-]{16,250}$/.test(llave) || /^(prv|pub)_|^APP_USR|^TEST-|_(integrity|events)_/.test(llave) || !["test", "prod"].includes(ambiente)) {
+      return paginaMensaje(res, 400, "Revisa la llave de Bold", "Pega la llave de identidad del Botón de pagos y elige si es de prueba o de dinero real. No uses la llave secreta.");
+    }
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo una llave de prueba de Bold.");
+    if (hayPagosEnCurso(slug, "bold")) return avisoEnCurso(res);
+    // Consulta de solo lectura: comprueba la llave sin crear cobros.
+    llamarApi(BOLD_API + "/payment_methods", { autorizacion: "x-api-key " + llave }).then((r) => {
+      if (!r || !r.payload || !r.payload.payment_methods) {
+        return paginaMensaje(res, 400, "No pudimos conectar con Bold", "Comprueba que sea la llave de identidad y que esté activa. Después, inténtalo otra vez.");
+      }
+      if (hayPagosEnCurso(slug, "bold")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.bold = { ambiente, llave: cifrar(slug, llave), final: llave.slice(-4), activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    }).catch(next);
+  });
+
+  // ---------- Mercado Pago: el dueño autoriza a Tapin desde su cuenta ----------
+  const autorizaciones = new Map(); // state -> { slug, verificador, clave, vence }
+  const COOKIE_MP = "tapin_mp_estado";
+  const leerCookieMP = (req) => {
+    const x = String(req.headers.cookie || "").split(";").map((v) => v.trim()).find((v) => v.startsWith(COOKIE_MP + "="));
+    return x ? x.slice(COOKIE_MP.length + 1) : "";
+  };
+  app.post(`${rutaPanel}/mercadopago`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    if (!mpDisponible) return paginaMensaje(res, 409, "Todavía no disponible", "Tapin aún no ha activado la conexión con Mercado Pago.");
+    if (hayPagosEnCurso(slug, "mercadopago")) return avisoEnCurso(res);
+    const ahora = Date.now();
+    for (const [k, v] of autorizaciones) if (v.vence < ahora) autorizaciones.delete(k);
+    if (autorizaciones.size >= 500) return paginaMensaje(res, 429, "Demasiadas solicitudes", "Espera unos minutos e inténtalo de nuevo.");
+    const state = aleatorio(32);
+    const verificador = aleatorio(32); // 64 caracteres; PKCE pide entre 43 y 128
+    autorizaciones.set(state, { slug, verificador, clave: req.claveDueno, vence: ahora + 10 * 60 * 1000 });
+    // La cookie ata la autorización a este navegador.
+    res.append("Set-Cookie", `${COOKIE_MP}=${state}; Max-Age=600; Path=/conectar/mercadopago; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, "https://auth.mercadopago.com/authorization?" + new URLSearchParams({
+      client_id: MP.id, response_type: "code", platform_id: "mp", state, redirect_uri: MP.volver,
+      code_challenge: crypto.createHash("sha256").update(verificador).digest("base64url"), code_challenge_method: "S256",
+    }));
+  });
+  app.get("/conectar/mercadopago/volver", limitarIntentos(20, 10), (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const code = typeof req.query.code === "string" ? req.query.code.slice(0, 500) : "";
+    const pedido = autorizaciones.get(state);
+    if (!pedido || pedido.vence < Date.now() || !iguales(leerCookieMP(req), state)) {
+      return paginaMensaje(res, 400, "La conexión venció", "Vuelve a tu panel de Tapin y toca Conectar otra vez.");
+    }
+    autorizaciones.delete(state); // sirve una sola vez
+    res.append("Set-Cookie", `${COOKIE_MP}=; Max-Age=0; Path=/conectar/mercadopago; HttpOnly; Secure; SameSite=Lax`);
+    const { slug } = pedido;
+    const panel = `/mi-panel/${encodeURIComponent(slug)}/restaurante?key=${encodeURIComponent(pedido.clave)}#pagos`;
+    if (!code) return res.redirect(303, panel); // el dueño no autorizó
+    llamarApi(MP_API + "/oauth/token", {
+      metodo: "POST",
+      cuerpo: {
+        client_id: MP.id, client_secret: MP.secreto, grant_type: "authorization_code", code,
+        redirect_uri: MP.volver, code_verifier: pedido.verificador, test_token: MP.prueba ? "true" : "false",
+      },
+    }).then((r) => {
+      const datos = datosMP(slug, r);
+      if (!datos) return paginaMensaje(res, 502, "No pudimos conectar con Mercado Pago", "Vuelve a tu panel de Tapin e inténtalo otra vez.");
+      if (!obtenerNegocio(slug) || hayPagosEnCurso(slug, "mercadopago")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.mercadopago = { ...datos, activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, panel);
+    }).catch(next);
+  });
+
+  // ---------- PlacetoPay ----------
+  app.post(`${rutaPanel}/placetopay`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const servidor = servidorP2P(texto(req.body.servidor, 200));
+    const login = texto(req.body.login, 120);
+    const secreto = texto(req.body.secreto, 200);
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!servidor || !/^[\w.-]{6,100}$/.test(login) || !/^[\x21-\x7e]{6,200}$/.test(secreto)) {
+      return paginaMensaje(res, 400, "Revisa los datos de PlacetoPay", "Pega la dirección, el login y la llave secreta que te dio PlacetoPay. La dirección debe ser de Checkout y terminar en placetopay.com.");
+    }
+    if (SOLO_PRUEBAS && servidor !== "https://checkout-test.placetopay.com") {
+      return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo https://checkout-test.placetopay.com");
+    }
+    if (hayPagosEnCurso(slug, "placetopay")) return avisoEnCurso(res);
+    const rest = leerRestaurante(slug);
+    rest.placetopay = {
+      servidor, login, secreto: cifrar(slug, secreto), activo: false,
+      ambiente: servidor === "https://checkout-test.placetopay.com" ? "test" : "prod",
+    };
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+
+  for (const sistema of ["mercadopago", "bold", "placetopay"]) {
+    app.post(`${rutaPanel}/${sistema}/activo`, exigirDueno, (req, res) => {
+      const { slug } = req.params;
+      const rest = leerRestaurante(slug);
+      const activar = req.body.activo === "si";
+      if (!rest[sistema] || (activar && !conexion(slug, rest, sistema))) {
+        return paginaMensaje(res, 409, "Conecta tu cuenta", `Primero conecta la cuenta de ${SISTEMAS[sistema]} de tu restaurante.`);
+      }
+      activarSistema(rest, sistema, activar);
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    });
+    app.post(`${rutaPanel}/${sistema}/quitar`, exigirDueno, (req, res) => {
+      const { slug } = req.params;
+      if (hayPagosEnCurso(slug, sistema)) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      delete rest[sistema];
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    });
+  }
 
   app.post(`${rutaPanel}/wompi`, exigirDueno, (req, res) => {
     if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
@@ -1102,7 +1750,8 @@ ${leerMenuPegado.toString()}
     if (!ambiente || !secreto(integridad, "integrity") || !secreto(eventos, "events")) {
       return paginaMensaje(res, 400, "Revisa los datos de Wompi", "La llave pública y los dos secretos deben ser correctos y del mismo ambiente: prueba o producción. No uses tu llave privada.");
     }
-    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo llaves de prueba de Wompi.");
+    if (hayPagosEnCurso(slug, "wompi")) return avisoEnCurso(res);
     const rest = leerRestaurante(slug);
     rest.wompi = { ambiente, publica, integridad: cifrar(slug, integridad), eventos: cifrar(slug, eventos), activo: false };
     guardarRestaurante(slug, rest);
@@ -1115,13 +1764,13 @@ ${leerMenuPegado.toString()}
     if (!rest.wompi || (activar && !credenciales(slug, rest))) {
       return paginaMensaje(res, 409, "Conecta tu cuenta", "Primero conecta la cuenta de Wompi de tu restaurante.");
     }
-    rest.wompi.activo = activar;
+    activarSistema(rest, "wompi", activar);
     guardarRestaurante(slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
   app.post(`${rutaPanel}/wompi/quitar`, exigirDueno, (req, res) => {
     const { slug } = req.params;
-    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    if (hayPagosEnCurso(slug, "wompi")) return avisoEnCurso(res);
     const rest = leerRestaurante(slug);
     delete rest.wompi;
     guardarRestaurante(slug, rest);
@@ -1427,9 +2076,9 @@ function clienteMesa(D) {
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
     $("aviso-cobro").textContent = pagoElegido() === D.enLinea
-      ? (D.demo ? "Esto es una demostración: no se abrirá Wompi ni se cobrará nada."
+      ? (D.demo ? "Esto es una demostración: no se abrirá ningún pago ni se cobrará nada."
         : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
-          : "Te llevaremos a Wompi para pagar. El dinero va directo al restaurante.")
+          : "Te llevaremos a " + D.sistema + " para pagar. El dinero va directo al restaurante.")
       : pagoElegido() === D.enlacePago ? "Envía el pedido y verás el enlace para pagar. El restaurante comprobará que llegó el dinero."
       : pagoElegido() === "Transferencia" && D.medio ? "Envía el pedido y verás los datos para transferir. El restaurante comprobará que llegó el dinero."
       : D.cobro === "antes" ? "Envía el pedido y paga en la caja. Después empezamos a prepararlo."
@@ -1452,7 +2101,7 @@ function clienteMesa(D) {
     if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : "Pagado", false];
     if (o.prueba) return ["Pago de prueba aprobado. No es dinero real.", true];
     if (o.comoPagar) return ["Pago pendiente. El restaurante tiene que comprobar que llegó.", true];
-    if (o.pagoEstado === "iniciado") return ["Esperando a que Wompi confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
+    if (o.pagoEstado === "iniciado") return ["Esperando a que " + (o.pagoCon || "el sistema de pago") + " confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
     if (o.estado === "cancelado") return null;
     if (o.pagoEstado === "fallo") return [o.pagable ? "El pago no se completó. Inténtalo otra vez o paga en la caja." : "El pago no se completó. Paga en la caja.", true];
     return [o.pagable ? "Pago pendiente" : "Pago pendiente en la caja", false];
@@ -1468,20 +2117,26 @@ function clienteMesa(D) {
       a.rel = "noopener noreferrer";
       caja.append(crear("b", "", "Paga exactamente " + pesos(o.total)), a, crear("div", "r-suave", "Se abrirá " + d.dominio));
     } else {
-      const copiar = crear("button", "r-btn claro", "Copiar");
-      copiar.type = "button";
-      copiar.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(d.numero);
-          copiar.textContent = "Copiado";
-        } catch (_) {
-          copiar.textContent = "Cópialo a mano";
-        }
-        setTimeout(() => { copiar.textContent = "Copiar"; }, 2000);
-      };
-      const fila = crear("div", "r-fila");
-      fila.append(crear("b", "m-numero", d.numero), copiar);
-      caja.append(crear("b", "", "Transfiere exactamente " + pesos(o.total)), crear("div", "r-suave", d.medio + " · A nombre de " + d.titular), fila);
+      caja.append(crear("b", "", "Transfiere exactamente " + pesos(o.total) + (d.cuentas.length > 1 ? " a una sola de estas cuentas" : "")));
+      for (const x of d.cuentas) {
+        const copiar = crear("button", "r-btn claro", "Copiar");
+        copiar.type = "button";
+        copiar.setAttribute("aria-label", "Copiar " + x.medio);
+        copiar.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(x.numero);
+            copiar.textContent = "Copiado";
+          } catch (_) {
+            copiar.textContent = "Cópialo a mano";
+          }
+          setTimeout(() => { copiar.textContent = "Copiar"; }, 2000);
+        };
+        const fila = crear("div", "r-fila m-cuenta-pago");
+        const datos = crear("div");
+        datos.append(crear("div", "r-suave", x.medio + " · A nombre de " + x.titular), crear("b", "m-numero", x.numero));
+        fila.append(datos, copiar);
+        caja.append(fila);
+      }
     }
     caja.append(crear("div", "r-suave", "Después, muestra el comprobante y el pedido #" + o.numero + " en la caja. Si ya pagaste, no pagues otra vez."));
     return caja;
@@ -1603,7 +2258,7 @@ function clienteMesa(D) {
     };
   }
   const detalles = {
-    [D.enLinea]: "Con los medios que acepte el restaurante en Wompi",
+    [D.enLinea]: D.sistema ? "Con " + D.sistema : "Con el sistema del restaurante",
     Efectivo: "En la caja del restaurante",
     Tarjeta: "Con el datáfono del restaurante",
     [D.enlacePago]: "El restaurante comprueba el pago",
@@ -1728,7 +2383,7 @@ function clienteCocina(D) {
     }
     caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
-        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a Wompi"
+        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
           : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
@@ -1741,7 +2396,7 @@ function clienteCocina(D) {
     }
     if (!o.pagado) {
       acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
-        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de Wompi antes de cobrarle. ¿Marcar como pagado?")) return;
+        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
@@ -1758,7 +2413,7 @@ function clienteCocina(D) {
   function pintar(datos) {
     const devoluciones = datos.ordenes.filter((o) => o.devolver).map((o) => {
       const caja = crear("div", "r-caja r-devolver r-fila");
-      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de Wompi. Transacción: " + (o.pagoTx || "búscala en Wompi")),
+      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de " + (o.devolverEn || "pagos") + ". Transacción: " + (o.devolverTx || o.pagoTx || "búscala en tu cuenta").replace(/^(mercadopago|bold|placetopay)-/, "")),
         boton("Ya lo devolví", "claro", async () => {
           if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar("/orden/" + o.id, { accion: "devuelto" });
         }));

@@ -1,0 +1,161 @@
+// pruebas.js
+// Solo para el servicio "tapin-pruebas". server.js lo carga únicamente si existe
+// TAPIN_SOLO_PRUEBAS=si. Esa variable NUNCA debe ponerse en el servicio real.
+//
+//   1. No arranca si encuentra llaves de producción, correo o el disco real.
+//   2. Usa datos inventados en una carpeta temporal.
+//   3. Bloquea todas las páginas, menos la lista corta de PERMITIDAS.
+//   4. Muestra un aviso en cada página y pide no aparecer en buscadores.
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const SLUG = "PRUEBAS";
+// Todo lo que no esté aquí responde 404. Se compara en minúsculas, porque
+// Express no distingue mayúsculas en las rutas.
+const PERMITIDAS = [
+  /^\/entrar-pruebas$/,
+  /^\/demo-menu$/,
+  /^\/favicon\.(ico|svg)$/,
+  /^\/menu\/pruebas$/,
+  /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/pagar)?))?$/,
+  /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
+  /^\/conectar\/mercadopago\/volver$/,
+  /^\/webhook\/wompi\/restaurante\/pruebas$/,
+];
+
+function comprobarEntorno(env) {
+  const problemas = [];
+  // Solo se nombra la variable: nunca se escribe su valor en los registros.
+  for (const [nombre, valor] of Object.entries(env)) {
+    if (/(pub|prv)_prod_|prod_(integrity|events)_/i.test(String(valor))) problemas.push(`${nombre} tiene una llave de producción`);
+  }
+  for (const nombre of Object.keys(env)) {
+    if (/^(WOMPI_|EMAIL_|SENDGRID_|ANTHROPIC_|GOOGLE_)/.test(nombre)) problemas.push(`${nombre} no se usa en este servicio`);
+  }
+  if (env.DATA_DIR) problemas.push("DATA_DIR no debe existir: aquí solo se usan datos temporales");
+  for (const nombre of ["ADMIN_KEY", "PAGOS_CLAVE", "PRUEBAS_CLAVE"]) {
+    if ((env[nombre] || "").length < 32) problemas.push(`falta ${nombre} o tiene menos de 32 caracteres`);
+  }
+  if (new Set([env.ADMIN_KEY, env.PAGOS_CLAVE, env.PRUEBAS_CLAVE]).size !== 3) problemas.push("las tres claves deben ser diferentes");
+  return problemas;
+}
+
+// Claves que no cambian al reiniciar, para que los enlaces sigan sirviendo.
+const derivar = (uso, largo = 32) =>
+  crypto.createHmac("sha256", process.env.PRUEBAS_CLAVE).update(uso).digest("hex").slice(0, largo);
+
+function crearDatos(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const nuevo = (archivo, datos) => {
+    const ruta = path.join(dir, archivo);
+    if (!fs.existsSync(ruta)) fs.writeFileSync(ruta, JSON.stringify(datos, null, 2));
+  };
+  const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
+    ({ id, categoria, nombre, precio, descripcion, disponible });
+  nuevo("codigos.json", {
+    [SLUG]: {
+      activado: true, creado: new Date().toISOString(),
+      negocio: {
+        nombre: "Café de pruebas", categoria: "restaurante", pais: "colombia", plan: "basico",
+        googleUrl: "https://www.google.com/", claveAcceso: derivar("dueno"), email: "",
+      },
+    },
+  });
+  nuevo("restaurantes.json", {
+    [SLUG]: {
+      habilitado: true, activo: true, soloMenu: false, general: "menu", moneda: "COP",
+      entrega: "recoger", cobro: "antes", claveCocina: derivar("cocina"),
+      mesas: [
+        { codigo: derivar("mesa-1", 12), nombre: "Mesa 1" },
+        { codigo: derivar("mesa-2", 12), nombre: "Mesa 2" },
+      ],
+      contador: { dia: "", n: 0 },
+      productos: [
+        p("prueba1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
+        p("prueba2", "Bebidas", "Limonada de coco", 11000),
+        p("prueba3", "Bebidas", "Chocolate caliente", 9000, "Con queso", false),
+        p("prueba4", "Para comer", "Croissant de almendras", 11000),
+        p("prueba5", "Para comer", "Parrillada para dos", 75500, "Res, cerdo, pollo y papa criolla"),
+      ],
+    },
+  });
+}
+
+function iguales(a, b) {
+  const h = (v) => crypto.createHash("sha256").update(String(v || "")).digest();
+  return crypto.timingSafeEqual(h(a), h(b));
+}
+
+const AVISO = `<div role="note" style="background:#b3261e;color:#fff;font:700 14px/1.4 system-ui,sans-serif;text-align:center;padding:10px 64px 10px 16px;">SITIO DE PRUEBAS · No uses datos, tarjetas ni dinero reales</div>`;
+
+function paginaEntrada(error) {
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Tapin — Pruebas</title><style>
+*{box-sizing:border-box}body{margin:0;background:#fbf6e9;color:#062e1e;font:16px/1.5 system-ui,sans-serif}
+main{max-width:430px;margin:36px auto;padding:0 18px}h1{margin:0 0 8px}
+form{background:#fff;border:1px solid #dedccc;border-radius:18px;padding:22px;margin:18px 0}
+input,button{width:100%;font:inherit;padding:13px;border-radius:12px;min-height:48px}
+input{border:1px solid #8b9c92;margin:6px 0 14px}button{border:0;background:#0d432b;color:#fff;font-weight:700;cursor:pointer}
+.error{background:#fdecea;color:#8a1c10;border-radius:12px;padding:12px;font-weight:600}
+</style></head><body><main><h1>Pruebas de Tapin</h1>
+<p>Aquí puedes probar menús, pedidos y pagos con datos inventados. Los datos se borran cuando el servicio se duerme o se reinicia.</p>
+${error ? `<p class="error" role="alert">${error}</p>` : ""}
+<form method="POST" action="/entrar-pruebas"><label for="clave">Clave de pruebas</label>
+<input id="clave" name="clave" type="password" required maxlength="200" autocomplete="off">
+<button type="submit">Entrar al panel de pruebas</button></form>
+<p>Es el valor de <b>PRUEBAS_CLAVE</b>, en Render → tapin-pruebas → Environment. No la compartas.</p>
+<p><a href="/demo-menu">Ver la demo del menú</a></p></main></body></html>`;
+}
+
+module.exports = function prepararPruebas(app) {
+  const problemas = comprobarEntorno(process.env);
+  if (problemas.length) {
+    console.error("El servicio de pruebas no arrancó, para evitar usar datos o dinero reales:\n- " + problemas.join("\n- "));
+    process.exit(1);
+  }
+  // server.js lee estas variables después de cargar este archivo.
+  process.env.DATA_DIR = path.join(os.tmpdir(), "tapin-pruebas");
+  process.env.MP_MODO_PRUEBA = "si";
+  if (process.env.RENDER_EXTERNAL_URL) process.env.TAPIN_URL = process.env.RENDER_EXTERNAL_URL;
+  crearDatos(process.env.DATA_DIR);
+
+  const panel = () => `/mi-panel/${SLUG}/restaurante?key=${derivar("dueno")}`;
+  const fallos = new Map();
+
+  app.use((req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("Cache-Control", "no-store");
+    const enviar = res.send.bind(res);
+    res.send = (x) => enviar(typeof x === "string" ? x.replace(/<body[^>]*>/i, (etiqueta) => etiqueta + AVISO) : x);
+
+    const ruta = req.path.toLowerCase().replace(/(.)\/$/, "$1");
+    if (ruta === "/robots.txt") return res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+    if (ruta === "/") return res.redirect(303, "/entrar-pruebas");
+    if (ruta === "/mi-panel/pruebas") return res.redirect(303, "/entrar-pruebas"); // "Volver al panel"
+    if (!PERMITIDAS.some((x) => x.test(ruta))) {
+      return res.status(404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No disponible</title></head><body style="margin:0;font:16px/1.5 system-ui,sans-serif;"><main style="max-width:430px;margin:36px auto;padding:0 18px;"><h1>No disponible en las pruebas</h1><p><a href="/entrar-pruebas">Ir al inicio de las pruebas</a></p></main></body></html>`);
+    }
+    next();
+  });
+
+  app.get("/entrar-pruebas", (req, res) => res.send(paginaEntrada("")));
+  app.post("/entrar-pruebas", (req, res) => {
+    const ahora = Date.now();
+    for (const [ip, f] of fallos) if (f.hasta < ahora) fallos.delete(ip);
+    const f = fallos.get(req.ip) || { n: 0 };
+    if (f.n >= 10) return res.status(429).send(paginaEntrada("Demasiados intentos. Espera 15 minutos."));
+    const clave = req.body && typeof req.body.clave === "string" ? req.body.clave.trim() : "";
+    if (!iguales(clave, process.env.PRUEBAS_CLAVE)) {
+      fallos.set(req.ip, { n: f.n + 1, hasta: ahora + 15 * 60 * 1000 });
+      return res.status(401).send(paginaEntrada("La clave no es correcta."));
+    }
+    res.redirect(303, panel());
+  });
+  console.log("SERVICIO DE PRUEBAS: datos temporales y pagos reales bloqueados");
+};
+module.exports.comprobarEntorno = comprobarEntorno;
