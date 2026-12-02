@@ -3411,6 +3411,55 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
   const proyeccion = proyeccionPeriodo(eventos, negocio, periodoProyeccion);
   const soloLectura = req.query.key === negocio.claveSoloLectura && negocio.claveSoloLectura;
 
+  // Segundo servicio: menús y pedidos desde la mesa. Si está activado, se ven
+  // sus cifras aquí mismo; si no, se cuenta que existe. La clave de solo
+  // lectura no abre el panel de pedidos, así que tampoco ve el acceso.
+  const verPedidos = !soloLectura && (adminSesionValida(req) || pedidosRestaurante.habilitado(slug));
+  const pedidosResumen = verPedidos ? pedidosRestaurante.resumen(slug, zonaDe(negocio)) : null;
+  const enlacePedidos = `/mi-panel/${slug}/restaurante?key=${encodeURIComponent(req.query.key)}`;
+  const cop = (v) => `$${Number(v || 0).toLocaleString("es-CO")}`;
+  const deltaPedidos = (actual, antes, texto) => {
+    if (!antes) return "";
+    const pct = Math.round(((actual - antes) / antes) * 100);
+    return `<div class="dash-card-delta ${pct >= 0 ? "up" : "down"}">${pct >= 0 ? "▲ +" : "▼ "}${pct}% ${texto}</div>`;
+  };
+  const p = pedidosResumen;
+  const tarjetaPedidos = verPedidos ? `
+          <div class="seccion" id="pedidos">
+            <div class="card-titulo">Menú y pedidos desde la mesa
+              <span class="suave">${!p ? "" : p.abierto ? "Recibiendo pedidos" : p.soloMenu ? "Solo menú" : "Cerrado"}</span></div>
+            ${p ? `
+            <div class="dash-cards" style="grid-template-columns:repeat(3,1fr);margin-top:0;">
+              <div class="dash-card">
+                <div class="dash-card-lbl">Ventas de hoy</div>
+                <div class="dash-card-num">${cop(p.hoy.ventas)}</div>
+                <div class="dash-card-sub">${p.hoy.pedidos} ${p.hoy.pedidos === 1 ? "pedido" : "pedidos"}</div>
+                ${deltaPedidos(p.hoy.ventas, p.ayer.ventas, "vs. ayer")}
+              </div>
+              <div class="dash-card">
+                <div class="dash-card-lbl">Últimos 7 días</div>
+                <div class="dash-card-num">${cop(p.ventas7)}</div>
+                <div class="dash-card-sub">${p.pedidos7} ${p.pedidos7 === 1 ? "pedido" : "pedidos"}</div>
+                ${deltaPedidos(p.ventas7, p.ventasAnterior, "vs. semana anterior")}
+              </div>
+              <div class="dash-card">
+                <div class="dash-card-lbl">En curso ahora</div>
+                <div class="dash-card-num">${p.enCurso}</div>
+                <div class="dash-card-sub">${p.productos[0] ? `Lo más vendido: ${escaparHtml(p.productos[0].nombre)}` : `${p.productos} en el menú · ${p.mesas} mesas`}</div>
+              </div>
+            </div>` : ""}
+            <a href="${enlacePedidos}" class="pedidos-boton">Abrir mi panel de pedidos →</a>
+          </div>` : !soloLectura && /restaur|caf|bar|panad|comida|heladeri|pizz|pasteler|reposter|bebida|cocina/i.test(String(negocio.categoria || "").normalize("NFD").replace(/[̀-ͯ]/g, "")) ? `
+          <div class="seccion" id="pedidos">
+            <div class="chart-card pedidos-promo">
+              <div>
+                <div class="card-titulo" style="margin:0 0 4px;">Nuevo: menú y pedidos desde la mesa</div>
+                <div class="suave" style="font-size:0.84rem;">Tus clientes ven el menú en el celular, piden a la cocina y pagan directo a tu cuenta. Aquí verías tus ventas, lo más vendido y tus horas pico.</div>
+              </div>
+              <a href="https://wa.me/573003489609?text=${encodeURIComponent(`Hola, quiero activar menú y pedidos en Tapin para ${negocio.nombre}`)}" target="_blank" rel="noopener noreferrer" class="pedidos-boton">Quiero activarlo</a>
+            </div>
+          </div>` : "";
+
   res.send(`
     <html>
       <head>
@@ -3422,6 +3471,11 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
         <style>
           ${ESTILO_BASE}
           ${ESTILO_PANEL_NEGOCIO}
+          .pedidos-boton{display:inline-block;margin-top:12px;background:${MARCA.verdeOscuro};color:#fff;border-radius:100px;padding:10px 18px;font-size:0.82rem;font-weight:700;text-decoration:none;white-space:nowrap;}
+          .pedidos-promo{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:0;border-left:4px solid ${MARCA.oro};}
+          .pedidos-promo .pedidos-boton{margin-top:0;}
+          .servicio-titulo{font-size:0.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${MARCA.textoSuave};margin:26px 0 10px;}
+          @media(max-width:640px){#pedidos .dash-cards{grid-template-columns:1fr!important;}}
         </style>
       </head>
       <body>
@@ -3437,6 +3491,12 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>
                 Actividad
               </a>
+              ${verPedidos ? `
+              <a href="${enlacePedidos}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="11" x2="15" y2="11"/><line x1="9" y1="15" x2="13" y2="15"/></svg>
+                Pedidos
+              </a>
+              ` : ""}
               ${!soloLectura ? `
               <a href="/mi-panel/${slug}/editar?key=${req.query.key}">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 005 15a1.65 1.65 0 00-1.51-1H3.5a2 2 0 010-4h.09A1.65 1.65 0 005 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09c0 .68.39 1.29 1 1.51.63.28 1.36.15 1.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06c-.48.46-.61 1.19-.33 1.82.22.61.83 1 1.51 1H21a2 2 0 010 4h-.09c-.68 0-1.29.39-1.51 1z"/></svg>
@@ -3498,6 +3558,9 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             ` : ""}
           </div>
           ` : ""}
+
+          ${tarjetaPedidos}
+          ${verPedidos ? `<div class="servicio-titulo">Tarjetas de reseñas</div>` : ""}
 
           ${otrasSedes.length > 0 ? `
           <div class="seccion">

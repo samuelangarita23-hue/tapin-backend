@@ -111,6 +111,59 @@ module.exports = function montarRestaurante(app, deps) {
   // ---------- Utilidades ----------
   const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
   const pesos = (n) => `$${Number(n).toLocaleString("es-CO")}`;
+
+  // ---------- Números del negocio ----------
+  // Todo se cuenta en la hora local del negocio. Los cancelados no suman
+  // ventas. Solo se ve lo que sigue guardado (hasta MAX_CERRADAS terminados).
+  function resumenPedidos(slug, zona) {
+    const ordenes = leerComandas(slug).ordenes || [];
+    const diaDe = (f) => f.toLocaleDateString("en-CA", { timeZone: zona });
+    const horaDe = (f) => Number(f.toLocaleString("en-US", { timeZone: zona, hour: "numeric", hourCycle: "h23" })) % 24;
+    const ahora = new Date();
+    const dias = []; // los últimos 14 días, del más viejo a hoy
+    for (let i = 13; i >= 0; i--) dias.push(diaDe(new Date(ahora.getTime() - i * 864e5)));
+    const porDia = new Map(dias.map((d) => [d, { ventas: 0, pedidos: 0 }]));
+    const hace30 = ahora.getTime() - 30 * 864e5;
+    const productos = new Map(), horas = Array(24).fill(0), mesas = new Map(), pagos = new Map();
+    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0;
+    for (const o of ordenes) {
+      const f = new Date(o.creadaEl);
+      if (isNaN(f)) continue;
+      const cancelado = o.estado === "cancelado";
+      const d = porDia.get(diaDe(f));
+      if (d && !cancelado) { d.ventas += o.total || 0; d.pedidos += 1; }
+      if (f.getTime() < hace30) continue;
+      if (cancelado) { cancelados30 += 1; continue; }
+      ventas30 += o.total || 0;
+      pedidos30 += 1;
+      horas[horaDe(f)] += 1;
+      if (o.mesa) mesas.set(o.mesa, (mesas.get(o.mesa) || 0) + 1);
+      const pago = o.pagoTx ? EN_LINEA : o.pago || "Sin elegir";
+      pagos.set(pago, (pagos.get(pago) || 0) + 1);
+      for (const it of o.items || []) {
+        const p = productos.get(it.nombre) || { nombre: it.nombre, cantidad: 0, ventas: 0 };
+        p.cantidad += it.cantidad || 0;
+        p.ventas += (it.precio || 0) * (it.cantidad || 0);
+        productos.set(it.nombre, p);
+      }
+    }
+    const serie = dias.map((d) => ({ dia: d, ...porDia.get(d) }));
+    const suma = (lista, k) => lista.reduce((s, x) => s + x[k], 0);
+    const semana = serie.slice(7), anterior = serie.slice(0, 7);
+    const ordenar = (m) => [...m].map(([nombre, n]) => ({ nombre, n })).sort((a, b) => b.n - a.n);
+    return {
+      hoy: serie[13], ayer: serie[12], semana,
+      ventas7: suma(semana, "ventas"), pedidos7: suma(semana, "pedidos"),
+      ventasAnterior: suma(anterior, "ventas"),
+      ventas30, pedidos30, cancelados30,
+      ticket: pedidos30 ? Math.round(ventas30 / pedidos30) : 0,
+      enCurso: ordenes.filter((o) => o.estado !== "cancelado" && o.estado !== "entregado").length,
+      porCobrar: ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.pagoPrueba && o.total > 0).length,
+      productos: [...productos.values()].sort((a, b) => b.cantidad - a.cantidad || b.ventas - a.ventas).slice(0, 5),
+      horas, mesas: ordenar(mesas).slice(0, 5), pagos: ordenar(pagos),
+      total: ordenes.length,
+    };
+  }
   // JSON seguro dentro de <script>: sin "<" no se puede cerrar la etiqueta.
   const jsonScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
   function iguales(a, b) {
@@ -1281,12 +1334,124 @@ module.exports = function montarRestaurante(app, deps) {
         <input type="hidden" name="quitar" value="si"><button type="submit" class="r-btn rojo">Quitar</button>
       </form>`;
     const modo = rest.activo ? "si" : rest.soloMenu ? "menu" : "no";
+
+    // ---------- Resumen: cómo le va al negocio con los pedidos ----------
+    const zona = zonaDe(req.negocio);
+    const n = resumenPedidos(slug, zona);
+    const cambio = (actual, antes, texto) => {
+      if (!antes) return "";
+      const pct = Math.round(((actual - antes) / antes) * 100);
+      return `<div class="n-delta ${pct >= 0 ? "sube" : "baja"}">${pct >= 0 ? "▲ +" : "▼ "}${pct}% ${texto}</div>`;
+    };
+    const nombreDia = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString("es-CO", { weekday: "short", timeZone: "UTC" }).replace(".", "");
+    const maxDia = Math.max(1, ...n.semana.map((d) => d.ventas));
+    const barrasDias = n.semana.map((d, i) => `
+      <div class="n-barra${i === 6 ? " hoy" : ""}" title="${nombreDia(d.dia)}: ${pesos(d.ventas)} en ${d.pedidos} ${d.pedidos === 1 ? "pedido" : "pedidos"}">
+        <span class="n-valor">${!d.ventas ? "" : d.ventas < 1000 ? pesos(d.ventas) : pesos(Math.round(d.ventas / 1000)) + "k"}</span>
+        <i style="height:${Math.max(3, Math.round((d.ventas / maxDia) * 100))}%"></i>
+        <span class="n-dia">${i === 6 ? "Hoy" : nombreDia(d.dia)}</span>
+      </div>`).join("");
+    const lista = (filas, valor) => {
+      const max = Math.max(1, ...filas.map((f) => f.n));
+      return filas.map((f) => `
+        <div class="n-item"><div class="r-fila"><span>${e(f.nombre)}</span><b>${valor(f)}</b></div>
+          <div class="n-pista"><i style="width:${Math.round((f.n / max) * 100)}%"></i></div></div>`).join("");
+    };
+    const horasCon = n.horas.map((c, h) => ({ h, c })).filter((x) => x.c);
+    const pico = horasCon.reduce((a, b) => (b.c > a.c ? b : a), { h: 0, c: 0 });
+    const desde = horasCon.length ? Math.max(0, horasCon[0].h - 1) : 11;
+    const hasta = horasCon.length ? Math.min(23, horasCon[horasCon.length - 1].h + 1) : 22;
+    const maxHora = Math.max(1, pico.c);
+    const barrasHoras = n.horas.slice(desde, hasta + 1).map((c, i) => `
+      <div class="n-hora${desde + i === pico.h && c ? " pico" : ""}" title="${desde + i}:00 · ${c} ${c === 1 ? "pedido" : "pedidos"}">
+        <i style="height:${c ? Math.max(6, Math.round((c / maxHora) * 100)) : 2}%"></i><span>${(desde + i) % 3 === 0 ? desde + i : ""}</span></div>`).join("");
+    const pasos = [
+      [rest.productos.length > 0, "Sube tu menú", "#menu"],
+      [rest.mesas.length > 0, "Crea tus mesas y sus QR", "#mesas"],
+      [rest.activo || rest.soloMenu, "Abre la atención", "#atencion"],
+      [!!rest.claveCocina, "Abre la pantalla de cocina", "#cocina"],
+    ];
+    const listo = pasos.every((p) => p[0]);
+    const seccionResumen = `
+        <section class="p-seccion" id="resumen" data-seccion>
+        <h2>Resumen</h2>
+        <p class="r-suave">Así te va con los pedidos desde la mesa. Se actualiza cada vez que abres esta página.</p>
+        ${n.enCurso || n.porCobrar ? `
+        <a class="r-caja n-alerta" href="${e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}" target="_blank" rel="noopener">
+          <span><b>${n.enCurso} ${n.enCurso === 1 ? "pedido en curso" : "pedidos en curso"}</b>${n.porCobrar ? `<small>${n.porCobrar} sin pagar todavía</small>` : ""}</span>
+          <span class="cobro-estado">Ir a cocina</span></a>` : ""}
+        ${!listo ? `
+        <div class="r-caja">
+          <p><b>Para empezar a recibir pedidos</b></p>
+          ${pasos.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
+        </div>` : ""}
+        <div class="n-tarjetas">
+          <div class="r-caja n-tarjeta"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
+          <div class="r-caja n-tarjeta"><span>Últimos 7 días</span><b>${pesos(n.ventas7)}</b><small>${n.pedidos7} ${n.pedidos7 === 1 ? "pedido" : "pedidos"}</small>${cambio(n.ventas7, n.ventasAnterior, "vs. semana anterior")}</div>
+          <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>últimos 30 días</small></div>
+          <div class="r-caja n-tarjeta"><span>Últimos 30 días</span><b>${pesos(n.ventas30)}</b><small>${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"}${n.cancelados30 ? ` · ${n.cancelados30} cancelados` : ""}</small></div>
+        </div>
+        ${!n.total ? `<div class="r-caja n-vacio"><p><b>Todavía no tienes pedidos.</b></p><p class="r-suave">Cuando tus clientes pidan desde la mesa, aquí verás tus ventas, lo que más se vende y tus horas con más movimiento.</p></div>` : `
+        <div class="r-caja">
+          <div class="r-fila"><b>Ventas de la semana</b><span class="r-suave">${pesos(n.ventas7)}</span></div>
+          <div class="n-barras" role="img" aria-label="Ventas de los últimos 7 días">${barrasDias}</div>
+        </div>
+        <div class="n-dos">
+          <div class="r-caja"><b>Lo más vendido</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.productos.length ? lista(n.productos.map((p) => ({ nombre: p.nombre, n: p.cantidad, ventas: p.ventas })), (f) => `${f.n} · ${pesos(f.ventas)}`) : `<p class="r-suave">Sin ventas todavía.</p>`}</div>
+          <div class="r-caja"><b>Horas con más pedidos</b><p class="r-suave n-nota">${pico.c ? `Tu hora pico es a las ${pico.h}:00` : "Últimos 30 días"}</p>
+            <div class="n-horas" role="img" aria-label="Pedidos por hora">${barrasHoras}</div></div>
+          <div class="r-caja"><b>Mesas con más pedidos</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.mesas.length ? lista(n.mesas, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+          <div class="r-caja"><b>Cómo pagan</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.pagos.length ? lista(n.pagos, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+        </div>`}
+        <p class="r-suave">Las ventas son el valor de los pedidos no cancelados. Comprueba siempre los pagos en tu cuenta o en la caja.</p>
+        </section>`;
+
     res.send(pagina(`Pedidos — ${req.negocio.nombre}`, `
+      .n-tarjetas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+      .n-tarjetas .r-caja{margin:0;}
+      .n-tarjeta span{display:block;color:var(--r-suave);font-size:.84rem;font-weight:600;}
+      .n-tarjeta b{display:block;font-size:1.7rem;line-height:1.2;margin:4px 0 2px;overflow-wrap:anywhere;}
+      .n-tarjeta small{color:var(--r-suave);font-size:.84rem;}
+      .n-delta{margin-top:6px;font-size:.8rem;font-weight:700;}
+      .n-delta.sube{color:${MARCA.verde};}.n-delta.baja{color:${MARCA.rojo};}
+      html.tapin-dark .n-delta.sube{color:#9be3b8;}html.tapin-dark .n-delta.baja{color:#ffb4a9;}
+      .n-tarjetas+.r-caja,.n-tarjetas+.n-vacio{margin-top:12px;}
+      .n-barras{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;height:170px;margin-top:14px;}
+      .n-barra{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0;}
+      .n-barra i{display:block;width:100%;max-width:44px;border-radius:8px 8px 3px 3px;background:var(--r-tenue);border:1px solid var(--r-borde);}
+      .n-barra.hoy i{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};}
+      html.tapin-dark .n-barra.hoy i{background:#ffdc7a;border-color:#ffdc7a;}
+      .n-valor{font-size:.7rem;font-weight:700;color:var(--r-suave);white-space:nowrap;}
+      .n-dia{font-size:.76rem;color:var(--r-suave);text-transform:capitalize;}
+      .n-dos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px;}
+      .n-dos .r-caja{margin:0;}
+      .n-nota{margin:2px 0 12px;font-size:.8rem;}
+      .n-item{margin-bottom:10px;font-size:.9rem;}
+      .n-item .r-fila span{min-width:0;overflow-wrap:anywhere;}
+      .n-item b{flex:none;font-size:.84rem;}
+      .n-pista{height:7px;border-radius:9px;background:var(--r-tenue);margin-top:5px;overflow:hidden;}
+      .n-pista i{display:block;height:100%;border-radius:9px;background:${MARCA.verdeOscuro};}
+      html.tapin-dark .n-pista i{background:#ffdc7a;}
+      .n-horas{display:flex;align-items:flex-end;gap:3px;height:120px;}
+      .n-hora{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0;}
+      .n-hora i{display:block;width:100%;border-radius:4px 4px 1px 1px;background:var(--r-tenue);border:1px solid var(--r-borde);}
+      .n-hora.pico i{background:${MARCA.oro};border-color:${MARCA.oro};}
+      .n-hora span{font-size:.66rem;color:var(--r-suave);height:14px;margin-top:3px;}
+      .n-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;text-decoration:none;color:var(--r-texto);border:2px solid ${MARCA.oro};}
+      .n-alerta small{display:block;color:var(--r-suave);font-size:.84rem;}
+      .n-paso{display:flex;gap:10px;align-items:center;padding:9px 0;color:var(--r-texto);text-decoration:none;border-top:1px solid var(--r-borde);}
+      .n-paso span{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--r-borde);font-size:.8rem;}
+      .n-paso.hecho{color:var(--r-suave);text-decoration:line-through;}
+      .n-paso.hecho span{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
+      @media(max-width:560px){.n-dos{grid-template-columns:1fr;}.n-tarjeta b{font-size:1.35rem;}.n-valor{font-size:.6rem;}}
       .content{max-width:760px;padding:32px 16px 80px;}
       .content h2{font-size:1.7rem;margin:26px 0 4px;}
       .p-seccion>.r-suave{margin:0 0 18px;}
       .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
-      .p-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
       .content .p-nav a[aria-current]{background:${MARCA.verdeOscuro};color:#fff;}
@@ -1298,6 +1463,7 @@ module.exports = function montarRestaurante(app, deps) {
       .p-grupo[open]>summary{margin-bottom:12px;}
       .p-grupo .r-caja{box-shadow:none;}
       .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
+      @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
       summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
@@ -1333,13 +1499,14 @@ module.exports = function montarRestaurante(app, deps) {
         </form>` : ""}
 
         <nav class="p-nav" aria-label="Secciones del panel">
+          <a href="#resumen"><b>Resumen</b><small>${n.hoy.pedidos} hoy</small></a>
           <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
           <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
           <a href="#cocina"><b>Cocina</b><small>Pantalla</small></a>
         </nav>
-
+${seccionResumen}
         <section class="p-seccion" id="atencion" data-seccion>
         <h2>Atención</h2>
         <p class="r-suave">Elige qué puede hacer el cliente y cómo recibe y paga su pedido.</p>
@@ -1544,7 +1711,7 @@ module.exports = function montarRestaurante(app, deps) {
 ${leerMenuPegado.toString()}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), maximo: MAX_IMPORTAR,
-        inicial: !rest.productos.length ? "menu" : !rest.mesas.length ? "mesas" : "atencion",
+        inicial: "resumen",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
       })});</script>
     `));
@@ -1904,6 +2071,15 @@ ${leerMenuPegado.toString()}
   return {
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
+    },
+    // Cifras cortas para la tarjeta del panel principal. null si algo falla.
+    resumen(slug, zona) {
+      try {
+        const rest = leerRestaurante(slug);
+        if (!rest.habilitado) return null;
+        const n = resumenPedidos(slug, zona);
+        return { abierto: !!rest.activo, soloMenu: !!rest.soloMenu, productos: rest.productos.length, mesas: rest.mesas.length, ...n };
+      } catch { return null; }
     },
   };
 };
