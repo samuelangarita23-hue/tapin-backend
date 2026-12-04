@@ -1,8 +1,11 @@
 // restaurante.js
-// Pedidos desde la mesa, sin mesero:
-//   - Cliente: toca la tarjeta de su mesa -> /mesa/:slug/:codigo -> ve el menú y pide.
+// Pedidos desde la mesa. Cada persona tiene su perfil:
+//   - Cliente: escanea el código de su mesa -> /mesa/:slug/:codigo -> ve el menú y pide.
 //   - Cocina/caja: /cocina/:slug?k=CLAVE_DE_COCINA -> recibe y avanza los pedidos.
-//   - Dueño: /mi-panel/:slug/restaurante -> menú, mesas y configuración.
+//   - Mesero: /mesero/:slug?k=CLAVE_DE_MESERO -> lleva lo listo, atiende avisos y cobra.
+//   - Equipo: /equipo/:slug -> cocina o mesero entran con el PIN que crea el dueño.
+//   - Dueño: /mi-panel/:slug/restaurante -> menú, mesas, equipo y configuración.
+//   - /entrar: elige el perfil (dueño, cocina, mesero o cliente).
 //
 // OJO: "pedidos.json" y "/pedido" son de la venta de tarjetas Tapin. Los pedidos
 // de comida se llaman "comandas" y viven en sus propios archivos.
@@ -11,8 +14,14 @@
 //   - En la caja: el personal marca el pedido como pagado.
 //   - Con un enlace de cobro o una transferencia: Tapin no puede ver si el
 //     dinero llegó. Solo muestra los datos; la caja lo comprueba y lo marca.
-//   - En línea: con la cuenta Wompi DEL RESTAURANTE (nunca la de Tapin). Solo el
-//     aviso firmado de Wompi confirma el pago; volver a la página no prueba nada.
+//   - En línea: con la cuenta DEL RESTAURANTE (nunca la de Tapin). Volver a la
+//     página no prueba nada. Confirman el pago:
+//       Wompi: su aviso firmado.
+//       Mercado Pago, Bold y PlacetoPay: la respuesta de su API, que Tapin consulta desde el
+//       servidor. No se usan avisos (webhooks): no hay nada que falsificar.
+//     Solo un sistema está activo a la vez, para evitar pagos dobles.
+//     Mercado Pago se conecta con OAuth: requiere MP_CLIENT_ID y MP_CLIENT_SECRET
+//     (de la aplicación de Tapin) y registrar TAPIN_URL + /conectar/mercadopago/volver.
 // No se pide la llave privada del restaurante. Sus secretos se guardan cifrados
 // con PAGOS_CLAVE (variable de entorno de 32 caracteres o más). Sin ella, los
 // pagos en línea quedan apagados. Tapin no hace devoluciones: solo las recuerda.
@@ -23,9 +32,12 @@ const crypto = require("crypto");
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
-const EN_LINEA = "En línea"; // Wompi: se confirma solo
+const EN_LINEA = "En línea"; // se confirma solo
+const SISTEMAS = { wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay" };
 const ENLACE = "Enlace de pago"; // de Bold, Mercado Pago u otro: lo confirma la caja
-const PROVEEDORES = ["Bold", "Mercado Pago", "Otro"];
+// Solo son sugerencias: el dueño puede escribir el nombre de cualquier sistema.
+const PROVEEDORES = ["PayU", "ePayco", "Addi", "Sistecrédito", "Credibanco", "Redeban", "Bold", "Mercado Pago"];
+const MAX_TRANSFERENCIAS = 6;
 const MEDIOS_TRANSFERENCIA = ["Nequi", "Daviplata", "Llave Bre-B", "Cuenta bancaria"];
 const MINUTOS_PAGO = 15; // tiempo para completar cada intento de pago
 const MAX_INTENTOS_PAGO = 10;
@@ -41,6 +53,9 @@ module.exports = function montarRestaurante(app, deps) {
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
     generarLinkAccesoNegocio, limitarIntentos,
   } = deps;
+  // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
+  const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
+  const ESTILO_SIDEBAR_NEGOCIO = deps.ESTILO_SIDEBAR_NEGOCIO || "";
 
   const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
   const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json");
@@ -70,7 +85,10 @@ module.exports = function montarRestaurante(app, deps) {
       moneda: "COP", // por ahora es la única
       entrega: "recoger", // "recoger" en la barra o llevar a la "mesa"
       cobro: "antes", // pagar "antes" de preparar o "despues"
-      claveCocina: "",
+      claveCocina: "", // enlace directo de la cocina (el dueño lo puede apagar)
+      pinActivacion: null, // { huella, sal, creado }: solo la huella, nunca el PIN
+      dispositivos: [], // celulares y tablets del equipo activados con ese PIN
+      actividad: [], // quién hizo qué: activaciones, cobros, cancelaciones, alertas
       mesas: [],
       productos: [],
       contador: { dia: "", n: 0 },
@@ -102,6 +120,59 @@ module.exports = function montarRestaurante(app, deps) {
   // ---------- Utilidades ----------
   const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
   const pesos = (n) => `$${Number(n).toLocaleString("es-CO")}`;
+
+  // ---------- Números del negocio ----------
+  // Todo se cuenta en la hora local del negocio. Los cancelados no suman
+  // ventas. Solo se ve lo que sigue guardado (hasta MAX_CERRADAS terminados).
+  function resumenPedidos(slug, zona) {
+    const ordenes = leerComandas(slug).ordenes || [];
+    const diaDe = (f) => f.toLocaleDateString("en-CA", { timeZone: zona });
+    const horaDe = (f) => Number(f.toLocaleString("en-US", { timeZone: zona, hour: "numeric", hourCycle: "h23" })) % 24;
+    const ahora = new Date();
+    const dias = []; // los últimos 14 días, del más viejo a hoy
+    for (let i = 13; i >= 0; i--) dias.push(diaDe(new Date(ahora.getTime() - i * 864e5)));
+    const porDia = new Map(dias.map((d) => [d, { ventas: 0, pedidos: 0 }]));
+    const hace30 = ahora.getTime() - 30 * 864e5;
+    const productos = new Map(), horas = Array(24).fill(0), mesas = new Map(), pagos = new Map();
+    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0;
+    for (const o of ordenes) {
+      const f = new Date(o.creadaEl);
+      if (isNaN(f)) continue;
+      const cancelado = o.estado === "cancelado";
+      const d = porDia.get(diaDe(f));
+      if (d && !cancelado) { d.ventas += o.total || 0; d.pedidos += 1; }
+      if (f.getTime() < hace30) continue;
+      if (cancelado) { cancelados30 += 1; continue; }
+      ventas30 += o.total || 0;
+      pedidos30 += 1;
+      horas[horaDe(f)] += 1;
+      if (o.mesa) mesas.set(o.mesa, (mesas.get(o.mesa) || 0) + 1);
+      const pago = o.pagoTx ? EN_LINEA : o.pago || "Sin elegir";
+      pagos.set(pago, (pagos.get(pago) || 0) + 1);
+      for (const it of o.items || []) {
+        const p = productos.get(it.nombre) || { nombre: it.nombre, cantidad: 0, ventas: 0 };
+        p.cantidad += it.cantidad || 0;
+        p.ventas += (it.precio || 0) * (it.cantidad || 0);
+        productos.set(it.nombre, p);
+      }
+    }
+    const serie = dias.map((d) => ({ dia: d, ...porDia.get(d) }));
+    const suma = (lista, k) => lista.reduce((s, x) => s + x[k], 0);
+    const semana = serie.slice(7), anterior = serie.slice(0, 7);
+    const ordenar = (m) => [...m].map(([nombre, n]) => ({ nombre, n })).sort((a, b) => b.n - a.n);
+    return {
+      hoy: serie[13], ayer: serie[12], semana,
+      ventas7: suma(semana, "ventas"), pedidos7: suma(semana, "pedidos"),
+      ventasAnterior: suma(anterior, "ventas"),
+      ventas30, pedidos30, cancelados30,
+      ticket: pedidos30 ? Math.round(ventas30 / pedidos30) : 0,
+      enCurso: ordenes.filter((o) => o.estado !== "cancelado" && o.estado !== "entregado").length,
+      porCobrar: ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.pagoPrueba && o.total > 0).length,
+      productos: [...productos.values()].sort((a, b) => b.cantidad - a.cantidad || b.ventas - a.ventas).slice(0, 5),
+      horas, mesas: ordenar(mesas).slice(0, 5), pagos: ordenar(pagos),
+      total: ordenes.length,
+    };
+  }
   // JSON seguro dentro de <script>: sin "<" no se puede cerrar la etiqueta.
   const jsonScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
   function iguales(a, b) {
@@ -109,6 +180,9 @@ module.exports = function montarRestaurante(app, deps) {
     const y = Buffer.from(String(b || ""));
     return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
   }
+
+  // En el servicio de pruebas no se puede guardar ni usar nada con dinero real.
+  const SOLO_PRUEBAS = process.env.TAPIN_SOLO_PRUEBAS === "si";
 
   // ---------- Cuenta Wompi de cada restaurante ----------
   const CLAVE_PAGOS = (process.env.PAGOS_CLAVE || "").length >= 32
@@ -130,17 +204,367 @@ module.exports = function montarRestaurante(app, deps) {
   }
   function credenciales(slug, rest) {
     const w = rest.wompi;
-    if (!CLAVE_PAGOS || !w) return null;
+    if (!CLAVE_PAGOS || !w || (SOLO_PRUEBAS && w.ambiente !== "test")) return null;
     try {
       return { ambiente: w.ambiente, publica: w.publica, integridad: descifrar(slug, w.integridad), eventos: descifrar(slug, w.eventos) };
     } catch {
       return null; // cambió PAGOS_CLAVE o se dañó el dato: hay que conectar de nuevo
     }
   }
-  const cobraEnLinea = (slug, rest) => !!(rest.wompi && rest.wompi.activo && credenciales(slug, rest));
+  const MP = {
+    id: process.env.MP_CLIENT_ID || "", secreto: process.env.MP_CLIENT_SECRET || "",
+    prueba: SOLO_PRUEBAS || process.env.MP_MODO_PRUEBA === "si",
+    volver: (process.env.TAPIN_URL || "https://tapincol.com").replace(/\/+$/, "") + "/conectar/mercadopago/volver",
+  };
+  const mpDisponible = !!(CLAVE_PAGOS && MP.id && MP.secreto);
+
+  // Datos descifrados de un sistema conectado, o null si no se puede usar.
+  function conexion(slug, rest, sistema) {
+    if (sistema === "wompi") return credenciales(slug, rest);
+    const x = rest[sistema];
+    if (!CLAVE_PAGOS || !x || (SOLO_PRUEBAS && x.ambiente !== "test")) return null;
+    try {
+      if (sistema === "bold") return { ...x, llave: descifrar(slug, x.llave) };
+      if (sistema === "placetopay") return servidorP2P(x.servidor) === x.servidor ? { ...x, secreto: descifrar(slug, x.secreto) } : null;
+      if (sistema === "mercadopago" && new Date(x.vence) > new Date()) {
+        return { ...x, acceso: descifrar(slug, x.acceso), renovacion: x.renovacion ? descifrar(slug, x.renovacion) : "" };
+      }
+    } catch { /* cambió PAGOS_CLAVE o se dañó el dato: hay que reconectar */ }
+    return null;
+  }
+  const sistemaActivo = (slug, rest) =>
+    Object.keys(SISTEMAS).find((x) => rest[x] && rest[x].activo && conexion(slug, rest, x)) || "";
+  const cobraEnLinea = (slug, rest) => !!sistemaActivo(slug, rest);
+  const nombreSistema = (i) => SISTEMAS[(i && i.sistema) || "wompi"];
+  function activarSistema(rest, sistema, activar) {
+    if (activar) for (const x of Object.keys(SISTEMAS)) if (rest[x]) rest[x].activo = false;
+    rest[sistema].activo = activar;
+  }
+
+  // Llama a una API de pagos. null = "no sabemos": nunca aprueba ni rechaza.
+  // No registra cuerpos ni encabezados, porque pueden llevar secretos.
+  async function llamarApi(url, { metodo = "GET", autorizacion, cuerpo } = {}) {
+    try {
+      const r = await fetch(url, {
+        method: metodo, redirect: "error", signal: AbortSignal.timeout(8000),
+        headers: {
+          Accept: "application/json",
+          ...(autorizacion ? { Authorization: autorizacion } : {}),
+          ...(cuerpo ? { "Content-Type": "application/json" } : {}),
+        },
+        body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+      });
+      if (!r.ok) {
+        console.error(`[pagos] ${new URL(url).hostname} respondió ${r.status}`);
+        return null;
+      }
+      const datos = await r.json();
+      return datos && typeof datos === "object" ? datos : null;
+    } catch (err) {
+      console.error(`[pagos] ${new URL(url).hostname} no respondió bien: ${err.name}`);
+      return null;
+    }
+  }
+  // Una tarea a la vez por clave (por ejemplo, dos toques en "Pagar").
+  const turnos = new Map();
+  async function conTurno(clave, tarea) {
+    const previa = turnos.get(clave) || Promise.resolve();
+    const actual = previa.catch(() => {}).then(tarea);
+    turnos.set(clave, actual);
+    try {
+      return await actual;
+    } finally {
+      if (turnos.get(clave) === actual) turnos.delete(clave);
+    }
+  }
+  // El cliente solo se manda a la página oficial de pago de cada sistema.
+  function paginaOficial(url, dominios) {
+    try {
+      const u = new URL(url);
+      return u.protocol === "https:" && !u.username && !u.port
+        && dominios.some((d) => u.hostname === d || u.hostname.endsWith("." + d)) ? u.href : "";
+    } catch {
+      return "";
+    }
+  }
+
+  // La dirección de producción la entrega PlacetoPay a cada comercio. Solo se
+  // aceptan sus servidores de Checkout: ahí se envía la autenticación.
+  function servidorP2P(v) {
+    try {
+      const u = new URL(v);
+      return u.protocol === "https:" && !u.username && !u.password && !u.port
+        && /^checkout(-[a-z0-9]{1,20})?\.placetopay\.com$/.test(u.hostname) ? u.origin : "";
+    } catch {
+      return "";
+    }
+  }
+  // La llave secreta nunca viaja: solo una firma que sirve unos minutos.
+  function autenticacionP2P(con) {
+    const unico = aleatorio(16);
+    const seed = new Date().toISOString();
+    return {
+      login: con.login, seed, nonce: Buffer.from(unico).toString("base64"),
+      tranKey: crypto.createHash("sha256").update(unico + seed + con.secreto).digest("base64"),
+    };
+  }
+  async function consultarP2P(con, intento, total, vencido) {
+    const r = await llamarApi(`${con.servidor}/api/session/${intento.cobro}`, { metodo: "POST", cuerpo: { auth: autenticacionP2P(con) } });
+    const pago = r && r.request && r.request.payment;
+    const estado = r && r.status && r.status.status;
+    if (!pago || !pago.amount || typeof estado !== "string") return null;
+    if (String(r.requestId) !== intento.cobro || pago.reference !== intento.referencia
+      || pago.amount.currency !== "COP" || pago.amount.total !== total) {
+      console.error("[pagos] la respuesta de PlacetoPay no coincide con el pedido: no se aplicó");
+      return null;
+    }
+    const txs = [];
+    let pendiente = false;
+    for (const x of Array.isArray(r.payment) ? r.payment : []) {
+      const suEstado = x && x.status && x.status.status;
+      if (suEstado === "REJECTED") continue;
+      // Su ejemplo trae los nombres con un espacio al final ("total ").
+      const monto = Object.fromEntries(Object.entries((x && x.amount && x.amount.to) || {}).map(([k, v]) => [k.trim(), v]));
+      const coincide = x && x.reference === intento.referencia && monto.currency === "COP" && monto.total === total
+        && /^\d{1,30}$/.test(String(x.internalReference));
+      if (suEstado === "APPROVED" && coincide && x.refunded === true) txs.push({ id: String(x.internalReference), status: "VOIDED" });
+      else if (suEstado === "APPROVED" && coincide && x.refunded === false && estado === "APPROVED") txs.push({ id: String(x.internalReference), status: "APPROVED" });
+      else pendiente = true; // no está claro: no se aprueba ni se ofrece otro cobro
+    }
+    if (estado === "APPROVED" && !txs.length) pendiente = true;
+    return { txs, pendiente, fin: vencido && estado === "REJECTED" && !pendiente };
+  }
+
+  const BOLD_API = "https://integrations.api.bold.co/online/link/v1";
+  const MP_API = "https://api.mercadopago.com";
+
+  // Guarda la respuesta de OAuth. Devuelve null si está incompleta.
+  function datosMP(slug, r) {
+    if (!r || typeof r.access_token !== "string" || !r.access_token || !/^\d{1,20}$/.test(String(r.user_id)) || !(r.expires_in > 0)) return null;
+    // En modo de prueba no se acepta un permiso que pueda mover dinero real.
+    if (MP.prueba && r.live_mode !== false && !r.access_token.startsWith("TEST")) return null;
+    return {
+      usuario: String(r.user_id),
+      ambiente: r.live_mode === true && !MP.prueba && !r.access_token.startsWith("TEST") ? "prod" : "test",
+      acceso: cifrar(slug, r.access_token),
+      renovacion: typeof r.refresh_token === "string" && r.refresh_token ? cifrar(slug, r.refresh_token) : "",
+      vence: new Date(Date.now() + r.expires_in * 1000).toISOString(),
+    };
+  }
+  // El permiso dura unos 180 días: se renueva cuando le quedan menos de 30.
+  async function conexionMP(slug) {
+    const actual = conexion(slug, leerRestaurante(slug), "mercadopago");
+    if (!actual || !mpDisponible || !actual.renovacion || new Date(actual.vence) - Date.now() > 30 * 864e5) return actual;
+    return conTurno("renovar:" + slug, async () => {
+      const antes = conexion(slug, leerRestaurante(slug), "mercadopago");
+      if (!antes || new Date(antes.vence) - Date.now() > 30 * 864e5 || (antes.reintentar || 0) > Date.now()) return antes;
+      const r = await llamarApi(MP_API + "/oauth/token", {
+        metodo: "POST",
+        cuerpo: { client_id: MP.id, client_secret: MP.secreto, grant_type: "refresh_token", refresh_token: antes.renovacion },
+      });
+      const rest = leerRestaurante(slug);
+      const ahora = conexion(slug, rest, "mercadopago");
+      // Si mientras tanto lo desconectaron o cambió la cuenta, no se pisa.
+      if (!ahora || ahora.acceso !== antes.acceso) return ahora;
+      const nuevos = datosMP(slug, r);
+      if (nuevos && nuevos.usuario === antes.usuario && nuevos.ambiente === antes.ambiente) {
+        if (!nuevos.renovacion) nuevos.renovacion = rest.mercadopago.renovacion;
+        rest.mercadopago = { ...rest.mercadopago, ...nuevos };
+        delete rest.mercadopago.reintentar;
+      } else {
+        rest.mercadopago.reintentar = Date.now() + 36e5; // sigue sirviendo el actual
+      }
+      guardarRestaurante(slug, rest);
+      return conexion(slug, rest, "mercadopago");
+    });
+  }
+  const conexionActual = (slug, sistema) =>
+    (sistema === "mercadopago" ? conexionMP(slug) : Promise.resolve(conexion(slug, leerRestaurante(slug), sistema)));
+  function cuentaDe(sistema, con) {
+    if (sistema === "bold") return sha256(con.llave).slice(0, 24);
+    if (sistema === "placetopay") return sha256(con.servidor + "|" + con.login).slice(0, 24);
+    return con.usuario;
+  }
+
+  // Crea el cobro en la cuenta del restaurante. Devuelve { cobro, url } o null.
+  async function crearCobro(sistema, con, orden, referencia, vence, volver, cliente) {
+    if (sistema === "placetopay") {
+      const r = await llamarApi(con.servidor + "/api/session", {
+        metodo: "POST",
+        cuerpo: {
+          locale: "es_CO", auth: autenticacionP2P(con),
+          payment: { reference: referencia, description: `Pedido ${orden.numero}`, amount: { currency: "COP", total: orden.total }, allowPartial: false },
+          expiration: new Date(vence - 5 * 36e5).toISOString().replace(/\.\d+Z$/, "-05:00"),
+          returnUrl: volver,
+          ipAddress: cliente.ip, userAgent: cliente.navegador, // PlacetoPay los exige
+        },
+      });
+      const cobro = r && r.status && r.status.status === "OK" ? String(r.requestId) : "";
+      const url = paginaOficial(r && r.processUrl, ["placetopay.com"]);
+      return /^[1-9]\d{0,19}$/.test(cobro) && url && servidorP2P(url) ? { cobro, url } : null;
+    }
+    if (sistema === "bold") {
+      const r = await llamarApi(BOLD_API, {
+        metodo: "POST", autorizacion: "x-api-key " + con.llave,
+        cuerpo: {
+          amount_type: "CLOSE", amount: { currency: "COP", total_amount: orden.total, tip_amount: 0 },
+          reference: referencia, description: `Pedido ${orden.numero}`,
+          expiration_date: vence * 1e6, // nanosegundos, como en sus ejemplos de código
+          ...(volver.startsWith("https://") ? { callback_url: volver } : {}),
+        },
+      });
+      const cobro = r && r.payload && r.payload.payment_link;
+      const url = paginaOficial(r && r.payload && r.payload.url, ["checkout.bold.co"]);
+      if (!/^LNK_[A-Za-z0-9]{1,60}$/.test(cobro || "") || !url) return null;
+      // Se vuelve a leer: confirma el monto y si es de prueba o de dinero real.
+      return (await estadoBold(con, { cobro, referencia, ambiente: con.ambiente }, orden.total)) ? { cobro, url } : null;
+    }
+    const r = await llamarApi(MP_API + "/checkout/preferences", {
+      metodo: "POST", autorizacion: "Bearer " + con.acceso,
+      cuerpo: {
+        items: [{ id: orden.id, title: `Pedido ${orden.numero}`, quantity: 1, currency_id: "COP", unit_price: orden.total }],
+        external_reference: referencia,
+        back_urls: { success: volver, pending: volver, failure: volver },
+        ...(volver.startsWith("https://") ? { auto_return: "approved" } : {}),
+        payment_methods: { excluded_payment_types: [{ id: "ticket" }] }, // sin pagos en efectivo que tardan días
+        expires: true,
+        expiration_date_to: new Date(vence - 5 * 36e5).toISOString().replace("Z", "-05:00"),
+      },
+    });
+    if (!r || typeof r.id !== "string" || r.external_reference !== referencia || String(r.collector_id) !== con.usuario) return null;
+    const url = paginaOficial(con.ambiente === "test" ? r.sandbox_init_point : r.init_point, ["mercadopago.com", "mercadopago.com.co"]);
+    return url ? { cobro: r.id.slice(0, 120), url } : null;
+  }
+
+  async function estadoBold(con, intento, total) {
+    const r = await llamarApi(`${BOLD_API}/${intento.cobro}`, { autorizacion: "x-api-key " + con.llave });
+    const x = r && r.payload && typeof r.payload === "object" ? r.payload : r;
+    if (!x) return null;
+    if (x.id !== intento.cobro || x.reference !== intento.referencia || x.total !== total || x.amount_type !== "CLOSE"
+      || x.is_sandbox !== (intento.ambiente === "test")) {
+      console.error("[pagos] la respuesta de Bold no coincide con el pedido: no se aplicó");
+      return null;
+    }
+    return x;
+  }
+
+  // Le pregunta al sistema de pago. null = "no sabemos".
+  // fin = este cobro ya no se puede pagar, así que se puede crear otro.
+  async function consultarCobro(con, intento, total) {
+    const vencido = Date.now() > new Date(intento.vence).getTime() + 2 * 60 * 1000;
+    if (intento.sistema === "placetopay") return consultarP2P(con, intento, total, vencido);
+    if (intento.sistema === "bold") {
+      const x = await estadoBold(con, intento, total);
+      if (!x) return null;
+      return {
+        txs: x.status === "PAID" ? [{ id: typeof x.transaction_id === "string" && x.transaction_id ? x.transaction_id : intento.cobro, status: "APPROVED" }] : [],
+        pendiente: x.status === "PROCESSING",
+        // Un enlace rechazado quizá se pueda volver a pagar: se espera a que venza.
+        fin: x.status === "EXPIRED" || (vencido && ["REJECTED", "CANCELLED"].includes(x.status)),
+      };
+    }
+    const busqueda = new URLSearchParams({
+      external_reference: intento.referencia, sort: "date_created", criteria: "desc",
+      range: "date_created", begin_date: "NOW-30DAYS", end_date: "NOW",
+    });
+    const r = await llamarApi(`${MP_API}/v1/payments/search?${busqueda}`, { autorizacion: "Bearer " + con.acceso });
+    const x = Array.isArray(r) ? r[0] : r; // la documentación muestra las dos formas
+    if (!x || !Array.isArray(x.results)) return null;
+    const txs = [];
+    let pendiente = false;
+    for (const pago of x.results) {
+      // La búsqueda puede incluir compras hechas por esta cuenta: deben ser cobros.
+      if (!pago || pago.external_reference !== intento.referencia || String(pago.collector_id) !== con.usuario) continue;
+      if (Number(pago.transaction_amount) !== total || pago.currency_id !== "COP"
+        || (typeof pago.live_mode === "boolean" && pago.live_mode !== (intento.ambiente === "prod"))) {
+        console.error("[pagos] un pago de Mercado Pago no coincide con el pedido: no se aplicó");
+        pendiente = true; // podría haber dinero de por medio: no se ofrece otro cobro
+        continue;
+      }
+      const devuelto = Number(pago.transaction_amount_refunded) >= total;
+      if (["refunded", "charged_back"].includes(pago.status) || (pago.status === "approved" && devuelto)) txs.push({ id: String(pago.id), status: "VOIDED" });
+      else if (pago.status === "approved") txs.push({ id: String(pago.id), status: "APPROVED" });
+      else if (!["rejected", "cancelled"].includes(pago.status)) pendiente = true;
+    }
+    return { txs, pendiente, fin: vencido && !pendiente };
+  }
+
+  // Cuánto esperar entre consultas, o null si ya no hace falta consultar.
+  function esperaConsulta(i) {
+    if (!i.sistema || i.sistema === "wompi" || i.estado === "EXPIRED") return null;
+    const edad = Date.now() - new Date(i.vence).getTime();
+    if (edad > 24 * 36e5 || (["APPROVED", "VOIDED"].includes(i.estado) && edad > 36e5)) return null;
+    if (["APPROVED", "VOIDED"].includes(i.estado)) return 60 * 1000; // por si pagan dos veces
+    return edad < 5 * 60 * 1000 ? 6000 : edad < 2 * 36e5 ? 60 * 1000 : 10 * 60 * 1000;
+  }
+  const ultimaConsulta = new Map();
+  // Consulta un intento y aplica el resultado. true = se pudo consultar.
+  async function revisarIntento(slug, ordenId, referencia) {
+    return conTurno(`revisar:${slug}:${referencia}`, async () => {
+      const buscar = () => {
+        const comandas = leerComandas(slug);
+        const orden = comandas.ordenes.find((o) => o.id === ordenId);
+        const intento = orden && (orden.intentosPago || []).find((i) => i.referencia === referencia);
+        return intento ? { comandas, orden, intento } : null;
+      };
+      const antes = buscar();
+      if (!antes || !SISTEMAS[antes.intento.sistema]) return false;
+      ultimaConsulta.set(`${slug}:${referencia}`, Date.now());
+      const con = await conexionActual(slug, antes.intento.sistema);
+      // Solo sirve la misma cuenta que creó el cobro.
+      if (!con || cuentaDe(antes.intento.sistema, con) !== antes.intento.cuenta) return false;
+      const r = await consultarCobro(con, antes.intento, antes.orden.total);
+      if (!r) return false;
+
+      // Se lee otra vez DESPUÉS de consultar y se guarda sin más esperas, para
+      // no pisar lo que haya cambiado la cocina mientras tanto.
+      const d = buscar();
+      if (!d) return false;
+      const antesTexto = JSON.stringify(d.orden);
+      for (const tx of r.txs) {
+        if (!/^[\w-]{1,80}$/.test(tx.id)) continue;
+        tx.id = `${d.intento.sistema}-${tx.id}`.slice(0, 80);
+        const deOtro = d.comandas.ordenes.some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
+        if (!deOtro) aplicarTransaccion(d.orden, d.intento, tx);
+      }
+      if (!["APPROVED", "VOIDED"].includes(d.intento.estado)) {
+        d.intento.estado = r.pendiente ? "PENDING" : r.fin ? "EXPIRED" : "";
+      }
+      if (JSON.stringify(d.orden) !== antesTexto) {
+        d.orden.actualizadaEl = new Date().toISOString();
+        guardarComandas(slug, d.comandas);
+      }
+      return true;
+    });
+  }
+  // Revisa en segundo plano lo que haga falta, sin hacer esperar a nadie.
+  let consultando = 0;
+  function revisarPendientes(slug, ordenes) {
+    for (const o of ordenes) {
+      for (const i of o.intentosPago || []) {
+        const espera = esperaConsulta(i);
+        const clave = `${slug}:${i.referencia}`;
+        if (espera === null) { ultimaConsulta.delete(clave); continue; }
+        if (consultando >= 6 || Date.now() - (ultimaConsulta.get(clave) || 0) < espera) continue;
+        consultando++;
+        ultimaConsulta.set(clave, Date.now());
+        revisarIntento(slug, o.id, i.referencia)
+          .catch((err) => console.error("[pagos] error revisando un pago:", err.message))
+          .finally(() => { consultando--; });
+      }
+    }
+  }
+  // Aunque el cliente cierre la página y la cocina esté apagada.
+  setInterval(() => {
+    try {
+      for (const [slug, x] of Object.entries(leerJson(COMANDAS_FILE))) revisarPendientes(slug, x.ordenes || []);
+    } catch (err) {
+      console.error("[pagos] error en la revisión periódica:", err.message);
+    }
+  }, Number(process.env.PAGOS_REVISION_MS) || 30 * 1000).unref();
   const sha256 = (v) => crypto.createHash("sha256").update(v).digest("hex");
   const ultimoIntento = (o) => (o.intentosPago || [])[(o.intentosPago || []).length - 1];
-  // "" = sin empezar, "iniciado" = falta que Wompi confirme, "fallo" = no pasó
+  // "" = sin empezar, "iniciado" = falta la confirmación, "fallo" = no pasó
   function estadoPago(o) {
     const i = ultimoIntento(o);
     if (!i || i.estado === "APPROVED") return "";
@@ -157,18 +581,22 @@ module.exports = function montarRestaurante(app, deps) {
       return "";
     }
   }
+  // Antes se guardaba una sola cuenta (rest.transferencia): se sigue leyendo.
+  const cuentasTransferencia = (rest) =>
+    rest.transferencias || (rest.transferencia ? [{ id: "anterior", ...rest.transferencia }] : []);
   // Datos para un pago que Tapin no puede confirmar, o null si no aplica.
   function comoPagar(rest, o) {
     if (o.pagado || o.devolver || o.estado === "cancelado") return null;
     if (o.pago === ENLACE && rest.enlaceCobro) {
       return { tipo: "enlace", ...rest.enlaceCobro, dominio: new URL(rest.enlaceCobro.url).hostname };
     }
-    if (o.pago === "Transferencia" && rest.transferencia) return { tipo: "transferencia", ...rest.transferencia };
+    const cuentas = cuentasTransferencia(rest).map(({ medio, numero, titular }) => ({ medio, numero, titular }));
+    if (o.pago === "Transferencia" && cuentas.length) return { tipo: "transferencia", cuentas };
     return null;
   }
   function puedePagarEnLinea(slug, rest, o) {
     const i = ultimoIntento(o);
-    // Si ya tiene otros datos para pagar, no se ofrece Wompi: evita pagos dobles.
+    // Si ya tiene otros datos para pagar, no se ofrece otro cobro: evita pagos dobles.
     return !comoPagar(rest, o) && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado" && o.total > 0
       && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
   }
@@ -191,6 +619,12 @@ module.exports = function montarRestaurante(app, deps) {
     html.tapin-dark .r-btn.rojo{color:#ffb4a9;border-color:#ffb4a9;}
     .r-campo{width:100%;padding:11px 13px;border:1px solid var(--r-borde);border-radius:10px;font:inherit;font-size:1rem;margin:4px 0 12px;background:var(--r-caja);color:var(--r-texto);}
     .r-error{background:#fdecea;color:#8a1c10;border-radius:10px;padding:12px;margin:10px 0;font-weight:600;}
+    .eq-pin-ver{font-size:2rem;font-weight:800;letter-spacing:.25em;background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:12px;padding:10px 16px;display:inline-block;margin:8px 0;}
+    .eq-fila{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--r-borde);padding:10px 0;}
+    .eq-fila span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;}
+    .eq-fila small,.eq-actividad small{color:var(--r-suave);}
+    .eq-actividad{list-style:none;padding:0;margin:8px 0 0;max-height:360px;overflow:auto;}
+    .eq-actividad li{border-top:1px solid var(--r-borde);padding:7px 0;overflow-wrap:anywhere;}
   `;
 
   function pagina(titulo, estilos, cuerpo) {
@@ -212,7 +646,7 @@ module.exports = function montarRestaurante(app, deps) {
 
   // Nada de esto debe quedar en caché, y las claves de los enlaces no deben
   // salir en el encabezado Referer.
-  app.use(["/menu", "/mesa", "/cocina", "/mi-panel/:slug/restaurante"], (req, res, next) => {
+  app.use(["/menu", "/mesa", "/cocina", "/mesero", "/equipo", "/mi-panel/:slug/restaurante"], (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     next();
@@ -252,7 +686,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Lo que el cliente puede ver de su comanda.
   function comandaPublica(slug, rest, o) {
     return {
-      pago: o.pago, enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
+      pago: o.pago, pagoCon: ultimoIntento(o) ? nombreSistema(ultimoIntento(o)) : SISTEMAS[sistemaActivo(slug, rest)] || "", enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
       pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
       id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total,
       entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
@@ -274,10 +708,11 @@ module.exports = function montarRestaurante(app, deps) {
       entrega: rest.entrega,
       cobro: rest.cobro,
       enLinea: EN_LINEA,
-      pruebaPago: !!(rest.wompi && rest.wompi.ambiente === "test"),
+      sistema: SISTEMAS[sistemaActivo(req.params.slug, rest)] || "",
+      pruebaPago: (rest[sistemaActivo(req.params.slug, rest)] || {}).ambiente === "test",
       enlacePago: ENLACE,
       proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
-      medio: rest.transferencia ? rest.transferencia.medio : "",
+      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
       pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
       productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
         ({ id, categoria, nombre, descripcion, precio, disponible })),
@@ -306,16 +741,17 @@ module.exports = function montarRestaurante(app, deps) {
       body{overflow-x:clip;}
       button:hover,.btn:hover{transform:none;box-shadow:none;}
       :focus-visible{outline:3px solid ${MARCA.oro};outline-offset:2px;}
-      .m-hero{background:radial-gradient(circle at 88% 0,rgba(232,166,35,.34),transparent 46%),linear-gradient(150deg,${MARCA.verde},${MARCA.verdeOscuro} 62%,#082c1c);color:#fff;padding:26px 72px 58px 20px;}
+      .m-hero{background:radial-gradient(circle at 88% 0,rgba(232,166,35,.34),transparent 46%),linear-gradient(150deg,${MARCA.verde},${MARCA.verdeOscuro} 62%,#082c1c);color:#fff;padding:20px 20px 52px;}
+      .m-hero .m-chips{padding-right:52px;}
       .m-hero>div{max-width:640px;margin:0 auto;}
-      .m-hero h1{color:#fff;font-size:clamp(2rem,8vw,2.9rem);line-height:1.08;letter-spacing:-.02em;margin:12px 0 6px;overflow-wrap:anywhere;}
+      .m-hero h1{color:#fff;font-size:clamp(1.7rem,7vw,2.5rem);line-height:1.08;letter-spacing:-.02em;margin:10px 0 4px;overflow-wrap:anywhere;}
       .m-hero p{color:#dcebe1;margin:0;}
       .m-mesa{display:inline-block;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);border-radius:99px;padding:5px 13px;font-size:.82rem;font-weight:700;}
       .content{max-width:680px;padding:0 16px 130px;margin-top:-34px;}
       .r-caja{border-radius:20px;box-shadow:0 8px 24px rgba(6,46,30,.07);}
       .m-cats{position:sticky;top:0;z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:10px 16px;background:var(--r-fondo);}
       .m-cats::-webkit-scrollbar{display:none;}
-      .m-cats button{flex:none;min-height:42px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
+      .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
       .m-producto>div:first-child{min-width:0;overflow-wrap:anywhere;}
@@ -350,17 +786,38 @@ module.exports = function montarRestaurante(app, deps) {
       html.tapin-dark .m-pasos li.hecho{border-color:#ffdc7a;}
       .m-estado-pago{background:var(--r-tenue);border-radius:12px;padding:10px 13px;margin-top:12px;font-weight:700;}
       .m-estado-pago.alerta{background:#fff3cd;color:#5c4400;}
-      .m-pagar{display:flex;align-items:center;justify-content:center;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
+      .m-pagar{display:flex;align-items:center;justify-content:center;text-align:center;padding:12px 16px;line-height:1.3;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
       .m-datos-pago{border:2px dashed var(--r-borde);border-radius:14px;padding:14px;margin-top:12px;display:grid;gap:8px;}
       .m-datos-pago .m-pagar{margin:0;}
+      .m-cuenta-pago{border-top:1px solid var(--r-borde);padding-top:10px;}
+      .m-cuenta-pago>div{min-width:0;overflow-wrap:anywhere;}
       .m-numero{font-size:1.2rem;min-width:0;overflow-wrap:anywhere;}
-      .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:30px;}
+      .m-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+      .m-abierto{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:700;color:#dcebe1;}
+      .m-abierto::before{content:"";width:9px;height:9px;border-radius:50%;background:#6fdc8c;box-shadow:0 0 0 3px rgba(111,220,140,.25);}
+      .m-abierto.no::before{background:#f2b632;box-shadow:0 0 0 3px rgba(242,182,50,.25);}
+      .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px;}
+      .m-ayudas[hidden]{display:none;}
+      .m-ayuda{min-height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);color:#fff;font:inherit;font-weight:700;font-size:.9rem;padding:10px;cursor:pointer;}
+      .m-ayuda:disabled{opacity:.6;cursor:default;}
+      .m-aviso-ok{min-height:0;margin:10px 0 0 !important;font-weight:700;color:#fff !important;}
+      .m-aviso-ok:empty{display:none;}
+      .m-cats button[aria-current]{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
+      html.tapin-dark .m-cats button[aria-current]{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
+      .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
+      .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
     `, `
       <header class="m-hero"><div>
-        <span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+        <div class="m-chips"><span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+          <span class="m-abierto${datos.abierto ? "" : " no"}">${datos.abierto ? "Recibiendo pedidos" : "Solo menú"}</span></div>
         <h1>${escaparHtml(nombreNegocio)}</h1>
-        <p>${datos.abierto ? "Elige lo que se te antoje y pide desde aquí." : "Mira nuestro menú."}</p>
+        <p>${datos.abierto ? "Elige, toca + y envía tu pedido desde aquí." : "Mira nuestro menú."}</p>
+        <div id="ayudas" class="m-ayudas">
+          <button type="button" class="m-ayuda" data-aviso="ayuda"><span aria-hidden="true">🙋</span> Llamar al mesero</button>
+          <button type="button" class="m-ayuda" data-aviso="cuenta"><span aria-hidden="true">🧾</span> Pedir la cuenta</button>
+        </div>
+        <p id="aviso-ok" class="m-aviso-ok" role="status"></p>
       </div></header>
       <main class="content">
         ${datos.demo ? `<div class="r-caja"><b>Demostración.</b> Haz un pedido de prueba: no se envía ni se cobra nada. <a href="/#menus">Volver a Tapin</a></div>` : ""}
@@ -383,11 +840,6 @@ module.exports = function montarRestaurante(app, deps) {
           <p class="r-suave" id="aviso-cobro" aria-live="polite"></p>
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
-        <div id="ayudas" class="m-ayudas">
-          <button type="button" class="r-btn claro" data-aviso="cuenta">Pedir la cuenta</button>
-          <button type="button" class="r-btn claro" data-aviso="ayuda">Necesito ayuda</button>
-        </div>
-        <p id="aviso-ok" class="r-suave" role="status"></p>
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
@@ -472,19 +924,89 @@ module.exports = function montarRestaurante(app, deps) {
     const orden = ctx && leerComandas(req.params.slug).ordenes
       .find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+    revisarPendientes(req.params.slug, [orden]);
     res.json(comandaPublica(req.params.slug, ctx.rest, orden));
   });
 
-  // Manda al checkout de Wompi del restaurante. El monto sale del pedido
-  // guardado y va firmado, así que no se puede cambiar desde el celular.
-  app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res) => {
+  // Mercado Pago y Bold: crea el cobro en la cuenta del restaurante, o sigue con
+  // el que ya está abierto. Nunca deja dos cobros abiertos para un pedido.
+  async function irAPagar(req, res, base) {
+    const { slug, id } = req.params;
+    const leerTodo = () => {
+      const ctx = buscarMesa(req);
+      const comandas = ctx && leerComandas(slug);
+      const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+      return orden ? { ctx, comandas, orden, sistema: sistemaActivo(slug, ctx.rest) } : null;
+    };
+    const enCurso = () => paginaMensaje(res, 409, "Estamos revisando tu pago anterior", "No pagues de nuevo. Espera unos minutos o acércate a la caja.");
+    const noAbrio = () => paginaMensaje(res, 502, "No pudimos abrir el pago", "No se hizo ningún cobro. Inténtalo otra vez o paga en la caja.");
+
+    let d = leerTodo();
+    let intento = d && ultimoIntento(d.orden);
+    if (intento && !intento.estado && intento.sistema && intento.sistema !== "wompi") {
+      if (!(await revisarIntento(slug, id, intento.referencia))) return enCurso();
+      d = leerTodo();
+      intento = d && ultimoIntento(d.orden);
+    }
+    if (!d || !puedePagarEnLinea(slug, d.ctx.rest, d.orden)) return res.redirect(303, base);
+    const { sistema } = d;
+    // Ahora cobra con Wompi y el cobro anterior ya se cerró: sigue por su camino.
+    if (sistema === "wompi" && !(intento && !intento.estado)) return res.redirect(303, `${base}/orden/${id}/pagar`);
+    if (intento && !intento.estado) {
+      const abierto = intento.sistema === "wompi" || !intento.sistema ? new Date(intento.vence) > new Date() : true;
+      if (abierto) {
+        if (intento.sistema !== sistema) return enCurso(); // empezó con otro sistema
+        const con = await conexionActual(slug, sistema);
+        if (!con || cuentaDe(sistema, con) !== intento.cuenta || con.ambiente !== intento.ambiente) return enCurso();
+        return res.redirect(303, intento.url);
+      }
+    }
+    const numero = (d.orden.intentosPago || []).length + 1;
+    if (numero > MAX_INTENTOS_PAGO) return paginaMensaje(res, 429, "Demasiados intentos", "Acércate a la caja para pagar.");
+
+    const con = await conexionActual(slug, sistema);
+    if (!con) return noAbrio();
+    // PlacetoPay lleva una referencia más corta, por si limita su tamaño.
+    const referencia = sistema === "placetopay" ? `t-${id.slice(0, 24)}-${numero}` : `tapinmenu-${id}-${numero}`;
+    const vence = Date.now() + MINUTOS_PAGO * 60 * 1000;
+    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${base}/volver`, {
+      ip: String(req.ip || "").replace(/^::ffff:/, "").slice(0, 46) || "127.0.0.1",
+      navegador: String(req.get("user-agent") || "navegador").slice(0, 255),
+    });
+    if (!creado) return noAbrio();
+
+    // Pudo cambiar mientras se creaba (pagó en la caja, lo cancelaron, cambió la
+    // cuenta). En ese caso no se entrega el enlace, y nadie puede pagarlo.
+    const ahora = leerTodo();
+    const conAhora = ahora && conexion(slug, ahora.ctx.rest, sistema);
+    if (!ahora || ahora.sistema !== sistema || !conAhora || cuentaDe(sistema, conAhora) !== cuentaDe(sistema, con)
+      || ahora.orden.total !== d.orden.total || !puedePagarEnLinea(slug, ahora.ctx.rest, ahora.orden)) {
+      return res.redirect(303, base);
+    }
+    ahora.orden.intentosPago = ahora.orden.intentosPago || [];
+    ahora.orden.intentosPago.push({
+      sistema, referencia, ambiente: con.ambiente, cuenta: cuentaDe(sistema, con),
+      cobro: creado.cobro, url: creado.url, estado: "", vence: new Date(vence).toISOString(),
+    });
+    guardarComandas(slug, ahora.comandas);
+    res.redirect(303, creado.url);
+  }
+
+  // Manda a la página de pago del sistema que usa el restaurante. El monto sale
+  // del pedido guardado, así que no se puede cambiar desde el celular.
+  app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res, next) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
     const comandas = ctx && leerComandas(slug);
     const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
-    if (!puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    const previo = ultimoIntento(orden);
+    const previoExterno = !!(previo && !previo.estado && previo.sistema && previo.sistema !== "wompi");
+    if (!previoExterno && !puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    if (previoExterno || sistemaActivo(slug, ctx.rest) !== "wompi") {
+      return conTurno(`pagar:${slug}:${id}`, () => irAPagar(req, res, base)).catch(next);
+    }
     const cred = credenciales(slug, ctx.rest);
 
     // Se reutiliza el intento que sigue en curso, para no abrir dos cobros a la
@@ -512,7 +1034,7 @@ module.exports = function montarRestaurante(app, deps) {
     });
     res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
   });
-  // Al volver de Wompi no se confirma nada: la página espera el aviso firmado.
+  // Al volver de pagar no se confirma nada: la página espera la confirmación.
   app.get("/mesa/:slug/:codigo/volver", (req, res) => {
     res.redirect(303, `/mesa/${encodeURIComponent(req.params.slug)}/${encodeURIComponent(req.params.codigo)}`);
   });
@@ -584,9 +1106,10 @@ module.exports = function montarRestaurante(app, deps) {
     if (tx.status === "APPROVED") {
       if (orden.pagado || orden.estado === "cancelado") {
         orden.devolver = (orden.devolver || 0) + orden.total;
+        Object.assign(orden, { devolverEn: nombreSistema(intento), devolverTx: tx.id });
         if (!orden.pagoTx) orden.pagoTx = tx.id;
       } else {
-        Object.assign(orden, { pagado: true, pagoTx: tx.id, pago: EN_LINEA });
+        Object.assign(orden, { pagado: true, pagoTx: tx.id, pagadoCon: nombreSistema(intento), pago: EN_LINEA });
         delete orden.pagoAnulado;
       }
     } else if (tx.status === "VOIDED" && previo === "APPROVED") {
@@ -618,26 +1141,337 @@ module.exports = function montarRestaurante(app, deps) {
     res.json({ ok: true });
   });
 
-  // ==================== COCINA / CAJA ====================
-  // Usa una clave propia: el personal no necesita la clave del dueño. Sigue
-  // funcionando si se deshabilita el servicio, para terminar lo abierto.
-  function cocinaAutorizada(req) {
-    if (!obtenerNegocio(req.params.slug)) return false;
-    const clave = req.get("x-cocina-clave") || (typeof req.query.k === "string" ? req.query.k : "");
-    return iguales(clave, leerRestaurante(req.params.slug).claveCocina);
+  // ==================== EQUIPO: COCINA / CAJA Y MESEROS ====================
+  // Nadie del equipo tiene una clave propia. El dueño (o su encargado) guarda
+  // un PIN de activación de 8 cifras y lo escribe ÉL MISMO en el celular o la
+  // tablet de cada persona. Ese equipo recibe un pase propio (cookie HttpOnly,
+  // nunca en un enlace) que el dueño ve en su panel y puede quitar.
+  //  - Del PIN solo se guarda una huella (scrypt); se muestra una sola vez.
+  //  - Tras 5 PIN malos, la activación del negocio se bloquea 15 minutos y
+  //    el dueño ve la alerta en su panel (además del límite por IP).
+  //  - Cada pase vence a los 30 días, o a los 14 sin uso; se guarda solo su huella.
+  //  - Cobros, cancelaciones y devoluciones quedan anotados con el nombre del equipo.
+  // Siguen funcionando si se deshabilita el servicio, para terminar lo abierto.
+  const PERFILES = {
+    cocina: { nombre: "Cocina y caja" },
+    mesero: { nombre: "Meseros" },
+  };
+  const esPerfil = (r) => typeof r === "string" && Object.prototype.hasOwnProperty.call(PERFILES, r);
+  const DIA = 24 * 60 * 60 * 1000;
+  const VIGENCIA_EQUIPO = 30 * DIA, SIN_USO_MAX = 14 * DIA, MAX_EQUIPOS = 30, MAX_ACTIVIDAD = 200;
+  const MAX_FALLOS_PIN = 5, BLOQUEO_PIN = 15 * 60 * 1000;
+  const nuevoPin = () => String(crypto.randomInt(0, 100000000)).padStart(8, "0");
+  const huellaPin = (pin, sal) => crypto.scryptSync(String(pin), sal, 32).toString("hex");
+  const huellaPase = (t) => crypto.createHash("sha256").update(t).digest("hex");
+  const cookieEquipo = (slug) => `tapin_eq_${slug}`;
+  const ahoraIso = () => new Date().toISOString();
+
+  function leerCookie(req, nombre) {
+    for (const parte of String(req.headers.cookie || "").split(";")) {
+      const i = parte.indexOf("=");
+      if (i > 0 && parte.slice(0, i).trim() === nombre) return parte.slice(i + 1).trim();
+    }
+    return "";
   }
-  function exigirCocina(req, res, next) {
-    if (!cocinaAutorizada(req)) return res.status(401).json({ error: "Este enlace de cocina ya no es válido." });
+  const vigente = (d, ahora) =>
+    ahora - Date.parse(d.creado) < VIGENCIA_EQUIPO && ahora - Date.parse(d.usado || d.creado) < SIN_USO_MAX;
+  // Quita los pases vencidos. Devuelve true si cambió algo.
+  function limpiarEquipos(rest) {
+    const antes = (rest.dispositivos || []).length;
+    const ahora = Date.now();
+    rest.dispositivos = (rest.dispositivos || []).filter((d) => vigente(d, ahora));
+    return rest.dispositivos.length !== antes;
+  }
+  function anotar(rest, quien, que) {
+    rest.actividad = [{ cuando: ahoraIso(), quien: String(quien).slice(0, 60), que: String(que).slice(0, 200) }, ...(rest.actividad || [])]
+      .slice(0, MAX_ACTIVIDAD);
+  }
+  // "Android · Chrome": ayuda al dueño a reconocer un equipo que no es suyo.
+  function aparatoDe(ua) {
+    const s = String(ua || "");
+    const so = /iPhone|iPad/.test(s) ? "iPhone/iPad" : /Android/.test(s) ? "Android" : /Windows/.test(s) ? "Windows"
+      : /Mac OS/.test(s) ? "Mac" : /Linux/.test(s) ? "Linux" : "Otro";
+    const nav = /Edg\//.test(s) ? "Edge" : /SamsungBrowser/.test(s) ? "Samsung Internet" : /Firefox\//.test(s) ? "Firefox"
+      : /Chrome\//.test(s) ? "Chrome" : /Safari\//.test(s) ? "Safari" : "navegador";
+    return `${so} · ${nav}`;
+  }
+  // El equipo activado en este navegador para ese negocio, o null.
+  function equipoDe(req, slug) {
+    const m = /^([a-f0-9]{16})\.([A-Za-z0-9_-]{43})$/.exec(leerCookie(req, cookieEquipo(slug)));
+    if (!m) return null;
+    const rest = leerRestaurante(slug);
+    const d = (rest.dispositivos || []).find((x) => x.id === m[1]);
+    if (!d || !iguales(huellaPase(m[2]), d.pase) || !vigente(d, Date.now())) return null;
+    return { rest, d };
+  }
+  const negocioValido = (slug) => typeof slug === "string" && !(slug in Object.prototype) && obtenerNegocio(slug);
+
+  // Quién está pidiendo: { nombre, id } o null. El enlace directo de la cocina
+  // (clave en el enlace) sigue sirviendo mientras el dueño no lo apague.
+  function personalAutorizado(req, rol) {
+    const slug = req.params.slug;
+    if (!negocioValido(slug)) return null;
+    const eq = equipoDe(req, slug);
+    if (eq && eq.d.rol === rol) {
+      // Marca el uso, sin escribir el archivo en cada consulta.
+      if (Date.now() - Date.parse(eq.d.usado || 0) > 5 * 60 * 1000) {
+        eq.d.usado = ahoraIso();
+        guardarRestaurante(slug, eq.rest);
+      }
+      return { nombre: eq.d.nombre, id: eq.d.id };
+    }
+    if (rol === "cocina") {
+      const rest = eq ? eq.rest : leerRestaurante(slug);
+      const clave = req.get("x-cocina-clave") || (typeof req.query.k === "string" ? req.query.k : "");
+      if (!rest.enlaceCocinaApagado && iguales(clave, rest.claveCocina)) return { nombre: "Enlace directo de la cocina", id: "" };
+    }
+    return null;
+  }
+  const exigirPersonal = (rol) => (req, res, next) => {
+    const quien = personalAutorizado(req, rol);
+    if (!quien) return res.status(401).json({ error: "Este equipo ya no tiene acceso. Pídele al dueño o encargado que lo active de nuevo." });
+    req.quien = quien;
     next();
+  };
+  const exigirCocina = exigirPersonal("cocina");
+  const exigirMesero = exigirPersonal("mesero");
+
+  // ---------- Activar un equipo con el PIN ----------
+  // Además del límite por IP, cada negocio se bloquea tras varios fallos
+  // seguidos, vengan de donde vengan.
+  const fallosPin = new Map(); // slug -> { n, hasta }
+  // Acepta el código del negocio (como sale en el panel), su enlace de Tapin
+  // o el del equipo. Los códigos distinguen mayúsculas: prueba tal cual y en mayúsculas.
+  function buscarCodigoNegocio(v) {
+    const limpio = String(v || "").trim()
+      .replace(/^https?:\/\/[^/]+\//i, "").replace(/^(equipo|mi-panel|r|menu|mesa|cocina|mesero)\//i, "").replace(/[/?#].*$/, "");
+    for (const slug of [limpio, limpio.toUpperCase()]) {
+      if (/^[A-Za-z0-9_-]{2,60}$/.test(slug) && !(slug in Object.prototype) && obtenerNegocio(slug)) return slug;
+    }
+    return limpio ? null : "";
   }
 
-  app.get("/cocina/:slug", (req, res) => {
-    if (!cocinaAutorizada(req)) {
-      return paginaMensaje(res, 401, "Enlace no válido", "Pídele al dueño el enlace de cocina actualizado.");
+  app.get("/equipo", (req, res) => {
+    const slug = buscarCodigoNegocio(req.query.negocio);
+    const rol = esPerfil(req.query.rol) ? req.query.rol : "";
+    if (slug === "") return res.redirect(303, "/entrar");
+    if (!slug) {
+      return paginaMensaje(res, 404, "No encontramos ese negocio", "Revisa el código del negocio. El dueño lo ve en su panel, en la sección Equipo.");
+    }
+    res.redirect(303, `/equipo/${encodeURIComponent(slug)}${rol ? `?rol=${rol}` : ""}`);
+  });
+
+  function paginaEquipo(res, negocio, slug, rol, error, previo = {}, activo = null) {
+    const e = escaparHtml;
+    const s = e(encodeURIComponent(slug));
+    const opcion = (r, titulo, detalle) => `
+      <label class="eq-rol"><input type="radio" name="rol" value="${r}" required${rol === r ? " checked" : ""}>
+        <span><b>${titulo}</b><small>${detalle}</small></span></label>`;
+    const cuerpo = activo ? `
+        <div class="r-caja">
+          <p><b>Este equipo ya está activado</b></p>
+          <p>${e(activo.nombre)} · ${e(PERFILES[activo.rol].nombre)}</p>
+          <a class="r-btn" style="display:block;text-align:center;text-decoration:none;" href="/${activo.rol}/${s}">Abrir mi pantalla</a>
+        </div>
+        <form method="POST" action="/equipo/${s}/salir" data-confirmar="Para volver a usar este equipo, el dueño o encargado tendrá que activarlo otra vez. ¿Salir?">
+          <button type="submit" class="r-btn claro" style="width:100%;">Salir y desactivar este equipo</button>
+        </form>` : `
+        <p class="r-suave">Activa este celular o tablet una sola vez. <b>El dueño o el encargado escribe el PIN de activación aquí mismo</b>; nadie más debe conocerlo.</p>
+        ${error ? `<div class="r-error" role="alert">${e(error)}</div>` : ""}
+        <form method="POST" action="/equipo/${s}" autocomplete="off">
+          ${opcion("cocina", "Cocina y caja", "Preparar pedidos y marcar pagos")}
+          ${opcion("mesero", "Mesero", "Llevar lo listo, atender mesas y cobrar")}
+          <label>¿Quién usará este equipo?<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Carlos o Tablet de la cocina" value="${e(previo.nombre || "")}"></label>
+          <label>PIN de activación (lo escribe el dueño o encargado)<input class="r-campo eq-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required placeholder="••••••••"></label>
+          <button type="submit" class="r-btn" style="width:100%;">Activar este equipo</button>
+        </form>`;
+    res.status(error ? 401 : 200).send(pagina(`Equipo — ${negocio.nombre}`, `
+      .content{max-width:460px;}
+      .eq-rol{display:flex;gap:12px;align-items:center;border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin-bottom:10px;cursor:pointer;background:var(--r-caja);}
+      .eq-rol:has(input:checked){border-color:${MARCA.verdeOscuro};box-shadow:0 0 0 2px ${MARCA.verdeOscuro} inset;}
+      .eq-rol input{width:20px;height:20px;accent-color:${MARCA.verdeOscuro};}
+      .eq-rol span{display:flex;flex-direction:column;}
+      .eq-rol small{color:var(--r-suave);}
+      .eq-pin{font-size:1.6rem;letter-spacing:.4em;text-align:center;}
+    `, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
+      <div class="content">
+        <h1 class="titulo-pagina">${e(negocio.nombre)}</h1>
+        ${cuerpo}
+        <p class="r-suave" style="margin-top:18px;">¿Eres el dueño? <a href="/mis-negocios">Entra a tu panel</a>.</p>
+      </div>
+      <script>document.querySelectorAll("form[data-confirmar]").forEach(function (f) {
+        f.addEventListener("submit", function (ev) { if (!confirm(f.dataset.confirmar)) ev.preventDefault(); });
+      });</script>`));
+  }
+
+  app.get("/equipo/:slug", (req, res) => {
+    const { slug } = req.params;
+    const negocio = negocioValido(slug);
+    if (!negocio) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const eq = equipoDe(req, slug);
+    paginaEquipo(res, negocio, slug, esPerfil(req.query.rol) ? req.query.rol : "", "", {}, eq && eq.d);
+  });
+
+  app.post("/equipo/:slug", limitarIntentos(10, 15), (req, res) => {
+    const { slug } = req.params;
+    const negocio = negocioValido(slug);
+    if (!negocio) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const body = req.body || {};
+    const rol = esPerfil(body.rol) ? body.rol : "";
+    const nombre = texto(body.nombre, 40).replace(/[\u0000-\u001f\u007f]/g, "");
+    const fallar = (msg) => paginaEquipo(res, negocio, slug, rol, msg, { nombre });
+    if (!rol) return fallar("Elige si este equipo es de cocina o de mesero.");
+    if (!nombre) return fallar("Escribe quién usará este equipo.");
+    const ahora = Date.now();
+    const bloqueo = fallosPin.get(slug);
+    if (bloqueo && bloqueo.hasta > ahora && bloqueo.n >= MAX_FALLOS_PIN) {
+      return fallar("La activación quedó bloqueada 15 minutos por varios PIN incorrectos. El dueño ya puede verlo en su panel.");
+    }
+    const rest = leerRestaurante(slug);
+    const p = rest.pinActivacion;
+    if (!p || !p.huella) {
+      return fallar("El dueño todavía no ha creado el PIN de activación. Lo hace en su panel, en la sección Cocina y equipo.");
+    }
+    const pin = texto(body.pin, 8);
+    if (!/^[0-9]{8}$/.test(pin) || !iguales(huellaPin(pin, p.sal), p.huella)) {
+      const n = (bloqueo && bloqueo.hasta > ahora ? bloqueo.n : 0) + 1;
+      fallosPin.set(slug, { n, hasta: ahora + BLOQUEO_PIN });
+      if (n === MAX_FALLOS_PIN) {
+        anotar(rest, "Alerta", `${MAX_FALLOS_PIN} PIN de activación incorrectos seguidos (${aparatoDe(req.get("user-agent"))}). La activación se bloqueó 15 minutos.`);
+        rest.alertaEquipo = ahoraIso();
+        guardarRestaurante(slug, rest);
+      }
+      return fallar("PIN de activación incorrecto.");
+    }
+    fallosPin.delete(slug);
+    limpiarEquipos(rest);
+    if (rest.dispositivos.length >= MAX_EQUIPOS) {
+      return fallar(`Ya hay ${MAX_EQUIPOS} equipos activados. El dueño debe quitar alguno en su panel.`);
+    }
+    // Si este navegador ya tenía un pase de este negocio, se reemplaza.
+    const anterior = equipoDe(req, slug);
+    if (anterior) rest.dispositivos = rest.dispositivos.filter((d) => d.id !== anterior.d.id);
+    const id = aleatorio(8);
+    const pase = crypto.randomBytes(32).toString("base64url");
+    const creado = ahoraIso();
+    rest.dispositivos.push({ id, pase: huellaPase(pase), nombre, rol, creado, usado: creado, aparato: aparatoDe(req.get("user-agent")) });
+    anotar(rest, nombre, `Equipo activado como ${PERFILES[rol].nombre} (${aparatoDe(req.get("user-agent"))})`);
+    guardarRestaurante(slug, rest);
+    res.setHeader("Set-Cookie", `${cookieEquipo(slug)}=${id}.${pase}; Max-Age=${VIGENCIA_EQUIPO / 1000}; Path=/; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, `/${rol}/${encodeURIComponent(slug)}`);
+  });
+
+  // La persona cierra su sesión: el pase se borra y deja de servir.
+  app.post("/equipo/:slug/salir", (req, res) => {
+    const { slug } = req.params;
+    if (!negocioValido(slug)) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const eq = equipoDe(req, slug);
+    if (eq) {
+      eq.rest.dispositivos = eq.rest.dispositivos.filter((d) => d.id !== eq.d.id);
+      anotar(eq.rest, eq.d.nombre, "Salió y desactivó su equipo");
+      guardarRestaurante(slug, eq.rest);
+    }
+    res.setHeader("Set-Cookie", `${cookieEquipo(slug)}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, `/equipo/${encodeURIComponent(slug)}`);
+  });
+
+  // ---------- /entrar: cada quien elige su perfil ----------
+  app.get("/entrar", (req, res) => {
+    const formEquipo = (rol, boton) => `
+      <form method="GET" action="/equipo" class="en-form">
+        <input type="hidden" name="rol" value="${rol}">
+        <input class="r-campo" name="negocio" required maxlength="200" autocomplete="off" placeholder="Código del negocio" aria-label="Código del negocio">
+        <button type="submit" class="r-btn">${boton}</button>
+      </form>`;
+    res.send(pagina("Entrar — Tapin", `
+      .content{max-width:760px;}
+      .en-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+      @media(max-width:640px){.en-grid{grid-template-columns:1fr;}}
+      .en-card{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:8px;scroll-margin-top:20px;}
+      .en-card h2{font-size:1.15rem;margin:0;}
+      .en-icono{width:44px;height:44px;border-radius:12px;background:${MARCA.verdeOscuro};color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.3rem;}
+      .en-card .r-btn{display:inline-block;text-align:center;text-decoration:none;}
+      .en-form{display:flex;flex-direction:column;}
+      .en-form .r-campo{margin:4px 0 8px;}
+      .en-comprar{margin-top:22px;text-align:center;}
+      .en-comprar a{margin:4px;}
+    `, `
+      <div class="topbar"><a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 26)}</a></div>
+      <div class="content">
+        <h1 class="titulo-pagina">¿Cómo quieres entrar?</h1>
+        <p class="r-suave">Elige tu perfil. Cada uno ve solo lo que necesita.</p>
+        <div class="en-grid">
+          <div class="en-card" id="dueno">
+            <div class="en-icono" aria-hidden="true">▣</div>
+            <h2>Dueño del negocio</h2>
+            <p class="r-suave">Tu panel completo: reseñas, menú, mesas, equipo, cobros y ventas.</p>
+            <a class="r-btn" href="/mis-negocios">Entrar a mi negocio</a>
+          </div>
+          <div class="en-card" id="cocina">
+            <div class="en-icono" aria-hidden="true">♨</div>
+            <h2>Cocina y caja</h2>
+            <p class="r-suave">Ve los pedidos que llegan, prepáralos y marca los pagos. La primera vez, el dueño o encargado activa tu equipo con su PIN.</p>
+            ${formEquipo("cocina", "Seguir")}
+          </div>
+          <div class="en-card" id="mesero">
+            <div class="en-icono" aria-hidden="true">☰</div>
+            <h2>Mesero</h2>
+            <p class="r-suave">Lleva los pedidos listos a cada mesa, atiende cuando piden la cuenta o ayuda, y cobra. La primera vez, el dueño o encargado activa tu equipo.</p>
+            ${formEquipo("mesero", "Seguir")}
+          </div>
+          <div class="en-card" id="cliente">
+            <div class="en-icono" aria-hidden="true">☺</div>
+            <h2>Soy cliente</h2>
+            <p class="r-suave">Para pedir o dejar una reseña <b>no necesitas entrar ni registrarte</b>: escanea el código de tu mesa con la cámara del celular.</p>
+            <a class="r-btn claro" href="/descubre">Descubrir negocios</a>
+            <a class="r-btn claro" href="/cliente">Mi cuenta (opcional)</a>
+          </div>
+        </div>
+        <div class="en-comprar r-caja">
+          <p><b>¿Todavía no tienes Tapin?</b></p>
+          <a class="r-btn" href="/pedido">Comprar tarjeta de reseñas</a>
+          <a class="r-btn claro" href="https://wa.me/573003489609?text=${encodeURIComponent("Hola, quiero información sobre los menús y pedidos de Tapin para mi negocio")}" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
+        </div>
+      </div>`));
+  });
+
+  // ---------- Pantallas del equipo ----------
+  // Cocina: todo el flujo. Mesero: lo listo para llevar, los avisos de las
+  // mesas y lo que falta por cobrar; lo que está en cocina solo lo ve.
+  const COLUMNAS = {
+    cocina: [
+      [["nuevo"], "Nuevos", "Empezar a preparar"],
+      [["preparando"], "Preparando", "Marcar listo"],
+      [["listo"], "Listos", "Marcar entregado"],
+      [["entregado"], "Entregados por cobrar", null],
+    ],
+    mesero: [
+      [["listo"], "Listos para llevar", "Marcar entregado"],
+      [["entregado"], "Entregados por cobrar", null],
+      [["nuevo", "preparando"], "En la cocina", null, true],
+    ],
+  };
+
+  app.get("/mesero/:slug", (req, res) => pantallaEquipo(req, res, "mesero"));
+  app.get("/cocina/:slug", (req, res) => pantallaEquipo(req, res, "cocina"));
+
+  function pantallaEquipo(req, res, rol) {
+    const quien = personalAutorizado(req, rol);
+    if (!quien) {
+      if (!negocioValido(req.params.slug)) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace.");
+      return paginaMensaje(res, 401, "Este equipo no está activado",
+        `El dueño o encargado debe activarlo con su PIN en ${req.protocol}://${req.get("host")}/equipo/${req.params.slug}`);
     }
     const negocio = obtenerNegocio(req.params.slug);
-    const datos = { base: `/cocina/${encodeURIComponent(req.params.slug)}`, clave: String(req.query.k || "") };
-    res.send(pagina(`Cocina — ${negocio.nombre}`, `
+    const datos = {
+      base: `/${rol}/${encodeURIComponent(req.params.slug)}`,
+      // Solo el enlace directo de la cocina lleva clave; los equipos activados usan su pase.
+      clave: quien.id ? "" : String(req.query.k || ""),
+      columnas: COLUMNAS[rol], rol,
+      invalido: `Este equipo ya no tiene acceso. Pídele al dueño o encargado que lo active de nuevo en /equipo/${req.params.slug}`,
+    };
+    res.send(pagina(`${rol === "mesero" ? "Meseros" : "Cocina"} — ${negocio.nombre}`, `
       .content{max-width:1500px;padding:20px 16px 60px;}
       .r-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start;}
       @media(max-width:1000px){.r-cols{grid-template-columns:repeat(2,minmax(0,1fr));}}
@@ -650,12 +1484,16 @@ module.exports = function montarRestaurante(app, deps) {
       .r-aviso{border:2px solid ${MARCA.oro};}
       .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
       .r-devolver b{overflow-wrap:anywhere;}
+      .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
+      ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
     `, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
       <div class="content">
         <div class="r-fila" style="flex-wrap:wrap;margin-bottom:14px;">
-          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}</h1>
+          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}<span class="r-perfil">${PERFILES[rol].nombre}</span></h1>
+          <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
+          ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
         <div id="avisos" aria-live="polite"></div>
@@ -663,18 +1501,30 @@ module.exports = function montarRestaurante(app, deps) {
       </div>
       <script>(${clienteCocina.toString()})(${jsonScript(datos)});</script>
     `));
-  });
+  }
 
-  app.get("/cocina/:slug/datos", exigirCocina, (req, res) => {
+  function datosEquipo(req, res) {
     const { ordenes, avisos } = leerComandas(req.params.slug);
+    revisarPendientes(req.params.slug, ordenes);
     res.json({
       ordenes: ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-        ({ ...o, pagoEstado: estadoPago({ intentosPago }) })),
+        ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) })),
       avisos: avisos.map(({ mesaCodigo, ...a }) => a),
     });
-  });
+  }
+  app.get("/cocina/:slug/datos", exigirCocina, datosEquipo);
+  app.get("/mesero/:slug/datos", exigirMesero, datosEquipo);
 
-  app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => {
+  // El mesero solo entrega lo que ya está listo y marca pagos. Cancelar y
+  // registrar devoluciones queda para la cocina/caja.
+  app.post("/mesero/:slug/orden/:id", exigirMesero, (req, res, next) => {
+    const { accion, desde } = req.body || {};
+    if (accion === "pagar" || (accion === "avanzar" && desde === "listo")) return accionOrden(req, res);
+    res.status(403).json({ error: "Eso lo hace la cocina o la caja." });
+  });
+  app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => accionOrden(req, res));
+
+  function accionOrden(req, res) {
     const { slug, id } = req.params;
     const { accion, desde } = req.body || {};
     const comandas = leerComandas(slug);
@@ -685,6 +1535,12 @@ module.exports = function montarRestaurante(app, deps) {
       if (orden.estado === "cancelado") return res.status(409).json({ error: "Ese pedido fue cancelado." });
       orden.pagado = true;
       delete orden.pagoAnulado;
+    } else if (accion === "sinpagar") {
+      // El cliente se fue sin pagar: se cierra sin contarlo como venta y queda anotado.
+      if (orden.estado !== "entregado" || orden.pagado) return res.status(409).json({ error: "Solo se usa con pedidos entregados y sin pagar." });
+      if (estadoPago(orden) === "iniciado") return res.status(409).json({ error: "Hay un pago en línea en curso. Espera a que se confirme." });
+      orden.estado = "cancelado";
+      orden.sinPagar = true;
     } else if (accion === "devuelto") {
       if (!orden.devolver) return res.status(409).json({ error: "Ese pedido no tiene pagos por devolver." });
       orden.devuelto = (orden.devuelto || 0) + orden.devolver;
@@ -698,21 +1554,38 @@ module.exports = function montarRestaurante(app, deps) {
         return res.status(409).json({ error: "Primero marca el pedido como pagado." });
       }
       orden.estado = accion === "cancelar" ? "cancelado" : ESTADOS[i + 1];
-      if (accion === "cancelar" && orden.pagado && orden.pagoTx) orden.devolver = (orden.devolver || 0) + orden.total;
+      if (accion === "cancelar" && orden.pagado && orden.pagadoCon) {
+        orden.devolver = (orden.devolver || 0) + orden.total;
+        Object.assign(orden, { devolverEn: orden.pagadoCon, devolverTx: orden.pagoTx });
+      }
     } else {
       return res.status(400).json({ error: "Acción no válida." });
     }
     orden.actualizadaEl = new Date().toISOString();
+    // Quién lo hizo, en el pedido y, si toca dinero, también en la actividad del panel.
+    const quien = (req.quien && req.quien.nombre) || "Equipo";
+    const hecho = { pagar: "Marcó pagado", devuelto: "Registró la devolución", cancelar: "Canceló", sinpagar: "Anotó que se fueron sin pagar" }[accion]
+      || `Pasó a "${orden.estado}"`;
+    orden.historial = [...(orden.historial || []), { cuando: orden.actualizadaEl, quien, que: hecho }].slice(-20);
     guardarComandas(slug, comandas);
+    if (accion !== "avanzar") {
+      const rest = leerRestaurante(slug);
+      anotar(rest, quien, `${hecho} el pedido #${orden.numero} (${orden.mesa || "sin mesa"}, ${pesos(orden.total)})`);
+      guardarRestaurante(slug, rest);
+    }
     res.json({ ok: true });
-  });
+  }
 
-  app.post("/cocina/:slug/aviso/:id", exigirCocina, (req, res) => {
+  // Los avisos de las mesas ("pide la cuenta", "necesita ayuda") los ven la
+  // cocina y los meseros; cualquiera de los dos puede marcarlos atendidos.
+  function atenderAviso(req, res) {
     const comandas = leerComandas(req.params.slug);
     comandas.avisos = comandas.avisos.filter((a) => a.id !== req.params.id);
     guardarComandas(req.params.slug, comandas);
     res.json({ ok: true });
-  });
+  }
+  app.post("/cocina/:slug/aviso/:id", exigirCocina, atenderAviso);
+  app.post("/mesero/:slug/aviso/:id", exigirMesero, atenderAviso);
 
   // ==================== DUEÑO ====================
   // Solo cuenta los intentos fallidos, para no bloquear a quien edita su menú.
@@ -744,20 +1617,31 @@ module.exports = function montarRestaurante(app, deps) {
     next();
   }
   const rutaPanel = "/mi-panel/:slug/restaurante";
+  const quienPanel = (req) => (req.esAdmin ? "Administrador de Tapin" : "Dueño");
   const urlPanel = (req, sub = "") =>
     `/mi-panel/${encodeURIComponent(req.params.slug)}/restaurante${sub}?key=${encodeURIComponent(req.claveDueno)}`;
 
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
     const rest = leerRestaurante(slug);
-    if (!rest.claveCocina) {
-      rest.claveCocina = aleatorio(16);
+    // Pases vencidos fuera, y el enlace directo solo si el dueño no lo apagó.
+    const limpio = limpiarEquipos(rest);
+    if (limpio || (!rest.claveCocina && !rest.enlaceCocinaApagado)) {
+      if (!rest.claveCocina) rest.claveCocina = aleatorio(16);
       guardarRestaurante(slug, rest);
     }
     const origen = `${req.protocol}://${req.get("host")}`;
     const s = encodeURIComponent(slug);
     const e = escaparHtml;
     const url = (sub) => e(urlPanel(req, sub));
+    const fecha = (iso) => {
+      const d = new Date(iso);
+      return isNaN(d) ? "—" : d.toLocaleString("es-CO", { timeZone: zonaDe(req.negocio), dateStyle: "medium", timeStyle: "short" });
+    };
+    const pinAct = rest.pinActivacion && rest.pinActivacion.huella ? rest.pinActivacion : null;
+    const equipos = [...(rest.dispositivos || [])].sort((a, b) => String(b.usado).localeCompare(String(a.usado)));
+    const actividad = (rest.actividad || []).slice(0, 30);
+    const alertaReciente = rest.alertaEquipo && Date.now() - Date.parse(rest.alertaEquipo) < 7 * DIA;
     const enlace = (u) => `
       <div class="r-fila"><input class="r-campo" readonly value="${e(u)}" aria-label="Enlace">
       <button type="button" class="r-btn claro" data-copiar="${e(u)}">Copiar</button></div>`;
@@ -808,18 +1692,153 @@ module.exports = function montarRestaurante(app, deps) {
     const general = rest.general || "menu";
     const w = rest.wompi;
     const cred = credenciales(slug, rest);
-    const { enlaceCobro, transferencia } = rest;
+    const { enlaceCobro } = rest;
+    const cuentas = cuentasTransferencia(rest);
+    const estadoSistema = (x, disponible) => {
+      const dato = rest[x];
+      const usable = dato && conexion(slug, rest, x);
+      const nombre = !dato ? (disponible ? "Conectar" : "No disponible") : !usable ? "Reconectar" : !dato.activo ? "Apagado" : dato.ambiente === "test" ? "En prueba" : "Conectado";
+      return `<span class="cobro-estado${usable && dato.activo ? " si" : ""}">${nombre}</span>`;
+    };
+    const controlSistema = (x, detalle) => {
+      const dato = rest[x];
+      if (!dato) return "";
+      if (!conexion(slug, rest, x)) return `<div class="r-error" role="alert">La conexión ya no sirve. Vuelve a conectar tu cuenta.</div>`;
+      const otro = Object.keys(SISTEMAS).find((y) => y !== x && rest[y] && rest[y].activo);
+      return `
+          <p><b>${dato.ambiente === "test" ? "Modo de prueba" : "Dinero real"} · ${dato.activo ? "Activado" : "Apagado"}</b><br><span class="r-suave">${detalle}</span></p>
+          ${dato.ambiente === "test" ? `<p class="r-nota-imp">Los pagos de prueba no son dinero real y no marcan el pedido como pagado. No los actives mientras atiendes clientes.</p>` : ""}
+          <form method="POST" action="${url(`/${x}/activo`)}" ${dato.activo ? "" : `data-confirmar="¿Confirmas que esta cuenta de ${SISTEMAS[x]} es de tu restaurante?${otro ? ` Se apagará ${SISTEMAS[otro]}.` : ""}"`}>
+            <input type="hidden" name="activo" value="${dato.activo ? "no" : "si"}">
+            <button type="submit" class="r-btn">${dato.activo ? "Apagar" : `Cobrar con ${SISTEMAS[x]}`}</button>
+          </form>
+          <form method="POST" action="${url(`/${x}/quitar`)}" data-confirmar="Se borrarán de Tapin los datos de conexión con ${SISTEMAS[x]}. ¿Continuar?" style="margin-top:10px;">
+            <button type="submit" class="r-btn rojo">Desconectar</button>
+          </form>`;
+    };
     const quitarCobro = (ruta, pregunta) => `
       <form method="POST" action="${url(ruta)}" data-confirmar="${pregunta}" style="margin-top:10px;">
         <input type="hidden" name="quitar" value="si"><button type="submit" class="r-btn rojo">Quitar</button>
       </form>`;
     const modo = rest.activo ? "si" : rest.soloMenu ? "menu" : "no";
+
+    // ---------- Resumen: cómo le va al negocio con los pedidos ----------
+    const zona = zonaDe(req.negocio);
+    const n = resumenPedidos(slug, zona);
+    const cambio = (actual, antes, texto) => {
+      if (!antes) return "";
+      const pct = Math.round(((actual - antes) / antes) * 100);
+      return `<div class="n-delta ${pct >= 0 ? "sube" : "baja"}">${pct >= 0 ? "▲ +" : "▼ "}${pct}% ${texto}</div>`;
+    };
+    const nombreDia = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString("es-CO", { weekday: "short", timeZone: "UTC" }).replace(".", "");
+    const maxDia = Math.max(1, ...n.semana.map((d) => d.ventas));
+    const barrasDias = n.semana.map((d, i) => `
+      <div class="n-barra${i === 6 ? " hoy" : ""}" title="${nombreDia(d.dia)}: ${pesos(d.ventas)} en ${d.pedidos} ${d.pedidos === 1 ? "pedido" : "pedidos"}">
+        <span class="n-valor">${!d.ventas ? "" : d.ventas < 1000 ? pesos(d.ventas) : pesos(Math.round(d.ventas / 1000)) + "k"}</span>
+        <i style="height:${Math.max(3, Math.round((d.ventas / maxDia) * 100))}%"></i>
+        <span class="n-dia">${i === 6 ? "Hoy" : nombreDia(d.dia)}</span>
+      </div>`).join("");
+    const lista = (filas, valor) => {
+      const max = Math.max(1, ...filas.map((f) => f.n));
+      return filas.map((f) => `
+        <div class="n-item"><div class="r-fila"><span>${e(f.nombre)}</span><b>${valor(f)}</b></div>
+          <div class="n-pista"><i style="width:${Math.round((f.n / max) * 100)}%"></i></div></div>`).join("");
+    };
+    const horasCon = n.horas.map((c, h) => ({ h, c })).filter((x) => x.c);
+    const pico = horasCon.reduce((a, b) => (b.c > a.c ? b : a), { h: 0, c: 0 });
+    const desde = horasCon.length ? Math.max(0, horasCon[0].h - 1) : 11;
+    const hasta = horasCon.length ? Math.min(23, horasCon[horasCon.length - 1].h + 1) : 22;
+    const maxHora = Math.max(1, pico.c);
+    const barrasHoras = n.horas.slice(desde, hasta + 1).map((c, i) => `
+      <div class="n-hora${desde + i === pico.h && c ? " pico" : ""}" title="${desde + i}:00 · ${c} ${c === 1 ? "pedido" : "pedidos"}">
+        <i style="height:${c ? Math.max(6, Math.round((c / maxHora) * 100)) : 2}%"></i><span>${(desde + i) % 3 === 0 ? desde + i : ""}</span></div>`).join("");
+    const pasos = [
+      [rest.productos.length > 0, "Sube tu menú", "#menu"],
+      [rest.mesas.length > 0, "Crea tus mesas y sus QR", "#mesas"],
+      [rest.activo || rest.soloMenu, "Abre la atención", "#atencion"],
+      [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
+    ];
+    const listo = pasos.every((p) => p[0]);
+    const seccionResumen = `
+        <section class="p-seccion" id="resumen" data-seccion>
+        <h2>Resumen</h2>
+        <p class="r-suave">Así te va con los pedidos desde la mesa. Se actualiza cada vez que abres esta página.</p>
+        ${n.enCurso || n.porCobrar ? `
+        <a class="r-caja n-alerta" href="${rest.enlaceCocinaApagado ? "#cocina" : e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}"${rest.enlaceCocinaApagado ? "" : ` target="_blank" rel="noopener"`}>
+          <span><b>${n.enCurso} ${n.enCurso === 1 ? "pedido en curso" : "pedidos en curso"}</b>${n.porCobrar ? `<small>${n.porCobrar} sin pagar todavía</small>` : ""}</span>
+          <span class="cobro-estado">Ir a cocina</span></a>` : ""}
+        ${!listo ? `
+        <div class="r-caja">
+          <p><b>Para empezar a recibir pedidos</b></p>
+          ${pasos.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
+        </div>` : ""}
+        <div class="n-tarjetas">
+          <div class="r-caja n-tarjeta"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
+          <div class="r-caja n-tarjeta"><span>Últimos 7 días</span><b>${pesos(n.ventas7)}</b><small>${n.pedidos7} ${n.pedidos7 === 1 ? "pedido" : "pedidos"}</small>${cambio(n.ventas7, n.ventasAnterior, "vs. semana anterior")}</div>
+          <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>últimos 30 días</small></div>
+          <div class="r-caja n-tarjeta"><span>Últimos 30 días</span><b>${pesos(n.ventas30)}</b><small>${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"}${n.cancelados30 ? ` · ${n.cancelados30} cancelados` : ""}</small></div>
+        </div>
+        ${!n.total ? `<div class="r-caja n-vacio"><p><b>Todavía no tienes pedidos.</b></p><p class="r-suave">Cuando tus clientes pidan desde la mesa, aquí verás tus ventas, lo que más se vende y tus horas con más movimiento.</p></div>` : `
+        <div class="r-caja">
+          <div class="r-fila"><b>Ventas de la semana</b><span class="r-suave">${pesos(n.ventas7)}</span></div>
+          <div class="n-barras" role="img" aria-label="Ventas de los últimos 7 días">${barrasDias}</div>
+        </div>
+        <div class="n-dos">
+          <div class="r-caja"><b>Lo más vendido</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.productos.length ? lista(n.productos.map((p) => ({ nombre: p.nombre, n: p.cantidad, ventas: p.ventas })), (f) => `${f.n} · ${pesos(f.ventas)}`) : `<p class="r-suave">Sin ventas todavía.</p>`}</div>
+          <div class="r-caja"><b>Horas con más pedidos</b><p class="r-suave n-nota">${pico.c ? `Tu hora pico es a las ${pico.h}:00` : "Últimos 30 días"}</p>
+            <div class="n-horas" role="img" aria-label="Pedidos por hora">${barrasHoras}</div></div>
+          <div class="r-caja"><b>Mesas con más pedidos</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.mesas.length ? lista(n.mesas, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+          <div class="r-caja"><b>Cómo pagan</b><p class="r-suave n-nota">Últimos 30 días</p>
+            ${n.pagos.length ? lista(n.pagos, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+        </div>`}
+        <p class="r-suave">Las ventas son el valor de los pedidos no cancelados. Comprueba siempre los pagos en tu cuenta o en la caja.</p>
+        </section>`;
+
     res.send(pagina(`Pedidos — ${req.negocio.nombre}`, `
+      .n-tarjetas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+      .n-tarjetas .r-caja{margin:0;}
+      .n-tarjeta span{display:block;color:var(--r-suave);font-size:.84rem;font-weight:600;}
+      .n-tarjeta b{display:block;font-size:1.7rem;line-height:1.2;margin:4px 0 2px;overflow-wrap:anywhere;}
+      .n-tarjeta small{color:var(--r-suave);font-size:.84rem;}
+      .n-delta{margin-top:6px;font-size:.8rem;font-weight:700;}
+      .n-delta.sube{color:${MARCA.verde};}.n-delta.baja{color:${MARCA.rojo};}
+      html.tapin-dark .n-delta.sube{color:#9be3b8;}html.tapin-dark .n-delta.baja{color:#ffb4a9;}
+      .n-tarjetas+.r-caja,.n-tarjetas+.n-vacio{margin-top:12px;}
+      .n-barras{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;height:170px;margin-top:14px;}
+      .n-barra{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0;}
+      .n-barra i{display:block;width:100%;max-width:44px;border-radius:8px 8px 3px 3px;background:var(--r-tenue);border:1px solid var(--r-borde);}
+      .n-barra.hoy i{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};}
+      html.tapin-dark .n-barra.hoy i{background:#ffdc7a;border-color:#ffdc7a;}
+      .n-valor{font-size:.7rem;font-weight:700;color:var(--r-suave);white-space:nowrap;}
+      .n-dia{font-size:.76rem;color:var(--r-suave);text-transform:capitalize;}
+      .n-dos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px;}
+      .n-dos .r-caja{margin:0;}
+      .n-nota{margin:2px 0 12px;font-size:.8rem;}
+      .n-item{margin-bottom:10px;font-size:.9rem;}
+      .n-item .r-fila span{min-width:0;overflow-wrap:anywhere;}
+      .n-item b{flex:none;font-size:.84rem;}
+      .n-pista{height:7px;border-radius:9px;background:var(--r-tenue);margin-top:5px;overflow:hidden;}
+      .n-pista i{display:block;height:100%;border-radius:9px;background:${MARCA.verdeOscuro};}
+      html.tapin-dark .n-pista i{background:#ffdc7a;}
+      .n-horas{display:flex;align-items:flex-end;gap:3px;height:120px;}
+      .n-hora{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0;}
+      .n-hora i{display:block;width:100%;border-radius:4px 4px 1px 1px;background:var(--r-tenue);border:1px solid var(--r-borde);}
+      .n-hora.pico i{background:${MARCA.oro};border-color:${MARCA.oro};}
+      .n-hora span{font-size:.66rem;color:var(--r-suave);height:14px;margin-top:3px;}
+      .n-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;text-decoration:none;color:var(--r-texto);border:2px solid ${MARCA.oro};}
+      .n-alerta small{display:block;color:var(--r-suave);font-size:.84rem;}
+      .n-paso{display:flex;gap:10px;align-items:center;padding:9px 0;color:var(--r-texto);text-decoration:none;border-top:1px solid var(--r-borde);}
+      .n-paso span{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--r-borde);font-size:.8rem;}
+      .n-paso.hecho{color:var(--r-suave);text-decoration:line-through;}
+      .n-paso.hecho span{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
+      @media(max-width:560px){.n-dos{grid-template-columns:1fr;}.n-tarjeta b{font-size:1.35rem;}.n-valor{font-size:.6rem;}}
       .content{max-width:760px;padding:32px 16px 80px;}
       .content h2{font-size:1.7rem;margin:26px 0 4px;}
       .p-seccion>.r-suave{margin:0 0 18px;}
       .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
-      .p-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
       .content .p-nav a[aria-current]{background:${MARCA.verdeOscuro};color:#fff;}
@@ -831,7 +1850,21 @@ module.exports = function montarRestaurante(app, deps) {
       .p-grupo[open]>summary{margin-bottom:12px;}
       .p-grupo .r-caja{box-shadow:none;}
       .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
+      @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
+      ${ESTILO_SIDEBAR_NEGOCIO}
+      .dashboard-main{padding:0;}
+      .dashboard-main .content{max-width:1120px;padding:30px 28px 80px;}
+      .dashboard-main .p-seccion:not(#en-vivo),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      /* Con barra lateral, las pestañas solo hacen falta en el celular: una fila que se desliza. */
+      @media(min-width:901px){.dashboard-main .p-nav{display:none;}}
+      @media(max-width:900px){
+        .dashboard-main{padding:0 0 calc(76px + env(safe-area-inset-bottom));}
+        .dashboard-main .content{padding:20px 14px 40px;}
+        .dashboard-main .p-nav{display:flex;overflow-x:auto;gap:4px;position:sticky;top:0;z-index:20;scrollbar-width:none;}
+        .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
+        .dashboard-main .p-nav a{flex:none;min-width:84px;min-height:50px;}
+      }
       summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
@@ -849,13 +1882,81 @@ module.exports = function montarRestaurante(app, deps) {
       html.tapin-dark .cobro-estado:not(.si){background:#ffdc7a;color:#062e1e;}
       .cobro .r-caja{box-shadow:none;}
       @media(max-width:560px){.imp-fila{grid-template-columns:1fr;}}
+      /* Mesas en vivo */
+      .v-cabeza{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px;}
+      .v-cabeza h2{margin:0;}
+      .v-cabeza #v-act{flex:1;min-width:140px;font-size:.88rem;}
+      .v-cabeza .r-btn{min-height:40px;padding:8px 14px;font-size:.88rem;}
+      .v-cifras{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px;}
+      .v-cifra{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:12px 14px;}
+      .v-cifra b{display:block;font-size:1.5rem;line-height:1.15;font-variant-numeric:tabular-nums;}
+      .v-cifra span{color:var(--r-suave);font-size:.8rem;}
+      .v-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff5d9;border:1px solid ${MARCA.oro};border-radius:14px;padding:12px 14px;margin:0 0 14px;font-weight:700;color:#062e1e;}
+      .v-banner a{color:#062e1e;}
+      #v-alertas{display:grid;gap:8px;margin:0 0 14px;}
+      #v-alertas:empty{display:none;}
+      .v-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 16px;min-height:56px;cursor:pointer;background:${MARCA.verde};color:#fff;}
+      .v-alerta.ayuda{background:${MARCA.rojo};}
+      .v-alerta.cuenta{background:#f2b632;color:#062e1e;}
+      .v-alerta.devolver{background:#fff;color:${MARCA.rojo};border:2px solid ${MARCA.rojo};}
+      .v-alerta-t{flex:none;font-size:.84rem;font-weight:700;opacity:.9;}
+      .v-alerta-t.tarde{text-decoration:underline;}
+      .v-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;}
+      .v-mesa{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:128px;text-align:left;font:inherit;color:var(--r-texto);background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:14px;cursor:pointer;transition:transform .12s,box-shadow .12s;}
+      .v-mesa:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(6,46,30,.12);}
+      .v-nombre{font-size:1.12rem;font-weight:800;line-height:1.2;}
+      .v-estado{font-size:.8rem;font-weight:800;text-transform:uppercase;letter-spacing:.03em;}
+      .v-hace{font-size:.82rem;opacity:.85;}
+      .v-hace.tarde{font-weight:800;opacity:1;}
+      .v-quien,.v-linea{font-size:.86rem;overflow-wrap:anywhere;}
+      .v-cobrar{margin-top:auto;font-weight:800;font-size:.9rem;}
+      .v-marcas{display:flex;flex-wrap:wrap;gap:4px;}
+      .v-marcas i{font-style:normal;font-size:.72rem;font-weight:800;border-radius:99px;padding:2px 8px;background:rgba(6,46,30,.1);}
+      .v-mesa.ayuda{background:${MARCA.rojo};border-color:${MARCA.rojo};color:#fff;}
+      .v-mesa.cuenta{background:#f2b632;border-color:#f2b632;color:#062e1e;}
+      .v-mesa.listo{background:${MARCA.verde};border-color:${MARCA.verde};color:#fff;}
+      .v-mesa.ayuda .v-marcas i,.v-mesa.listo .v-marcas i{background:rgba(255,255,255,.22);}
+      .v-mesa.nuevo{border:3px solid ${MARCA.verdeOscuro};padding:12px;}
+      .v-mesa.preparando{background:var(--r-tenue);}
+      .v-mesa.pagada{background:var(--r-fondo);border-style:dashed;}
+      .v-mesa.libre{background:transparent;border:2px dashed #dedccc;min-height:96px;}
+      .v-mesa.libre .v-nombre{opacity:.6;}
+      .v-vacio{grid-column:1/-1;background:var(--r-caja);border:1px dashed var(--r-borde);border-radius:16px;padding:22px;text-align:center;}
+      .v-todas{grid-column:1/-1;margin:0 0 4px;}
+      #v-sinmesa:not(:empty){margin-top:22px;}
+      .v-hoja{border:0;padding:0;width:100%;max-width:100%;max-height:88vh;margin:auto 0 0;border-radius:20px 20px 0 0;background:var(--r-fondo);color:var(--r-texto);overflow:auto;}
+      .v-hoja::backdrop{background:rgba(6,46,30,.45);}
+      .v-hoja-cabeza{position:sticky;top:0;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;background:var(--r-fondo);padding:18px 18px 10px;border-bottom:1px solid var(--r-borde);}
+      .v-hoja-cabeza h3{margin:0 0 6px;font-size:1.3rem;}
+      #v-hoja-titulo:focus{outline:none;}
+      #v-hoja-error,#v-hoja-cont{margin-left:18px;margin-right:18px;}
+      #v-hoja-cont{padding:6px 0 24px;}
+      @media(min-width:760px){.v-hoja{margin:0 0 0 auto;height:100vh;max-height:100vh;width:420px;border-radius:0;}}
+      .v-pedido{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:14px;margin:12px 0;}
+      .v-pedido ul{margin:8px 0;padding-left:18px;}
+      .v-pasos{display:flex;gap:4px;list-style:none;padding:0;margin:8px 0;}
+      .v-pasos li{flex:1;text-align:center;font-size:.72rem;font-weight:700;border-radius:8px;padding:6px 2px;background:var(--r-fondo);color:var(--r-suave);}
+      .v-pasos li.hecho{background:${MARCA.verde};color:#fff;}
+      .v-cancelado{opacity:.6;}
+      .v-aviso{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#fdecea;color:#8a1c10;border-radius:12px;padding:12px;margin:10px 0;font-weight:700;}
+      .v-pie{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
+      .v-pie .r-btn{flex:1 1 140px;}
+      .v-chip{display:inline-block;border-radius:99px;padding:3px 10px;font-size:.78rem;font-weight:800;background:var(--r-tenue);}
+      .v-chip.ayuda{background:${MARCA.rojo};color:#fff;}
+      .v-chip.cuenta{background:#f2b632;color:#062e1e;}
+      .v-chip.listo{background:${MARCA.verde};color:#fff;}
+      @media(max-width:700px){.v-cifras{grid-template-columns:repeat(2,minmax(0,1fr));}.v-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}
+      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}}
     `, `
+      ${htmlSidebarNegocio ? `<div class="dashboard-layout">
+      ${htmlSidebarNegocio({ slug, clave: req.claveDueno, nombre: req.negocio.nombre, activo: "pedidos", pedidos: true, soloLectura: false })}
+      <main class="dashboard-main">` : `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 28)}</div>
-        <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}">&larr; Volver al panel</a></div>
+        <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}&amp;ver=resenas">&larr; Reseñas</a></div>`}
       <div class="content">
-        <div class="eyebrow">Menús y pedidos · ${e(req.negocio.nombre)}</div>
-        <h1 class="titulo-pagina">Pedidos desde la mesa</h1>
-        <p class="subtitulo">Tus clientes abren el menú en su celular y, si lo permites, piden directo a la cocina.</p>
+        <div class="eyebrow">Pedidos · ${e(req.negocio.nombre)}</div>
+        <h1 class="titulo-pagina">Tu restaurante hoy</h1>
+        <p class="subtitulo">Mira tus mesas en vivo, lo que piden y lo que falta cobrar.</p>
         ${req.query.error === "vacio" ? `<div class="r-error" role="alert">Antes de abrir el menú, agrega al menos un producto y una mesa.</div>` : ""}
 
         ${req.esAdmin ? `
@@ -866,13 +1967,32 @@ module.exports = function montarRestaurante(app, deps) {
         </form>` : ""}
 
         <nav class="p-nav" aria-label="Secciones del panel">
+          <a href="#en-vivo"><b>En vivo</b><small>Mesas</small></a>
+          <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
           <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
-          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (transferencia ? 1 : 0)}</small></a>
-          <a href="#cocina"><b>Cocina</b><small>Pantalla</small></a>
+          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
+          <a href="#cocina"><b>Equipo</b><small>${(rest.dispositivos || []).length} equipos</small></a>
         </nav>
-
+        <section class="p-seccion" id="en-vivo" data-seccion>
+          <div class="v-cabeza"><h2>Mesas en vivo</h2>
+            <span id="v-act" class="r-suave" aria-live="polite">Cargando…</span>
+            <button type="button" class="r-btn claro" id="v-sonido">Avisarme con sonido</button></div>
+          <div id="v-red" class="r-error" role="alert" hidden>Sin conexión. Lo que ves puede no estar al día.</div>
+          <div id="v-banner"></div>
+          <div class="v-cifras" id="v-cifras"></div>
+          <div id="v-alertas" aria-live="polite"></div>
+          <div class="v-grid" id="v-grid"><p class="r-suave">Cargando tus mesas…</p></div>
+          <div id="v-sinmesa"></div>
+          <dialog id="v-hoja" class="v-hoja" aria-labelledby="v-hoja-titulo">
+            <div class="v-hoja-cabeza"><div><h3 id="v-hoja-titulo" tabindex="-1"></h3><span id="v-hoja-estado"></span></div>
+              <button type="button" class="r-btn claro" id="v-hoja-cerrar">Cerrar</button></div>
+            <div id="v-hoja-error" class="r-error" role="alert" hidden></div>
+            <div id="v-hoja-cont"></div>
+          </dialog>
+        </section>
+${seccionResumen}
         <section class="p-seccion" id="atencion" data-seccion>
         <h2>Atención</h2>
         <p class="r-suave">Elige qué puede hacer el cliente y cómo recibe y paga su pedido.</p>
@@ -944,6 +2064,49 @@ module.exports = function montarRestaurante(app, deps) {
         <h2>Cobros</h2>
         <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
         <h3 class="p-sub">Se confirman automáticamente</h3>
+        <p class="r-suave">Conecta el sistema que ya usa tu negocio. Puedes conectar varios, pero solo uno cobra a la vez.</p>
+
+        <details class="r-caja cobro"${rest.mercadopago ? " open" : ""}>
+          <summary><span><b>Mercado Pago</b><small>Inicia sesión y autoriza</small></span>${estadoSistema("mercadopago", mpDisponible)}</summary>
+          ${!mpDisponible && !rest.mercadopago ? `<p>Esta conexión todavía no está disponible. Mientras tanto, puedes usar tu enlace de cobro en “Otro sistema”.</p>` : `
+          <p>El cliente paga con Mercado Pago y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero ni ve tu contraseña. Mercado Pago te cobra sus tarifas.</p>
+          ${controlSistema("mercadopago", rest.mercadopago ? `Cuenta número ${e(rest.mercadopago.usuario)}` : "")}
+          ${mpDisponible ? `<form method="POST" action="${url("/mercadopago")}" style="margin-top:10px;">
+            <p class="r-suave">Te llevaremos a Mercado Pago. Entra con la cuenta del negocio y acepta la conexión. Esto le permite a Tapin crear cobros y consultar pagos. Antes de aceptar, revisa los permisos que te muestra Mercado Pago.</p>
+            <button type="submit" class="r-btn${rest.mercadopago ? " claro" : ""}">${rest.mercadopago ? "Conectar de nuevo" : "Conectar con Mercado Pago"}</button>
+          </form>` : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.bold ? " open" : ""}>
+          <summary><span><b>Bold</b><small>Con tu llave de identidad</small></span>${estadoSistema("bold", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con Bold y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. Bold te cobra sus tarifas.</p>
+          ${controlSistema("bold", rest.bold ? `Llave terminada en ${e(rest.bold.final)}` : "")}
+          ${rest.bold ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar la llave</b></summary>` : ""}
+          <form method="POST" action="${url("/bold")}" autocomplete="off" style="margin-top:10px;">
+            <p>En Bold, activa las llaves del <b>Botón de pagos</b> y copia la <b>llave de identidad</b>. Nunca pegues aquí la llave secreta.</p>
+            <label>Llave de identidad<input class="r-campo" type="password" name="llave" required maxlength="250" autocomplete="new-password"></label>
+            <label>Esta llave es<select class="r-campo" name="ambiente"><option value="test">De prueba (empieza con esta)</option><option value="prod">De producción: cobra dinero real</option></select></label>
+            <button type="submit" class="r-btn${rest.bold ? " claro" : ""}">${rest.bold ? "Cambiar llave" : "Conectar Bold"}</button>
+          </form>${rest.bold ? "</details>" : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.placetopay ? " open" : ""}>
+          <summary><span><b>PlacetoPay</b><small>Con las llaves de tu Checkout</small></span>${estadoSistema("placetopay", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con PlacetoPay y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. PlacetoPay te cobra sus tarifas y recibe la dirección IP y el tipo de navegador del cliente, porque los exige.</p>
+          ${controlSistema("placetopay", rest.placetopay ? e(rest.placetopay.servidor.replace("https://", "")) : "")}
+          ${rest.placetopay ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar los datos</b></summary>` : ""}
+          <form method="POST" action="${url("/placetopay")}" autocomplete="off" style="margin-top:10px;">
+            <p>Pídele a PlacetoPay los datos de <b>Web Checkout</b>. Empieza con los de prueba. Nunca pegues la contraseña de tu cuenta.</p>
+            <label>Dirección de Checkout<input class="r-campo" type="url" name="servidor" required maxlength="200" placeholder="https://checkout-test.placetopay.com"></label>
+            <label>Login<input class="r-campo" name="login" required maxlength="120" autocomplete="off" spellcheck="false"></label>
+            <label>Llave secreta (secretKey)<input class="r-campo" type="password" name="secreto" required maxlength="200" autocomplete="new-password"></label>
+            <p class="r-suave">La guardamos cifrada y no la volvemos a mostrar. Comprobaremos los datos cuando hagas el primer pago de prueba.</p>
+            <button type="submit" class="r-btn${rest.placetopay ? " claro" : ""}">${rest.placetopay ? "Cambiar datos" : "Conectar PlacetoPay"}</button>
+          </form>${rest.placetopay ? "</details>" : ""}`}
+        </details>
+
         <details class="r-caja cobro"${w ? " open" : ""}>
           <summary><span><b>Wompi</b><small>Pago en línea</small></span>
             <span class="cobro-estado${w && w.activo && cred ? " si" : ""}">${!CLAVE_PAGOS ? "No disponible" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
@@ -987,52 +2150,112 @@ module.exports = function montarRestaurante(app, deps) {
 
         <details class="r-caja cobro">
           <summary><span><b>Nequi, Daviplata, Bre-B o banco</b><small>Transferencia</small></span>
-            <span class="cobro-estado${transferencia ? " si" : ""}">${transferencia ? "Agregado" : "Conectar"}</span></summary>
-          <p>El cliente verá estos datos después de hacer su pedido. Cualquiera que pida podrá verlos, así que usa una cuenta del negocio. Nunca pongas claves ni códigos.</p>
+            <span class="cobro-estado${cuentas.length ? " si" : ""}">${cuentas.length > 1 ? `${cuentas.length} agregadas` : cuentas.length ? "Agregado" : "Conectar"}</span></summary>
+          <p>El cliente verá estos datos después de hacer su pedido y elegirá dónde transferir. Cualquiera que pida podrá verlos, así que usa cuentas del negocio. Nunca pongas claves ni códigos.</p>
           <p class="r-nota-imp">Un comprobante puede ser falso. Comprueba en tu cuenta que llegó el dinero.</p>
+          ${cuentas.map((x) => `<div class="r-caja r-fila"><span style="min-width:0;overflow-wrap:anywhere;"><b>${e(x.medio)}</b><small>${e(x.numero)} · ${e(x.titular)}</small></span>
+            <form method="POST" action="${url("/transferencia")}" data-confirmar="Los clientes ya no verán esta cuenta. ¿Quitarla?"><input type="hidden" name="quitar" value="${e(x.id)}"><button type="submit" class="r-btn rojo">Quitar</button></form></div>`).join("")}
+          ${cuentas.length >= MAX_TRANSFERENCIAS ? `<p class="r-suave">Ya agregaste el máximo de ${MAX_TRANSFERENCIAS} cuentas.</p>` : `
           <form method="POST" action="${url("/transferencia")}" autocomplete="off">
-            <label>Medio<select class="r-campo" name="medio">${MEDIOS_TRANSFERENCIA.map((x) => opcion(x, transferencia && transferencia.medio, x)).join("")}</select></label>
-            <label>Número, llave o cuenta<input class="r-campo" name="numero" required maxlength="80" autocomplete="off" placeholder="Si es un banco, incluye el banco y el tipo de cuenta" value="${e(transferencia && transferencia.numero)}"></label>
-            <label>Nombre del titular<input class="r-campo" name="titular" required maxlength="80" autocomplete="off" value="${e(transferencia && transferencia.titular)}"></label>
-            <button type="submit" class="r-btn">${transferencia ? "Guardar cambios" : "Agregar datos"}</button>
-          </form>
-          ${transferencia ? quitarCobro("/transferencia", "Los clientes ya no verán estos datos. ¿Quitarlos?") : ""}
+            <label>Medio<select class="r-campo" name="medio">${MEDIOS_TRANSFERENCIA.map((x) => opcion(x, "", x)).join("")}</select></label>
+            <label>Número, llave o cuenta<input class="r-campo" name="numero" required maxlength="80" autocomplete="off" placeholder="Si es un banco, incluye el banco y el tipo de cuenta"></label>
+            <label>Nombre del titular<input class="r-campo" name="titular" required maxlength="80" autocomplete="off"></label>
+            <button type="submit" class="r-btn">${cuentas.length ? "Agregar otra" : "Agregar datos"}</button>
+          </form>`}
         </details>
 
         <details class="r-caja cobro">
-          <summary><span><b>Bold, Mercado Pago u otro</b><small>Con tu enlace de cobro</small></span>
+          <summary><span><b>Otro sistema</b><small>PayU, ePayco, Addi y cualquiera con enlace</small></span>
             <span class="cobro-estado${enlaceCobro ? " si" : ""}">${enlaceCobro ? "Agregado" : "Conectar"}</span></summary>
           <p>Crea un enlace de cobro en tu cuenta y pégalo aquí. Debe servir para varios clientes y dejar que cada uno escriba el valor. No necesitamos tus llaves ni tu contraseña.</p>
           <p class="r-nota-imp">Tapin no sabe si el cliente pagó. Antes de preparar o entregar el pedido, comprueba en tu cuenta que llegó el valor exacto.</p>
           <form method="POST" action="${url("/enlace-cobro")}">
-            <label>¿Cuál usas?<select class="r-campo" name="proveedor">${PROVEEDORES.map((x) => opcion(x, enlaceCobro && enlaceCobro.proveedor, x)).join("")}</select></label>
+            <label>¿Qué sistema usas?<input class="r-campo" name="proveedor" required minlength="2" maxlength="30" list="sistemas-pago" autocomplete="off" placeholder="Ej: PayU, ePayco, Addi" value="${e(enlaceCobro && enlaceCobro.proveedor)}"></label>
+            <datalist id="sistemas-pago">${PROVEEDORES.map((x) => `<option value="${x}"></option>`).join("")}</datalist>
             <label>Enlace de cobro<input class="r-campo" type="url" name="url" required maxlength="500" placeholder="https://..." value="${e(enlaceCobro && enlaceCobro.url)}"></label>
             <button type="submit" class="r-btn">${enlaceCobro ? "Guardar cambios" : "Agregar enlace"}</button>
           </form>
+          <p class="r-suave">¿Quieres que se confirme automáticamente? <a href="https://wa.me/573003489609?text=${encodeURIComponent("Hola, quiero que Tapin confirme automáticamente los pagos de mi sistema: ")}" target="_blank" rel="noopener noreferrer">Escríbenos y dinos cuál usas</a>. Revisaremos si se puede conectar.</p>
           ${enlaceCobro ? quitarCobro("/enlace-cobro", "Los clientes ya no podrán pagar con este enlace. ¿Quitarlo?") : ""}
         </details>
 
         </section>
 
         <section class="p-seccion" id="cocina" data-seccion>
-        <h2>Cocina y caja</h2>
-        <p class="r-suave">Aquí llegan los pedidos y se marcan los pagos.</p>
+        <h2>Cocina y equipo</h2>
+        <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
+        ${alertaReciente ? `
+        <div class="r-error" role="alert"><b>Alerta de seguridad.</b> El ${e(fecha(rest.alertaEquipo))} alguien escribió varias veces un PIN de activación incorrecto. Si no fue tu equipo, cambia el PIN y revisa la lista de equipos.</div>` : ""}
         <div class="r-caja">
-          <p class="r-suave">Ábrela en una tablet o computador y déjala encendida. Quien tenga este enlace puede ver y cambiar los pedidos.</p>
-          ${enlace(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}
-          <form method="POST" action="${url("/clave-cocina")}" data-confirmar="El enlace actual dejará de funcionar en todas las pantallas. ¿Continuar?">
-            <button type="submit" class="r-btn claro">Cambiar enlace</button>
+          <div class="r-fila"><b>PIN de activación</b>
+            ${pinAct ? `<span class="r-suave">Creado el ${e(fecha(pinAct.creado))}</span>` : `<span class="r-suave">Sin crear</span>`}</div>
+          <p class="r-suave">Solo lo tienen tú y tu encargado. <b>No se lo des a los empleados:</b> escríbelo tú en su celular o tablet para activarlo. Por seguridad, Tapin lo muestra una sola vez.</p>
+          <form method="POST" action="${url("/pin-activacion")}"${pinAct ? ` data-confirmar="El PIN actual dejará de servir para activar equipos nuevos. Los equipos ya activados siguen funcionando. ¿Crear uno nuevo?"` : ""}>
+            <button type="submit" class="r-btn${pinAct ? " claro" : ""}">${pinAct ? "Cambiar PIN" : "Crear PIN de activación"}</button>
           </form>
         </div>
+        <div class="r-caja">
+          <p><b>Cómo activar un equipo</b></p>
+          <p class="r-suave">En el celular o tablet de la persona abre este enlace (o <b>tapincol.com/entrar</b> con el código <b>${e(slug)}</b>), elige su perfil, escribe su nombre y tú escribes el PIN.</p>
+          ${enlace(`${origen}/equipo/${s}`)}
+        </div>
+        <div class="r-caja">
+          <div class="r-fila"><b>Equipos activados (${equipos.length})</b>
+            ${equipos.length ? `<form method="POST" action="${url("/equipos/quitar")}" data-confirmar="Todos los celulares y tablets del equipo quedarán por fuera hasta que los actives de nuevo. ¿Continuar?">
+              <button type="submit" class="r-btn claro">Quitar todos</button></form>` : ""}</div>
+          ${equipos.length ? equipos.map((d) => `
+          <div class="eq-fila">
+            <span><b>${e(d.nombre)}</b> · ${e(PERFILES[d.rol] ? PERFILES[d.rol].nombre : d.rol)}<small>${e(d.aparato || "")} · activado el ${e(fecha(d.creado))} · último uso ${e(fecha(d.usado || d.creado))}</small></span>
+            <form method="POST" action="${url(`/equipo/${encodeURIComponent(d.id)}/quitar`)}" data-confirmar="${e(d.nombre)} ya no podrá ver ni cambiar pedidos desde ese equipo. ¿Quitarlo?">
+              <button type="submit" class="r-btn claro">Quitar</button></form>
+          </div>`).join("") : `<p class="r-suave">Todavía no hay equipos activados.</p>`}
+          <p class="r-suave">Si alguien deja de trabajar contigo o pierde su celular, quítalo aquí. Cada equipo se desactiva solo a los 30 días, o a los 14 si no se usa.</p>
+        </div>
+        <details class="r-caja"${actividad.length ? " open" : ""}>
+          <summary><b>Actividad del equipo</b></summary>
+          ${actividad.length ? `<ul class="eq-actividad">${actividad.map((a) => `
+            <li><small>${e(fecha(a.cuando))}</small> <b>${e(a.quien)}</b>: ${e(a.que)}</li>`).join("")}</ul>`
+            : `<p class="r-suave">Aquí verás quién activa equipos, marca pagos, cancela pedidos o registra devoluciones.</p>`}
+        </details>
+        <details class="r-caja">
+          <summary><b>Enlace directo de la cocina</b> · ${rest.enlaceCocinaApagado ? "apagado" : "encendido"}</summary>
+          ${rest.enlaceCocinaApagado ? `
+          <p class="r-suave">Apagado: la cocina solo entra con equipos activados. Es lo más seguro.</p>
+          <form method="POST" action="${url("/enlace-cocina")}" data-confirmar="Quien tenga el nuevo enlace podrá ver y cambiar pedidos sin activar su equipo. ¿Encenderlo?">
+            <input type="hidden" name="accion" value="encender">
+            <button type="submit" class="r-btn claro">Encender enlace directo</button>
+          </form>` : `
+          <p class="r-suave">Quien tenga este enlace puede ver y cambiar los pedidos <b>sin activar su equipo</b>, y no queda registrado quién fue. Recomendamos activar los equipos y apagarlo.</p>
+          ${enlace(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}
+          <div class="r-fila">
+            <form method="POST" action="${url("/clave-cocina")}" data-confirmar="El enlace actual dejará de funcionar en todas las pantallas. ¿Continuar?">
+              <button type="submit" class="r-btn claro">Cambiar enlace</button>
+            </form>
+            <form method="POST" action="${url("/enlace-cocina")}" data-confirmar="Las pantallas que usan este enlace dejarán de funcionar. ¿Apagarlo?">
+              <input type="hidden" name="accion" value="apagar">
+              <button type="submit" class="r-btn">Apagar enlace directo</button>
+            </form>
+          </div>`}
+        </details>
         </section>
       </div>
+      ${htmlSidebarNegocio ? `</main></div>` : ""}
       <script>${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), maximo: MAX_IMPORTAR,
-        inicial: !rest.productos.length ? "menu" : !rest.mesas.length ? "mesas" : "atencion",
+        inicial: "en-vivo",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
-      })});</script>
+      })});
+(function () {
+  const V = ${jsonScript({
+        vivo: urlPanel(req, "/en-vivo"), base: `/mi-panel/${s}/restaurante`,
+        q: `?key=${encodeURIComponent(req.claveDueno)}`, titulo: `Pedidos — ${req.negocio.nombre}`,
+      })};
+  V.visible = () => !document.getElementById("en-vivo").hidden;
+  (${clienteEnVivo.toString()})(V);
+  addEventListener("hashchange", () => V.recargar());
+})();</script>
     `));
   });
 
@@ -1055,43 +2278,177 @@ ${leerMenuPegado.toString()}
   });
 
   // Cambiar las llaves con un pago en curso impediría confirmar ese pago.
-  function hayPagosEnCurso(slug) {
+  function hayPagosEnCurso(slug, sistema) {
     const limite = Date.now() - 30 * 60 * 1000;
-    return leerComandas(slug).ordenes.some((o) => {
-      const i = ultimoIntento(o);
-      return i && estadoPago(o) === "iniciado" && (i.estado === "PENDING" || new Date(i.vence).getTime() > limite);
-    });
+    return leerComandas(slug).ordenes.some((o) => (o.intentosPago || []).some((i) =>
+      (i.sistema || "wompi") === sistema && (!i.estado || i.estado === "PENDING")
+      && new Date(i.vence).getTime() > (i.estado === "PENDING" ? Date.now() - 864e5 : limite)));
   }
   const avisoEnCurso = (res) => paginaMensaje(res, 409, "Hay un pago en curso", "Apaga los pagos en línea, espera unos 45 minutos y vuelve a intentarlo.");
 
   app.post(`${rutaPanel}/enlace-cobro`, exigirDueno, (req, res) => {
+    if (SOLO_PRUEBAS) return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Aquí no se pueden agregar enlaces de cobro, porque podrían cobrar dinero real.");
     const rest = leerRestaurante(req.params.slug);
     if (req.body.quitar === "si") {
       delete rest.enlaceCobro;
     } else {
       const url = enlaceDeCobro(texto(req.body.url, 600));
-      if (!url || !PROVEEDORES.includes(req.body.proveedor)) {
-        return paginaMensaje(res, 400, "Revisa el enlace", "Elige el sistema y pega un enlace de cobro completo que empiece por https://");
+      const proveedor = texto(req.body.proveedor, 60);
+      if (!url || !/^[\p{L}\p{N}][\p{L}\p{N} .&+-]{1,29}$/u.test(proveedor)) {
+        return paginaMensaje(res, 400, "Revisa el enlace", "Escribe el nombre del sistema (hasta 30 letras o números) y pega un enlace de cobro completo que empiece por https://");
       }
-      rest.enlaceCobro = { proveedor: req.body.proveedor, url };
+      rest.enlaceCobro = { proveedor, url };
     }
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
   app.post(`${rutaPanel}/transferencia`, exigirDueno, (req, res) => {
+    if (SOLO_PRUEBAS) return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Aquí no se pueden agregar cuentas para transferir, porque alguien podría enviar dinero real.");
     const rest = leerRestaurante(req.params.slug);
-    if (req.body.quitar === "si") {
-      delete rest.transferencia;
+    const cuentas = cuentasTransferencia(rest);
+    if (req.body.quitar) {
+      rest.transferencias = req.body.quitar === "si" ? [] : cuentas.filter((x) => x.id !== req.body.quitar);
     } else {
+      if (cuentas.length >= MAX_TRANSFERENCIAS) {
+        return paginaMensaje(res, 400, "Demasiadas cuentas", `Puedes agregar hasta ${MAX_TRANSFERENCIAS}. Quita una primero.`);
+      }
       const datos = { medio: req.body.medio, numero: texto(req.body.numero, 80), titular: texto(req.body.titular, 80) };
       if (!MEDIOS_TRANSFERENCIA.includes(datos.medio) || !datos.numero || !datos.titular) {
         return paginaMensaje(res, 400, "Revisa los datos", "Elige el medio y escribe el número, llave o cuenta y el nombre del titular.");
       }
-      rest.transferencia = datos;
+      if (cuentas.some((x) => x.medio === datos.medio && x.numero === datos.numero)) {
+        return paginaMensaje(res, 400, "Esa cuenta ya está", "Agrega un número, llave o cuenta diferente.");
+      }
+      rest.transferencias = [...cuentas, { id: aleatorio(6), ...datos }];
     }
+    delete rest.transferencia; // ya quedó en la lista
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
+
+  // ---------- Bold: con la llave de identidad (nunca la secreta) ----------
+  app.post(`${rutaPanel}/bold`, exigirDueno, (req, res, next) => {
+    const { slug } = req.params;
+    const llave = texto(req.body.llave, 300);
+    const ambiente = req.body.ambiente;
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!/^[\w.-]{16,250}$/.test(llave) || /^(prv|pub)_|^APP_USR|^TEST-|_(integrity|events)_/.test(llave) || !["test", "prod"].includes(ambiente)) {
+      return paginaMensaje(res, 400, "Revisa la llave de Bold", "Pega la llave de identidad del Botón de pagos y elige si es de prueba o de dinero real. No uses la llave secreta.");
+    }
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo una llave de prueba de Bold.");
+    if (hayPagosEnCurso(slug, "bold")) return avisoEnCurso(res);
+    // Consulta de solo lectura: comprueba la llave sin crear cobros.
+    llamarApi(BOLD_API + "/payment_methods", { autorizacion: "x-api-key " + llave }).then((r) => {
+      if (!r || !r.payload || !r.payload.payment_methods) {
+        return paginaMensaje(res, 400, "No pudimos conectar con Bold", "Comprueba que sea la llave de identidad y que esté activa. Después, inténtalo otra vez.");
+      }
+      if (hayPagosEnCurso(slug, "bold")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.bold = { ambiente, llave: cifrar(slug, llave), final: llave.slice(-4), activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    }).catch(next);
+  });
+
+  // ---------- Mercado Pago: el dueño autoriza a Tapin desde su cuenta ----------
+  const autorizaciones = new Map(); // state -> { slug, verificador, clave, vence }
+  const COOKIE_MP = "tapin_mp_estado";
+  const leerCookieMP = (req) => {
+    const x = String(req.headers.cookie || "").split(";").map((v) => v.trim()).find((v) => v.startsWith(COOKIE_MP + "="));
+    return x ? x.slice(COOKIE_MP.length + 1) : "";
+  };
+  app.post(`${rutaPanel}/mercadopago`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    if (!mpDisponible) return paginaMensaje(res, 409, "Todavía no disponible", "Tapin aún no ha activado la conexión con Mercado Pago.");
+    if (hayPagosEnCurso(slug, "mercadopago")) return avisoEnCurso(res);
+    const ahora = Date.now();
+    for (const [k, v] of autorizaciones) if (v.vence < ahora) autorizaciones.delete(k);
+    if (autorizaciones.size >= 500) return paginaMensaje(res, 429, "Demasiadas solicitudes", "Espera unos minutos e inténtalo de nuevo.");
+    const state = aleatorio(32);
+    const verificador = aleatorio(32); // 64 caracteres; PKCE pide entre 43 y 128
+    autorizaciones.set(state, { slug, verificador, clave: req.claveDueno, vence: ahora + 10 * 60 * 1000 });
+    // La cookie ata la autorización a este navegador.
+    res.append("Set-Cookie", `${COOKIE_MP}=${state}; Max-Age=600; Path=/conectar/mercadopago; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, "https://auth.mercadopago.com/authorization?" + new URLSearchParams({
+      client_id: MP.id, response_type: "code", platform_id: "mp", state, redirect_uri: MP.volver,
+      code_challenge: crypto.createHash("sha256").update(verificador).digest("base64url"), code_challenge_method: "S256",
+    }));
+  });
+  app.get("/conectar/mercadopago/volver", limitarIntentos(20, 10), (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const code = typeof req.query.code === "string" ? req.query.code.slice(0, 500) : "";
+    const pedido = autorizaciones.get(state);
+    if (!pedido || pedido.vence < Date.now() || !iguales(leerCookieMP(req), state)) {
+      return paginaMensaje(res, 400, "La conexión venció", "Vuelve a tu panel de Tapin y toca Conectar otra vez.");
+    }
+    autorizaciones.delete(state); // sirve una sola vez
+    res.append("Set-Cookie", `${COOKIE_MP}=; Max-Age=0; Path=/conectar/mercadopago; HttpOnly; Secure; SameSite=Lax`);
+    const { slug } = pedido;
+    const panel = `/mi-panel/${encodeURIComponent(slug)}/restaurante?key=${encodeURIComponent(pedido.clave)}#pagos`;
+    if (!code) return res.redirect(303, panel); // el dueño no autorizó
+    llamarApi(MP_API + "/oauth/token", {
+      metodo: "POST",
+      cuerpo: {
+        client_id: MP.id, client_secret: MP.secreto, grant_type: "authorization_code", code,
+        redirect_uri: MP.volver, code_verifier: pedido.verificador, test_token: MP.prueba ? "true" : "false",
+      },
+    }).then((r) => {
+      const datos = datosMP(slug, r);
+      if (!datos) return paginaMensaje(res, 502, "No pudimos conectar con Mercado Pago", "Vuelve a tu panel de Tapin e inténtalo otra vez.");
+      if (!obtenerNegocio(slug) || hayPagosEnCurso(slug, "mercadopago")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.mercadopago = { ...datos, activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, panel);
+    }).catch(next);
+  });
+
+  // ---------- PlacetoPay ----------
+  app.post(`${rutaPanel}/placetopay`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const servidor = servidorP2P(texto(req.body.servidor, 200));
+    const login = texto(req.body.login, 120);
+    const secreto = texto(req.body.secreto, 200);
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!servidor || !/^[\w.-]{6,100}$/.test(login) || !/^[\x21-\x7e]{6,200}$/.test(secreto)) {
+      return paginaMensaje(res, 400, "Revisa los datos de PlacetoPay", "Pega la dirección, el login y la llave secreta que te dio PlacetoPay. La dirección debe ser de Checkout y terminar en placetopay.com.");
+    }
+    if (SOLO_PRUEBAS && servidor !== "https://checkout-test.placetopay.com") {
+      return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo https://checkout-test.placetopay.com");
+    }
+    if (hayPagosEnCurso(slug, "placetopay")) return avisoEnCurso(res);
+    const rest = leerRestaurante(slug);
+    rest.placetopay = {
+      servidor, login, secreto: cifrar(slug, secreto), activo: false,
+      ambiente: servidor === "https://checkout-test.placetopay.com" ? "test" : "prod",
+    };
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+
+  for (const sistema of ["mercadopago", "bold", "placetopay"]) {
+    app.post(`${rutaPanel}/${sistema}/activo`, exigirDueno, (req, res) => {
+      const { slug } = req.params;
+      const rest = leerRestaurante(slug);
+      const activar = req.body.activo === "si";
+      if (!rest[sistema] || (activar && !conexion(slug, rest, sistema))) {
+        return paginaMensaje(res, 409, "Conecta tu cuenta", `Primero conecta la cuenta de ${SISTEMAS[sistema]} de tu restaurante.`);
+      }
+      activarSistema(rest, sistema, activar);
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    });
+    app.post(`${rutaPanel}/${sistema}/quitar`, exigirDueno, (req, res) => {
+      const { slug } = req.params;
+      if (hayPagosEnCurso(slug, sistema)) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      delete rest[sistema];
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    });
+  }
 
   app.post(`${rutaPanel}/wompi`, exigirDueno, (req, res) => {
     if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
@@ -1102,7 +2459,8 @@ ${leerMenuPegado.toString()}
     if (!ambiente || !secreto(integridad, "integrity") || !secreto(eventos, "events")) {
       return paginaMensaje(res, 400, "Revisa los datos de Wompi", "La llave pública y los dos secretos deben ser correctos y del mismo ambiente: prueba o producción. No uses tu llave privada.");
     }
-    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo llaves de prueba de Wompi.");
+    if (hayPagosEnCurso(slug, "wompi")) return avisoEnCurso(res);
     const rest = leerRestaurante(slug);
     rest.wompi = { ambiente, publica, integridad: cifrar(slug, integridad), eventos: cifrar(slug, eventos), activo: false };
     guardarRestaurante(slug, rest);
@@ -1115,13 +2473,13 @@ ${leerMenuPegado.toString()}
     if (!rest.wompi || (activar && !credenciales(slug, rest))) {
       return paginaMensaje(res, 409, "Conecta tu cuenta", "Primero conecta la cuenta de Wompi de tu restaurante.");
     }
-    rest.wompi.activo = activar;
+    activarSistema(rest, "wompi", activar);
     guardarRestaurante(slug, rest);
     res.redirect(303, urlPanel(req) + "#pagos");
   });
   app.post(`${rutaPanel}/wompi/quitar`, exigirDueno, (req, res) => {
     const { slug } = req.params;
-    if (hayPagosEnCurso(slug)) return avisoEnCurso(res);
+    if (hayPagosEnCurso(slug, "wompi")) return avisoEnCurso(res);
     const rest = leerRestaurante(slug);
     delete rest.wompi;
     guardarRestaurante(slug, rest);
@@ -1246,8 +2604,191 @@ ${leerMenuPegado.toString()}
   app.post(`${rutaPanel}/clave-cocina`, exigirDueno, (req, res) => {
     const rest = leerRestaurante(req.params.slug);
     rest.claveCocina = aleatorio(16);
+    anotar(rest, quienPanel(req), "Cambió el enlace directo de la cocina");
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  app.post(`${rutaPanel}/enlace-cocina`, exigirDueno, (req, res) => {
+    const accion = (req.body || {}).accion;
+    if (accion !== "apagar" && accion !== "encender") return paginaMensaje(res, 400, "Acción no válida", "Vuelve al panel e inténtalo de nuevo.");
+    const rest = leerRestaurante(req.params.slug);
+    rest.enlaceCocinaApagado = accion === "apagar";
+    // Siempre con clave nueva: un enlace viejo no revive al encenderlo otra vez.
+    rest.claveCocina = aleatorio(16);
+    anotar(rest, quienPanel(req), accion === "apagar" ? "Apagó el enlace directo de la cocina" : "Encendió el enlace directo de la cocina");
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  // Crear o cambiar el PIN de activación. Se muestra UNA vez en esta respuesta
+  // (nunca en un enlace ni en el panel) y solo se guarda su huella.
+  app.post(`${rutaPanel}/pin-activacion`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const habia = !!(rest.pinActivacion && rest.pinActivacion.huella);
+    const pin = nuevoPin();
+    const sal = crypto.randomBytes(16).toString("hex");
+    rest.pinActivacion = { huella: huellaPin(pin, sal), sal, creado: ahoraIso() };
+    delete rest.alertaEquipo;
+    anotar(rest, quienPanel(req), habia ? "Cambió el PIN de activación" : "Creó el PIN de activación");
+    guardarRestaurante(req.params.slug, rest);
+    fallosPin.delete(req.params.slug);
+    res.send(pagina("PIN de activación", `.content{max-width:460px;}`, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
+      <div class="content">
+        <h1 class="titulo-pagina">Tu PIN de activación</h1>
+        <p class="eq-pin-ver" aria-label="PIN ${pin.split("").join(" ")}">${pin.slice(0, 4)} ${pin.slice(4)}</p>
+        <div class="r-caja">
+          <p><b>Anótalo ahora: no lo volveremos a mostrar.</b></p>
+          <p class="r-suave">Solo para ti y tu encargado. No lo envíes por chat ni se lo des a los empleados: escríbelo tú en su celular o tablet para activarlo. Si lo olvidas o crees que alguien más lo sabe, crea uno nuevo.</p>
+          ${habia ? `<p class="r-suave">El PIN anterior ya no sirve. Los equipos que ya estaban activados siguen funcionando; si quieres sacarlos, quítalos en el panel.</p>` : ""}
+        </div>
+        <a class="r-btn" style="display:block;text-align:center;text-decoration:none;" href="${escaparHtml(urlPanel(req))}#cocina">Ya lo anoté, volver al panel</a>
+      </div>`));
+  });
+
+  app.post(`${rutaPanel}/equipo/:id/quitar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const d = (rest.dispositivos || []).find((x) => x.id === req.params.id);
+    if (d) {
+      rest.dispositivos = rest.dispositivos.filter((x) => x !== d);
+      anotar(rest, quienPanel(req), `Quitó el equipo de ${d.nombre}`);
+      guardarRestaurante(req.params.slug, rest);
+    }
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  app.post(`${rutaPanel}/equipos/quitar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const n = (rest.dispositivos || []).length;
+    rest.dispositivos = [];
+    anotar(rest, quienPanel(req), `Quitó todos los equipos (${n})`);
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  // ==================== MESAS EN VIVO (dueño) ====================
+  // Cada mesa con un solo estado, el más urgente:
+  // ayuda > cuenta > listo > nuevo > preparando > comiendo > pagada (15 min) > libre.
+  const PRIORIDAD = ["ayuda", "cuenta", "listo", "nuevo", "preparando", "comiendo", "pagada", "libre"];
+  function estadoEnVivo(slug, rest, negocio) {
+    const comandas = leerComandas(slug);
+    const ordenes = comandas.ordenes || [];
+    const avisos = comandas.avisos || [];
+    revisarPendientes(slug, ordenes);
+    const ahora = Date.now();
+    const mesas = rest.mesas || [];
+    const codigoDe = (x) => {
+      const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
+      return m ? m.codigo : null;
+    };
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) });
+    const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
+    const porCobrarDe = (os) => os.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado").reduce((s, o) => s + o.total, 0);
+    const mas = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b);
+
+    const liberadas = comandas.liberadas || {};
+    const cuando = (o) => Date.parse(o.actualizadaEl || o.creadaEl);
+    const tarjetas = mesas.map((m) => {
+      const os = abiertas.filter((o) => codigoDe(o) === m.codigo);
+      const av = avisos.filter((a) => codigoDe(a) === m.codigo);
+      // Pedidos ya entregados y pagados que no se han "liberado" a mano.
+      const liberada = liberadas[m.codigo] ? Date.parse(liberadas[m.codigo]) : 0;
+      const cerradasTodas = ordenes.filter((o) => codigoDe(o) === m.codigo && o.estado === "entregado" && o.pagado && cuando(o) > liberada);
+      // Si pagaron antes de comer, al entregar todavía están sentados: la mesa sigue
+      // ocupada hasta que alguien la libere (o pasen 3 horas, por si nadie lo hace).
+      const comiendoPagado = cerradasTodas.filter((o) => (o.cobro || rest.cobro) === "antes" && ahora - cuando(o) < 3 * 3600 * 1000);
+      // Si pagaron al final, ya se van: "Pagada" un rato y luego libre.
+      const cerradas = cerradasTodas.filter((o) => (o.cobro || rest.cobro) !== "antes" && ahora - cuando(o) < 15 * 60 * 1000);
+      const vivas = os.filter((o) => o.estado !== "cancelado");
+      const con = (e) => vivas.filter((o) => o.estado === e);
+      let estado = "libre", desde = null;
+      const avDe = (t) => av.filter((a) => a.tipo === t);
+      if (avDe("ayuda").length) { estado = "ayuda"; desde = avDe("ayuda").map((a) => a.creadoEl).reduce(mas); }
+      else if (avDe("cuenta").length) { estado = "cuenta"; desde = avDe("cuenta").map((a) => a.creadoEl).reduce(mas); }
+      else {
+        for (const [e, est] of [["listo", "listo"], ["nuevo", "nuevo"], ["preparando", "preparando"]]) {
+          if (con(e).length) { estado = est; desde = con(e).map((o) => o.actualizadaEl || o.creadaEl).reduce(mas); break; }
+        }
+        const comiendo = [...vivas.filter((o) => o.estado === "entregado"), ...comiendoPagado];
+        if (estado === "libre" && (vivas.some((o) => o.estado === "entregado" && !o.pagado) || comiendoPagado.length)) {
+          estado = "comiendo";
+          desde = comiendo.map((o) => o.actualizadaEl || o.creadaEl).reduce(mas);
+        } else if (estado === "libre" && cerradas.length) {
+          estado = "pagada";
+          desde = cerradas.map((o) => o.actualizadaEl || o.creadaEl).reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b));
+        }
+      }
+      const enMesa = [...vivas, ...comiendoPagado];
+      const clientes = [...new Set(enMesa.map((o) => o.nombre).filter(Boolean))];
+      const marcas = [];
+      if (vivas.some((o) => o.cobro === "antes" && !o.pagado && !o.pagoPrueba)) marcas.push("Sin pagar");
+      if (vivas.some((o) => estadoPago(o) === "iniciado")) marcas.push("Revisa el pago");
+      if (os.some((o) => o.devolver)) marcas.push("Devolver dinero");
+      return {
+        codigo: m.codigo, nombre: m.nombre, estado, desde,
+        ocupada: !["libre", "pagada"].includes(estado),
+        clientes, productos: enMesa.reduce((s, o) => s + o.items.reduce((t, i) => t + i.cantidad, 0), 0),
+        total: enMesa.reduce((s, o) => s + o.total, 0), porCobrar: porCobrarDe(vivas), marcas,
+        // Se puede liberar a mano cuando ya no queda nada pendiente en la mesa.
+        liberable: !vivas.length && !av.length && (comiendoPagado.length > 0 || cerradas.length > 0),
+        avisos: av.map(({ mesaCodigo, ...a }) => a),
+        ordenes: [...os, ...comiendoPagado].map(publica),
+      };
+    });
+    // Lo más urgente primero; dentro de un estado, lo que lleva más tiempo esperando.
+    // Las libres van en el orden en que el dueño creó sus mesas.
+    const orden = new Map(mesas.map((m, i) => [m.codigo, i]));
+    const tiempo = (t) => (t.desde ? Date.parse(t.desde) : Infinity);
+    tarjetas.sort((a, b) => PRIORIDAD.indexOf(a.estado) - PRIORIDAD.indexOf(b.estado) ||
+      (a.estado === "libre" || a.estado === "pagada" ? 0 : tiempo(a) - tiempo(b)) ||
+      orden.get(a.codigo) - orden.get(b.codigo));
+
+    const sinMesa = abiertas.filter((o) => !codigoDe(o)).map(publica);
+    const avisosSinMesa = avisos.filter((a) => !codigoDe(a)).map(({ mesaCodigo, ...a }) => a);
+    const alertas = [];
+    for (const t of tarjetas) for (const a of t.avisos) alertas.push({ tipo: a.tipo, mesa: t.nombre, codigo: t.codigo, desde: a.creadoEl, avisoId: a.id });
+    for (const a of avisosSinMesa) alertas.push({ tipo: a.tipo, mesa: a.mesa || "Sin mesa", codigo: null, desde: a.creadoEl, avisoId: a.id });
+    for (const o of abiertas.filter((x) => x.devolver)) {
+      alertas.push({ tipo: "devolver", mesa: o.mesa || "Sin mesa", codigo: codigoDe(o), desde: o.actualizadaEl || o.creadaEl, ordenId: o.id, monto: o.devolver, numero: o.numero, nombre: o.nombre });
+    }
+    alertas.sort((a, b) => Date.parse(a.desde) - Date.parse(b.desde));
+    const n = resumenPedidos(slug, zonaDe(negocio));
+    return {
+      ahora: new Date(ahora).toISOString(),
+      atencion: rest.activo ? "abierto" : rest.soloMenu ? "solo-menu" : "cerrado",
+      entrega: rest.entrega, cobro: rest.cobro,
+      resumen: {
+        mesasOcupadas: tarjetas.filter((t) => t.ocupada).length, mesasTotal: mesas.length,
+        enCocina: abiertas.filter((o) => o.estado === "nuevo" || o.estado === "preparando").length,
+        porCobrar: porCobrarDe(abiertas), ventasHoy: n.hoy.ventas, pedidosHoy: n.hoy.pedidos,
+      },
+      alertas, mesas: tarjetas, sinMesa,
+    };
+  }
+
+  app.get(`${rutaPanel}/en-vivo`, exigirDueno, (req, res) => {
+    res.json(estadoEnVivo(req.params.slug, leerRestaurante(req.params.slug), req.negocio));
+  });
+  // El dueño puede hacer todo lo de la cocina desde sus mesas; queda anotado como "Dueño".
+  app.post(`${rutaPanel}/orden/:id`, exigirDueno, (req, res) => {
+    req.quien = { nombre: quienPanel(req), id: "" };
+    accionOrden(req, res);
+  });
+  app.post(`${rutaPanel}/aviso/:id`, exigirDueno, atenderAviso);
+  // "Liberar mesa": ya se fueron. Lo pagado y entregado antes de este momento deja de ocuparla.
+  app.post(`${rutaPanel}/mesa/:codigo/liberar`, exigirDueno, (req, res) => {
+    const { slug, codigo } = req.params;
+    const rest = leerRestaurante(slug);
+    if (!(rest.mesas || []).some((m) => m.codigo === codigo)) return res.status(404).json({ error: "Mesa no encontrada." });
+    const comandas = leerComandas(slug);
+    const vigentes = new Set(rest.mesas.map((m) => m.codigo));
+    const liberadas = Object.fromEntries(Object.entries(comandas.liberadas || {}).filter(([k]) => vigentes.has(k)));
+    liberadas[codigo] = new Date().toISOString();
+    comandas.liberadas = liberadas;
+    guardarComandas(slug, comandas);
+    res.json({ ok: true });
   });
 
   // Para mostrar u ocultar el acceso en el panel principal. Nunca lanza un
@@ -1255,6 +2796,15 @@ ${leerMenuPegado.toString()}
   return {
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
+    },
+    // Cifras cortas para la tarjeta del panel principal. null si algo falla.
+    resumen(slug, zona) {
+      try {
+        const rest = leerRestaurante(slug);
+        if (!rest.habilitado) return null;
+        const n = resumenPedidos(slug, zona);
+        return { abierto: !!rest.activo, soloMenu: !!rest.soloMenu, productos: rest.productos.length, mesas: rest.mesas.length, ...n };
+      } catch { return null; }
     },
   };
 };
@@ -1325,7 +2875,12 @@ function clienteMesa(D) {
 
   const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
   const total = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
-  const error = (msg) => { $("error").textContent = msg || ""; $("error").hidden = !msg; };
+  const error = (msg) => {
+    $("error").textContent = msg || "";
+    $("error").hidden = !msg;
+    // Que se vea encima del botón fijo de abajo.
+    if (msg) $("error").scrollIntoView({ block: "center" });
+  };
 
   function carritoCambio() {
     intento = ""; // un pedido distinto necesita un identificador distinto
@@ -1420,16 +2975,22 @@ function clienteMesa(D) {
     $("ordenes").hidden = enCarrito;
     $("barra").hidden = !D.abierto || !n;
     $("principal").disabled = enviando;
-    const desde = mesaElegida() ? " desde " + mesaElegida() : "";
+    const elegido = pagoElegido();
+    // El botón repite cómo va a pagar, para que nadie se sorprenda después.
+    const comoPaga = elegido === D.enLinea ? "Pedir y pagar en línea"
+      : elegido === D.enlacePago || (elegido === "Transferencia" && D.medio) ? "Pedir y ver cómo pagar"
+        : elegido === "Efectivo" ? "Pedir · pago en efectivo"
+          : elegido === "Tarjeta" ? "Pedir · pago con tarjeta"
+            : "Enviar pedido";
     $("principal-texto").textContent = enviando ? "Enviando…"
-      : !enCarrito ? "Ver pedido (" + n + ")"
-        : (pagoElegido() === D.enLinea ? "Pedir y pagar" : "Enviar pedido") + desde;
+      : !enCarrito ? "Ver mi pedido (" + n + ")"
+        : comoPaga + (D.mesas && mesaElegida() ? " · " + mesaElegida() : "");
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
     $("aviso-cobro").textContent = pagoElegido() === D.enLinea
-      ? (D.demo ? "Esto es una demostración: no se abrirá Wompi ni se cobrará nada."
+      ? (D.demo ? "Esto es una demostración: no se abrirá ningún pago ni se cobrará nada."
         : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
-          : "Te llevaremos a Wompi para pagar. El dinero va directo al restaurante.")
+          : "Te llevaremos a " + D.sistema + " para pagar. El dinero va directo al restaurante.")
       : pagoElegido() === D.enlacePago ? "Envía el pedido y verás el enlace para pagar. El restaurante comprobará que llegó el dinero."
       : pagoElegido() === "Transferencia" && D.medio ? "Envía el pedido y verás los datos para transferir. El restaurante comprobará que llegó el dinero."
       : D.cobro === "antes" ? "Envía el pedido y paga en la caja. Después empezamos a prepararlo."
@@ -1452,7 +3013,7 @@ function clienteMesa(D) {
     if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : "Pagado", false];
     if (o.prueba) return ["Pago de prueba aprobado. No es dinero real.", true];
     if (o.comoPagar) return ["Pago pendiente. El restaurante tiene que comprobar que llegó.", true];
-    if (o.pagoEstado === "iniciado") return ["Esperando a que Wompi confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
+    if (o.pagoEstado === "iniciado") return ["Esperando a que " + (o.pagoCon || "el sistema de pago") + " confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
     if (o.estado === "cancelado") return null;
     if (o.pagoEstado === "fallo") return [o.pagable ? "El pago no se completó. Inténtalo otra vez o paga en la caja." : "El pago no se completó. Paga en la caja.", true];
     return [o.pagable ? "Pago pendiente" : "Pago pendiente en la caja", false];
@@ -1468,20 +3029,26 @@ function clienteMesa(D) {
       a.rel = "noopener noreferrer";
       caja.append(crear("b", "", "Paga exactamente " + pesos(o.total)), a, crear("div", "r-suave", "Se abrirá " + d.dominio));
     } else {
-      const copiar = crear("button", "r-btn claro", "Copiar");
-      copiar.type = "button";
-      copiar.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(d.numero);
-          copiar.textContent = "Copiado";
-        } catch (_) {
-          copiar.textContent = "Cópialo a mano";
-        }
-        setTimeout(() => { copiar.textContent = "Copiar"; }, 2000);
-      };
-      const fila = crear("div", "r-fila");
-      fila.append(crear("b", "m-numero", d.numero), copiar);
-      caja.append(crear("b", "", "Transfiere exactamente " + pesos(o.total)), crear("div", "r-suave", d.medio + " · A nombre de " + d.titular), fila);
+      caja.append(crear("b", "", "Transfiere exactamente " + pesos(o.total) + (d.cuentas.length > 1 ? " a una sola de estas cuentas" : "")));
+      for (const x of d.cuentas) {
+        const copiar = crear("button", "r-btn claro", "Copiar");
+        copiar.type = "button";
+        copiar.setAttribute("aria-label", "Copiar " + x.medio);
+        copiar.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(x.numero);
+            copiar.textContent = "Copiado";
+          } catch (_) {
+            copiar.textContent = "Cópialo a mano";
+          }
+          setTimeout(() => { copiar.textContent = "Copiar"; }, 2000);
+        };
+        const fila = crear("div", "r-fila m-cuenta-pago");
+        const datos = crear("div");
+        datos.append(crear("div", "r-suave", x.medio + " · A nombre de " + x.titular), crear("b", "m-numero", x.numero));
+        fila.append(datos, copiar);
+        caja.append(fila);
+      }
     }
     caja.append(crear("div", "r-suave", "Después, muestra el comprobante y el pedido #" + o.numero + " en la caja. Si ya pagaste, no pagues otra vez."));
     return caja;
@@ -1522,9 +3089,8 @@ function clienteMesa(D) {
         caja.append(a);
       }
       if (o.estado === "entregado") {
-        const a = crear("a", "", "¿Cómo te fue? Califícanos");
+        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos");
         a.href = D.calificar;
-        a.style.cssText = "display:inline-block;margin-top:14px;";
         caja.append(a);
       }
       return caja;
@@ -1603,7 +3169,7 @@ function clienteMesa(D) {
     };
   }
   const detalles = {
-    [D.enLinea]: "Con los medios que acepte el restaurante en Wompi",
+    [D.enLinea]: D.sistema ? "Con " + D.sistema : "Con el sistema del restaurante",
     Efectivo: "En la caja del restaurante",
     Tarjeta: "Con el datáfono del restaurante",
     [D.enlacePago]: "El restaurante comprueba el pago",
@@ -1625,14 +3191,39 @@ function clienteMesa(D) {
     opcion.append(radio, textos);
     $("pagos").append(opcion);
   });
-  categorias.forEach((cat, i) => {
+  const chips = categorias.map((cat, i) => {
     const b = crear("button", "", cat);
     b.type = "button";
     b.onclick = () => $("cat-" + i).scrollIntoView({
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
     $("categorias").append(b);
+    return b;
   });
+  // Marca la categoría que se está viendo y la deja a la vista en la fila.
+  function marcarCategoria() {
+    if (enCarrito || !chips.length) return;
+    let actual = 0;
+    categorias.forEach((_, i) => {
+      const t = $("cat-" + i);
+      if (t && t.getBoundingClientRect().top < 130) actual = i;
+    });
+    chips.forEach((b, i) => {
+      if (i === actual) {
+        if (!b.hasAttribute("aria-current")) {
+          b.setAttribute("aria-current", "true");
+          const fila = $("categorias");
+          fila.scrollTo({ left: b.offsetLeft - fila.clientWidth / 2 + b.offsetWidth / 2, behavior: "auto" });
+        }
+      } else b.removeAttribute("aria-current");
+    });
+  }
+  let marcando = false;
+  addEventListener("scroll", () => {
+    if (marcando) return;
+    marcando = true;
+    requestAnimationFrame(() => { marcando = false; marcarCategoria(); });
+  }, { passive: true });
   $("nombre").value = leer(":nombre", "");
   $("volver").onclick = () => { enCarrito = false; error(""); pintar(); };
   $("principal").onclick = () => {
@@ -1649,7 +3240,8 @@ function clienteMesa(D) {
         const r = await red(D.base + "/aviso", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: b.dataset.aviso, mesa: mesaElegida() }),
         });
-        $("aviso-ok").textContent = r.ok ? "Listo, ya avisamos." : "No pudimos avisar. Acércate a la caja.";
+        $("aviso-ok").textContent = !r.ok ? "No pudimos avisar. Acércate a la caja."
+          : b.dataset.aviso === "cuenta" ? "✓ Listo, ya pedimos tu cuenta." : "✓ Listo, el mesero ya viene.";
       } catch (_) {
         $("aviso-ok").textContent = "No hay conexión. Acércate a la caja.";
       }
@@ -1657,6 +3249,7 @@ function clienteMesa(D) {
     };
   }
   pintar();
+  marcarCategoria();
   ciclo();
 }
 
@@ -1670,12 +3263,9 @@ function clienteCocina(D) {
   };
   const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
   const cabeceras = { "Content-Type": "application/json", "x-cocina-clave": D.clave };
-  const columnas = [
-    ["nuevo", "Nuevos", "Empezar a preparar"],
-    ["preparando", "Preparando", "Marcar listo"],
-    ["listo", "Listos", "Marcar entregado"],
-    ["entregado", "Entregados por cobrar", null],
-  ];
+  // [estados, título, botón para avanzar, solo para ver]
+  const columnas = D.columnas;
+  const esCocina = D.rol === "cocina";
   let vistos = null; // null = primera carga, para no sonar por lo que ya estaba
   let audio = null;
   let ultimo = "";
@@ -1716,7 +3306,7 @@ function clienteCocina(D) {
     b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
     return b;
   }
-  function tarjeta(o, textoAvanzar) {
+  function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
     fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")));
@@ -1728,11 +3318,15 @@ function clienteCocina(D) {
     }
     caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
-        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a Wompi"
+        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
           : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (soloVer) {
+      caja.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
+      return caja;
+    }
     const acciones = crear("div", "r-acciones");
     const ruta = "/orden/" + o.id;
     const faltaPago = o.cobro === "antes" && !o.pagado;
@@ -1741,12 +3335,12 @@ function clienteCocina(D) {
     }
     if (!o.pagado) {
       acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
-        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de Wompi antes de cobrarle. ¿Marcar como pagado?")) return;
+        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
     }
-    if (textoAvanzar) {
+    if (textoAvanzar && esCocina) {
       acciones.append(boton("Cancelar", "rojo", async () => {
         const pregunta = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : o.pagoEstado === "iniciado" ? " El cliente empezó un pago en línea. Si se aprueba, te avisaremos para que lo devuelvas." : "");
         if (confirm(pregunta)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
@@ -1756,9 +3350,9 @@ function clienteCocina(D) {
     return caja;
   }
   function pintar(datos) {
-    const devoluciones = datos.ordenes.filter((o) => o.devolver).map((o) => {
+    const devoluciones = datos.ordenes.filter((o) => o.devolver && esCocina).map((o) => {
       const caja = crear("div", "r-caja r-devolver r-fila");
-      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de Wompi. Transacción: " + (o.pagoTx || "búscala en Wompi")),
+      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de " + (o.devolverEn || "pagos") + ". Transacción: " + (o.devolverTx || o.pagoTx || "búscala en tu cuenta").replace(/^(mercadopago|bold|placetopay)-/, "")),
         boton("Ya lo devolví", "claro", async () => {
           if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar("/orden/" + o.id, { accion: "devuelto" });
         }));
@@ -1770,19 +3364,19 @@ function clienteCocina(D) {
         boton("Atendido", "claro", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
-    $("columnas").replaceChildren(...columnas.map(([estado, titulo, avanzar]) => {
+    $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
       const col = crear("section");
-      const lista = datos.ordenes.filter((o) => o.estado === estado && !(estado === "entregado" && o.pagado));
+      const lista = datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
       col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
       if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
-      col.append(...lista.map((o) => tarjeta(o, avanzar)));
+      col.append(...lista.map((o) => tarjeta(o, avanzar, soloVer)));
       return col;
     }));
   }
   async function cargar() {
     try {
       const r = await fetch(D.base + "/datos", { headers: cabeceras });
-      if (r.status === 401) errorRed = "Este enlace de cocina ya no es válido. Pídele el nuevo al dueño.";
+      if (r.status === 401) errorRed = D.invalido;
       else if (!r.ok) errorRed = "El servidor tuvo un problema. Puede que falten pedidos en esta pantalla.";
       else {
         const datos = await r.json();
@@ -1924,6 +3518,308 @@ function leerMenuPegado(entrada) {
   return productos;
 }
 
+// Mesas en vivo, en el panel del dueño. Consulta cada 5 s (pausa si la pestaña
+// no se ve), pinta una tarjeta por mesa y abre una hoja con sus pedidos.
+function clienteEnVivo(D) {
+  const $ = (id) => document.getElementById(id);
+  const pesos = (n) => "$" + Number(n || 0).toLocaleString("es-CO");
+  const crear = (tag, clase, texto) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (texto != null) el.textContent = texto;
+    return el;
+  };
+  const ETIQUETA = {
+    ayuda: "Necesita ayuda", cuenta: "Pide la cuenta", nuevo: "Pedido nuevo", preparando: "En preparación",
+    comiendo: "Comiendo", pagada: "Pagada", libre: "Libre",
+  };
+  const etiqueta = (t) => (t.estado === "listo" ? (datos && datos.entrega === "recoger" ? "Listo: que lo recojan" : "Listo para llevar") : ETIQUETA[t.estado]);
+  // Minutos de espera a partir de los cuales el tiempo se resalta.
+  const UMBRAL = { ayuda: 3, cuenta: 3, listo: 5, nuevo: 5, preparando: 20 };
+  let datos = null, firma = "", desfase = 0, abierta = null, timer = null, falloRed = false, vistos = null, audio = null;
+
+  const minutos = (iso) => Math.max(0, Math.floor((Date.now() + desfase - Date.parse(iso)) / 60000));
+  const hace = (iso) => {
+    if (!iso) return "";
+    const m = minutos(iso);
+    return m < 1 ? "ahora" : m < 60 ? "hace " + m + " min" : "hace " + Math.floor(m / 60) + " h " + (m % 60) + " min";
+  };
+  function sonar() {
+    if (!audio) return;
+    [0, 0.25].forEach((t) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; g.gain.value = 0.25;
+      o.connect(g); g.connect(audio.destination);
+      o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.15);
+    });
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+
+  async function cargar() {
+    clearTimeout(timer);
+    if (document.hidden || !D.visible()) return;
+    try {
+      const r = await fetch(D.vivo, { headers: { Accept: "application/json" }, cache: "no-store" });
+      if (r.status === 401) return aviso("Tu acceso venció. Vuelve a entrar desde tu panel de Tapin.");
+      if (!r.ok) throw new Error();
+      const d = await r.json();
+      desfase = Date.parse(d.ahora) - Date.now();
+      falloRed = false;
+      // Suena si llegó un aviso o un pedido que no habíamos visto (nunca en la primera carga).
+      const ids = new Set([...d.alertas.map((a) => a.avisoId || a.ordenId), ...d.mesas.flatMap((m) => m.ordenes.map((o) => o.id)), ...d.sinMesa.map((o) => o.id)]);
+      if (vistos && [...ids].some((x) => x && !vistos.has(x))) sonar();
+      vistos = ids;
+      const nueva = JSON.stringify(d, (k, v) => (k === "ahora" ? undefined : v));
+      datos = d;
+      if (nueva !== firma) { firma = nueva; pintar(); }
+      else pintarTiempos();
+      $("v-act").textContent = "Actualizado " + new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      $("v-red").hidden = true;
+      timer = setTimeout(cargar, 5000);
+    } catch (_) {
+      falloRed = true;
+      $("v-red").hidden = false;
+      timer = setTimeout(cargar, 15000);
+    }
+  }
+  function aviso(msg) {
+    $("v-red").textContent = msg;
+    $("v-red").hidden = false;
+  }
+
+  function pintar() {
+    const d = datos;
+    // Cifras
+    const cifra = (num, txt) => { const c = crear("div", "v-cifra"); c.append(crear("b", "", num), crear("span", "", txt)); return c; };
+    $("v-cifras").replaceChildren(
+      cifra(d.resumen.mesasOcupadas + " de " + d.resumen.mesasTotal, "mesas ocupadas"),
+      cifra(String(d.resumen.enCocina), d.resumen.enCocina === 1 ? "pedido en cocina" : "pedidos en cocina"),
+      cifra(pesos(d.resumen.porCobrar), "por cobrar"),
+      cifra(pesos(d.resumen.ventasHoy), "ventas de hoy"));
+    // Estado de la atención
+    const banner = $("v-banner");
+    banner.replaceChildren();
+    if (d.atencion !== "abierto") {
+      const b = crear("div", "v-banner");
+      b.append(crear("span", "", d.atencion === "cerrado" ? "Tu menú está cerrado: nadie puede pedir." : "Tus clientes ven el menú, pero no pueden pedir."));
+      const a = crear("a", "r-btn", "Abrir la atención");
+      a.href = "#atencion";
+      b.append(a);
+      banner.append(b);
+    }
+    // Alertas
+    const alertas = d.alertas.map((a) => {
+      const b = crear("button", "v-alerta " + a.tipo);
+      b.type = "button";
+      const txt = a.tipo === "devolver" ? "Devuelve " + pesos(a.monto) + " a " + a.nombre + " (#" + a.numero + ")"
+        : a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda");
+      const t = crear("span", "v-alerta-t", hace(a.desde));
+      t.dataset.desde = a.desde;
+      if (minutos(a.desde) >= 3) t.classList.add("tarde");
+      b.append(crear("b", "", txt), t);
+      b.onclick = () => (a.codigo ? abrir(a.codigo) : null);
+      return b;
+    });
+    $("v-alertas").replaceChildren(...alertas);
+    document.title = (d.alertas.length ? "(" + d.alertas.length + ") " : "") + D.titulo;
+    // Mesas
+    const grid = $("v-grid");
+    if (!d.mesas.length) {
+      const vacio = crear("div", "r-caja v-vacio");
+      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién está sentado y qué pidió."));
+      const a = crear("a", "r-btn", "Crear mis mesas");
+      a.href = "#mesas";
+      vacio.append(a);
+      grid.replaceChildren(vacio);
+    } else {
+      grid.replaceChildren(...d.mesas.map((t) => {
+        const c = crear("button", "v-mesa " + t.estado);
+        c.type = "button";
+        c.setAttribute("aria-label", t.nombre + ": " + etiqueta(t));
+        c.append(crear("span", "v-nombre", t.nombre), crear("span", "v-estado", etiqueta(t)));
+        if (t.desde && t.estado !== "libre") {
+          const h = crear("span", "v-hace", hace(t.desde));
+          h.dataset.desde = t.desde;
+          if (UMBRAL[t.estado] && minutos(t.desde) >= UMBRAL[t.estado]) h.classList.add("tarde");
+          c.append(h);
+        }
+        if (t.clientes.length) c.append(crear("span", "v-quien", t.clientes.slice(0, 2).join(", ") + (t.clientes.length > 2 ? " +" + (t.clientes.length - 2) : "")));
+        if (t.productos) c.append(crear("span", "v-linea", t.productos + (t.productos === 1 ? " producto · " : " productos · ") + pesos(t.total)));
+        if (t.porCobrar) c.append(crear("span", "v-cobrar", "Por cobrar " + pesos(t.porCobrar)));
+        if (t.marcas.length) {
+          const m = crear("span", "v-marcas");
+          for (const x of t.marcas) m.append(crear("i", "", x));
+          c.append(m);
+        }
+        c.onclick = () => abrir(t.codigo);
+        return c;
+      }));
+      if (d.mesas.every((t) => t.estado === "libre")) {
+        grid.append(crear("p", "r-suave v-todas", "Todas las mesas están libres. Cuando alguien pida, aparece aquí."));
+      }
+    }
+    // Pedidos sin mesa (mesa borrada, etc.)
+    const sin = $("v-sinmesa");
+    sin.replaceChildren();
+    if (d.sinMesa.length) {
+      sin.append(crear("h3", "p-sub", "Pedidos sin mesa"));
+      for (const o of d.sinMesa) sin.append(pedido(o));
+    }
+    if (abierta) pintarHoja();
+  }
+  function pintarTiempos() {
+    for (const el of document.querySelectorAll("#en-vivo [data-desde]")) el.textContent = hace(el.dataset.desde);
+  }
+
+  // ---------- Hoja de una mesa ----------
+  async function enviar(ruta, cuerpo) {
+    $("v-hoja-error").hidden = true;
+    try {
+      const r = await fetch(D.base + ruta + D.q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
+      if (!r.ok) {
+        let msg = "No se pudo guardar el cambio.";
+        try { msg = (await r.json()).error || msg; } catch (_) {}
+        $("v-hoja-error").textContent = msg;
+        $("v-hoja-error").hidden = false;
+      }
+    } catch (_) {
+      $("v-hoja-error").textContent = "No se guardó el cambio: no hay conexión.";
+      $("v-hoja-error").hidden = false;
+    }
+    await cargar();
+  }
+  function boton(txt, clase, alTocar) {
+    const b = crear("button", "r-btn " + clase, txt);
+    b.type = "button";
+    b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
+    return b;
+  }
+  const AVANZAR = { nuevo: "Empezar a preparar", preparando: "Marcar listo", listo: "Marcar entregado" };
+  function pedido(o) {
+    const caja = crear("div", "r-caja v-pedido");
+    const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
+    const f = crear("div", "r-fila");
+    f.append(crear("b", "", "#" + o.numero + " · " + (o.nombre || "Cliente")), crear("span", "r-suave", hora));
+    caja.append(f);
+    if (o.elegida) caja.append(crear("div", "r-suave", "Mesa elegida por el cliente"));
+    const pasos = crear("ol", "v-pasos");
+    ["nuevo", "preparando", "listo", "entregado"].forEach((e, i, arr) => {
+      const li = crear("li", arr.indexOf(o.estado) >= i ? "hecho" : "", ["Nuevo", "Preparando", "Listo", "Entregado"][i]);
+      if (o.estado === e) li.setAttribute("aria-current", "step");
+      pasos.append(li);
+    });
+    if (o.estado === "cancelado") caja.append(crear("b", "v-cancelado", "Cancelado"));
+    else caja.append(pasos);
+    for (const i of o.items) {
+      caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
+      if (i.nota) caja.append(crear("div", "r-nota", i.nota));
+    }
+    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+      : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
+        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
+          : "Sin pagar (" + o.pago + ")")));
+    const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
+    if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
+    if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    const acc = crear("div", "r-acciones");
+    const ruta = "/orden/" + encodeURIComponent(o.id);
+    const faltaPago = o.cobro === "antes" && !o.pagado;
+    if (AVANZAR[o.estado] && !faltaPago) acc.append(boton(AVANZAR[o.estado], "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
+    if (!o.pagado && o.estado !== "cancelado") {
+      acc.append(boton("Marcar pagado", faltaPago ? "" : "claro", async () => {
+        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
+        if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        await enviar(ruta, { accion: "pagar" });
+      }));
+    }
+    if (AVANZAR[o.estado]) {
+      acc.append(boton("Cancelar", "rojo", async () => {
+        const p = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : "");
+        if (confirm(p)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
+      }));
+    }
+    if (o.estado === "entregado" && !o.pagado && o.pagoEstado !== "iniciado") {
+      acc.append(boton("Se fue sin pagar", "rojo", async () => {
+        if (confirm("¿El cliente del pedido #" + o.numero + " se fue sin pagar " + pesos(o.total) + "? Se cierra el pedido, no cuenta como venta y queda anotado.")) {
+          await enviar(ruta, { accion: "sinpagar" });
+        }
+      }));
+    }
+    if (o.devolver) {
+      caja.append(crear("div", "r-nota", "Devuelve " + pesos(o.devolver) + " en tu cuenta de " + (o.devolverEn || "pagos") + "."));
+      acc.append(boton("Ya lo devolví", "claro", async () => {
+        if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar(ruta, { accion: "devuelto" });
+      }));
+    }
+    caja.append(acc);
+    return caja;
+  }
+  function abrir(codigo) {
+    abierta = codigo;
+    pintarHoja();
+    const h = $("v-hoja");
+    if (!h.open) { h.showModal ? h.showModal() : h.setAttribute("open", ""); }
+    $("v-hoja-titulo").focus();
+  }
+  function cerrar() {
+    abierta = null;
+    const h = $("v-hoja");
+    if (h.open) (h.close ? h.close() : h.removeAttribute("open"));
+  }
+  function pintarHoja() {
+    const t = datos && datos.mesas.find((m) => m.codigo === abierta);
+    if (!t) return cerrar();
+    const cont = $("v-hoja-cont");
+    const scroll = $("v-hoja").scrollTop;
+    $("v-hoja-titulo").textContent = t.nombre;
+    $("v-hoja-estado").textContent = etiqueta(t) + (t.desde && t.estado !== "libre" ? " · " + hace(t.desde) : "");
+    $("v-hoja-estado").className = "v-chip " + t.estado;
+    const partes = [];
+    for (const a of t.avisos) {
+      const c = crear("div", "r-caja v-aviso " + a.tipo);
+      const txt = crear("b", "", (a.tipo === "cuenta" ? "Pide la cuenta" : "Necesita ayuda") + " · " + hace(a.creadoEl));
+      c.append(txt, boton("Ya lo atendimos", "", () => enviar("/aviso/" + encodeURIComponent(a.id), {})));
+      partes.push(c);
+    }
+    if (t.liberable) {
+      const lib = crear("div", "v-pie");
+      lib.append(crear("span", "", t.estado === "pagada" ? "Ya pagaron. Cuando se vayan, libera la mesa." : "Todo pagado y entregado. Cuando se vayan, libera la mesa."),
+        boton("Liberar mesa", "", () => enviar("/mesa/" + encodeURIComponent(t.codigo) + "/liberar", {})));
+      partes.push(lib);
+    } else if (!t.ordenes.length) partes.push(crear("p", "r-suave", "Esta mesa no tiene pedidos abiertos."));
+    for (const o of t.ordenes) partes.push(pedido(o));
+    const pendientes = t.ordenes.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado");
+    if (t.porCobrar && pendientes.length > 1) {
+      const pie = crear("div", "v-pie");
+      pie.append(crear("b", "", "Por cobrar en esta mesa: " + pesos(t.porCobrar)), boton("Marcar todo pagado", "", async () => {
+        if (!confirm("¿Ya cobraste " + pesos(t.porCobrar) + " de " + t.nombre + "? Se marcarán " + pendientes.length + " pedidos como pagados.")) return;
+        for (const o of pendientes) await enviar("/orden/" + encodeURIComponent(o.id), { accion: "pagar" });
+      }));
+      partes.push(pie);
+    }
+    cont.replaceChildren(...partes);
+    $("v-hoja").scrollTop = scroll;
+  }
+
+  $("v-hoja-cerrar").onclick = cerrar;
+  $("v-hoja").addEventListener("close", () => { abierta = null; });
+  $("v-hoja").addEventListener("click", (ev) => { if (ev.target === $("v-hoja")) cerrar(); });
+  $("v-sonido").onclick = async () => {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      await audio.resume();
+      sonar();
+      $("v-sonido").textContent = "Sonido activado";
+      try { localStorage.setItem("tapin-vivo-sonido", "si"); } catch (_) {}
+    } catch (_) {}
+  };
+  try { if (localStorage.getItem("tapin-vivo-sonido") === "si") $("v-sonido").textContent = "Toca para activar el sonido"; } catch (_) {}
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) cargar(); });
+  setInterval(pintarTiempos, 30000);
+  D.recargar = cargar;
+  cargar();
+}
+
 function clientePanel(D) {
   const $ = (id) => document.getElementById(id);
   const secciones = [...document.querySelectorAll("[data-seccion]")];
@@ -1931,11 +3827,20 @@ function clientePanel(D) {
     const pedida = location.hash.slice(1);
     const actual = secciones.some((s) => s.id === pedida) ? pedida : D.inicial;
     for (const s of secciones) s.hidden = s.id !== actual;
-    for (const a of document.querySelectorAll(".p-nav a")) {
-      if (a.hash === "#" + actual) a.setAttribute("aria-current", "page");
+    for (const a of document.querySelectorAll(".p-nav a, .sidebar-nav a[href^='#']")) {
+      const es = a.hash === "#" + actual;
+      if (es) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
+      if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);
     }
-    if (mover && pedida === actual) document.querySelector(".p-nav").scrollIntoView({ block: "start" });
+    // "Mesas en vivo" queda marcado en la barra mientras se esté en pedidos.
+    const vivo = document.querySelector(".sidebar-nav [data-sb='en-vivo']");
+    if (vivo) vivo.classList.toggle("aqui", actual === "en-vivo");
+    if (mover && pedida === actual) {
+      const nav = document.querySelector(".p-nav");
+      (nav && nav.offsetParent ? nav : document.getElementById(actual)).scrollIntoView({ block: "start" });
+    }
+    if (D.alCambiar) D.alCambiar(actual);
   }
   addEventListener("hashchange", () => mostrarSeccion(true));
   mostrarSeccion(true);

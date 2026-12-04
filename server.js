@@ -87,6 +87,10 @@ app.use((req, res, next) => {
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json()); // necesario para recibir el webhook de Wompi (manda JSON)
 
+// Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
+// existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
+if (process.env.TAPIN_SOLO_PRUEBAS === "si") require("./pruebas")(app);
+
 // Selector de tema disponible en todas las páginas HTML. Solo cambia la
 // apariencia y recuerda la preferencia en el navegador; no altera datos,
 // sesiones, rutas ni la lógica de negocio.
@@ -500,6 +504,58 @@ const ESTILO_BASE = `
   h1,h2,h3{font-family:'Playfair Display',Georgia,serif;}
 `;
 
+// Barra lateral compartida por el panel de reseñas y el de pedidos. En el
+// celular se vuelve una barra inferior de 3 botones (Pedidos, Reseñas, Ajustes).
+const ESTILO_SIDEBAR_NEGOCIO = `n          /* ---------- Layout tipo dashboard (sidebar + contenido) ---------- */
+          html,body{height:100%;}
+          body{background:${MARCA.crema};}
+          .dashboard-layout{display:flex;min-height:100vh;align-items:stretch;}
+          .sidebar{width:236px;flex-shrink:0;background:linear-gradient(180deg,${MARCA.verdeOscuro} 0%,#082c1c 100%);
+                   color:#fff;display:flex;flex-direction:column;padding:26px 18px;box-sizing:border-box;position:sticky;top:0;height:100vh;}
+          .sidebar-logo{padding:0 8px;margin-bottom:34px;}
+          .sidebar-nav{display:flex;flex-direction:column;gap:3px;flex:1;}
+          .sidebar-nav a{display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:10px;
+                         color:#CFE3D8;text-decoration:none;font-size:0.86rem;font-weight:600;transition:background .15s,color .15s;}
+          .sidebar-nav a:hover{background:rgba(255,255,255,0.08);color:#fff;}
+          .sidebar-nav a.activo{background:#fff;color:${MARCA.verdeOscuro};}
+          .sidebar-nav a svg{flex-shrink:0;width:17px;height:17px;}
+          .sidebar-nav a.deshabilitado{opacity:0.45;pointer-events:none;}
+          .sidebar-pie{border-top:1px solid rgba(255,255,255,0.14);padding-top:10px;margin-top:10px;}
+          .sidebar-pie a{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;
+                         color:#9FBBAE;text-decoration:none;font-size:0.74rem;font-weight:600;opacity:0.85;}
+          .sidebar-pie a svg{flex-shrink:0;width:13px;height:13px;}
+          .sidebar-pie a:hover{background:rgba(255,255,255,0.08);color:#fff;opacity:1;}
+          .dashboard-main{flex:1;min-width:0;padding:34px 40px 60px;box-sizing:border-box;}
+          .sidebar{overflow-y:auto;}
+          .sb-negocio{padding:0 12px;margin:-22px 0 22px;font-size:0.74rem;color:#9FBBAE;font-weight:600;overflow-wrap:anywhere;}
+          .sb-grupo{font-size:0.66rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:#8FB3A2;padding:14px 12px 4px;}
+          .sb-grupo:first-child{padding-top:0;}
+          .sidebar-nav a.sb-sub{padding:8px 12px 8px 40px;font-size:0.82rem;font-weight:500;}
+          .sb-movil{display:none;}
+          /* En pedidos, "Mesas en vivo" encabeza el grupo: blanco solo si es la sección abierta. */
+          .sidebar-nav a[data-sb="en-vivo"].activo:not(.aqui){background:rgba(255,255,255,0.10);color:#fff;}
+          @media (max-width:900px){
+            /* Celular: barra fija abajo con 3 botones grandes; las subsecciones
+               van en las pestañas de cada panel. */
+            .dashboard-layout{flex-direction:column;}
+            .sidebar{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:50;width:100%;height:auto;
+                     flex-direction:row;padding:6px 6px calc(6px + env(safe-area-inset-bottom));overflow:visible;
+                     box-shadow:0 -6px 24px rgba(6,46,30,.18);}
+            .sidebar-logo,.sb-negocio,.sb-grupo,.sidebar-pie,.sidebar-nav a.sb-sub{display:none;}
+            .sidebar-nav{flex-direction:row;flex:1;gap:4px;}
+            .sidebar-nav a{flex:1;flex-direction:column;gap:3px;justify-content:center;padding:8px 4px;
+                           font-size:0.72rem;min-height:52px;text-align:center;}
+            .sidebar-nav a svg{width:21px;height:21px;}
+            .sidebar-nav a.activo{background:rgba(255,255,255,0.14);color:#fff;}
+            .sb-txt{display:none;}
+            .sb-movil{display:inline;}
+            .dashboard-main{padding:22px 16px calc(84px + env(safe-area-inset-bottom));}
+            /* El botón de tema no debe tapar la barra de abajo. */
+            body:has(.sb-movil) #tapin-theme-toggle{bottom:calc(84px + env(safe-area-inset-bottom));}
+          }
+
+`;
+
 // CSS del panel de negocio (/mi-panel/:slug) — extraído a una constante
 // para poder reutilizarlo tal cual en /demo, sin duplicar cientos de
 // líneas de estilos que tendrían que mantenerse sincronizadas a mano.
@@ -576,37 +632,7 @@ const ESTILO_PANEL_NEGOCIO = `
           .btn-reporte-pdf span{font-size:0.76rem;color:#CFE3D6;display:block;margin-top:2px;}
           .btn-reporte-pdf .flecha{font-size:1.3rem;flex-shrink:0;}
 
-          /* ---------- Layout tipo dashboard (sidebar + contenido) ---------- */
-          html,body{height:100%;}
-          body{background:${MARCA.crema};}
-          .dashboard-layout{display:flex;min-height:100vh;align-items:stretch;}
-          .sidebar{width:236px;flex-shrink:0;background:linear-gradient(180deg,${MARCA.verdeOscuro} 0%,#082c1c 100%);
-                   color:#fff;display:flex;flex-direction:column;padding:26px 18px;box-sizing:border-box;position:sticky;top:0;height:100vh;}
-          .sidebar-logo{padding:0 8px;margin-bottom:34px;}
-          .sidebar-nav{display:flex;flex-direction:column;gap:3px;flex:1;}
-          .sidebar-nav a{display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:10px;
-                         color:#CFE3D8;text-decoration:none;font-size:0.86rem;font-weight:600;transition:background .15s,color .15s;}
-          .sidebar-nav a:hover{background:rgba(255,255,255,0.08);color:#fff;}
-          .sidebar-nav a.activo{background:#fff;color:${MARCA.verdeOscuro};}
-          .sidebar-nav a svg{flex-shrink:0;width:17px;height:17px;}
-          .sidebar-nav a.deshabilitado{opacity:0.45;pointer-events:none;}
-          .sidebar-pie{border-top:1px solid rgba(255,255,255,0.14);padding-top:10px;margin-top:10px;}
-          .sidebar-pie a{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;
-                         color:#9FBBAE;text-decoration:none;font-size:0.74rem;font-weight:600;opacity:0.85;}
-          .sidebar-pie a svg{flex-shrink:0;width:13px;height:13px;}
-          .sidebar-pie a:hover{background:rgba(255,255,255,0.08);color:#fff;opacity:1;}
-          .dashboard-main{flex:1;min-width:0;padding:34px 40px 60px;box-sizing:border-box;}
-          @media (max-width:900px){
-            .dashboard-layout{flex-direction:column;}
-            .sidebar{width:100%;height:auto;position:relative;flex-direction:row;align-items:center;
-                     overflow-x:auto;padding:14px 16px;gap:8px;}
-            .sidebar-logo{margin-bottom:0;}
-            .sidebar-nav{flex-direction:row;flex:none;}
-            .sidebar-nav a{padding:8px 12px;white-space:nowrap;}
-            .sidebar-pie{border-top:none;margin-top:0;padding-top:0;}
-            .sidebar-pie a{padding:6px 10px;white-space:nowrap;}
-            .dashboard-main{padding:22px 16px 50px;}
-          }
+          ${ESTILO_SIDEBAR_NEGOCIO}
 
           .dash-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px;flex-wrap:wrap;}
           .dash-header h1{font-family:'Playfair Display',Georgia,serif;font-size:1.7rem;margin:0;color:${MARCA.texto};letter-spacing:-.02em;}
@@ -1829,13 +1855,14 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.status(401).send("No autorizado. Agrega ?key=TU_CLAVE a la URL.");
   }
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
   const todos = todosLosNegocios();
 
   const filas = Object.entries(todos)
     .map(([slug, n]) => {
       return `<tr>
-        <td><b>${n.nombre}</b></td>
+        <td><b>${escaparHtml(n.nombre)}</b></td>
         <td><code class="codigo">/r/${slug}</code></td>
         <td>${n.categoria || "—"}</td>
         <td><a href="/editar/${slug}?key=${key}">Editar</a> &nbsp;·&nbsp; <a href="/editar/${slug}/quitar?key=${key}" style="color:${MARCA.rojo};">Quitar</a></td>
@@ -1875,7 +1902,7 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
 
           ${req.query.claveNueva ? `
           <div style="background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};border-radius:10px;padding:14px 18px;margin-bottom:20px;font-size:0.86rem;">
-            <b>Negocio "${req.query.slugNuevo}" creado.</b> Su clave de panel es: <code style="background:#fff;padding:2px 8px;border-radius:6px;">${escaparHtml(req.query.claveNueva)}</code>
+            <b>Negocio "${escaparHtml(req.query.slugNuevo)}" creado.</b> Su clave de panel es: <code style="background:#fff;padding:2px 8px;border-radius:6px;">${escaparHtml(req.query.claveNueva)}</code>
             — apúntala ahora, no se vuelve a mostrar (queda cifrada de aquí en adelante).
           </div>
           ` : ""}
@@ -1895,7 +1922,8 @@ app.get("/editar/nuevo", limitarIntentosAdmin, (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.status(401).send("No autorizado.");
   }
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
   res.send(formularioNegocio({ titulo: "Agregar negocio nuevo", accion: `/editar/nuevo?key=${key}`, key }));
 });
 
@@ -1914,7 +1942,8 @@ app.post("/editar/nuevo", limitarIntentosAdmin, (req, res) => {
     slug = generarCodigo();
   } while (codigos[slug] || NEGOCIOS[slug]);
 
-  const claveGenerada = `${slug.toLowerCase()}-panel`;
+  // Aleatoria: el código del negocio es público (va en el QR), así que no puede ser la base de la clave.
+  const claveGenerada = `${slug.toLowerCase()}-${crypto.randomBytes(6).toString("hex")}`;
   const { salt: saltNuevo, hash: hashNuevo } = hashClaveNegocio(claveGenerada);
   codigos[slug] = {
     activado: true,
@@ -1950,7 +1979,8 @@ app.get("/editar/:slug", limitarIntentosAdmin, (req, res) => {
   if (!negocio) {
     return res.status(404).send("Negocio no encontrado.");
   }
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
   res.send(formularioNegocio({
     titulo: `Editar — ${negocio.nombre}`,
     accion: `/editar/${slug}?key=${key}`,
@@ -2029,7 +2059,8 @@ app.get("/editar/:slug/quitar", limitarIntentosAdmin, (req, res) => {
   const { slug } = req.params;
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
 
   res.send(`
     <html>
@@ -2186,7 +2217,8 @@ app.get("/codigos", limitarIntentosAdmin, (req, res) => {
   }
 
   const codigos = leerCodigos();
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
   const negociosTodos = todosLosNegocios();
 
   const filas = Object.entries(codigos)
@@ -2682,7 +2714,8 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
   iniciarSesionAdmin(res);
 
   const datos = leerDatos();
-  const key = req.query.key || ADMIN_KEY;
+  // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
+  const key = ADMIN_KEY;
   const NEGOCIOS_TOTAL = todosLosNegocios();
 
   // Totales agregados de TODAS las tarjetas juntas (sección de resumen general)
@@ -2996,7 +3029,7 @@ app.get("/historial/:slug", limitarIntentosAdmin, (req, res) => {
     <html>
       <head>
         <meta charset="utf-8">
-        <title>Historial — ${negocio.nombre}</title>
+        <title>Historial — ${escaparHtml(negocio.nombre)}</title>
         <style>
           body{font-family:sans-serif;background:#F8F4EC;padding:40px;color:#16201C;}
           table{border-collapse:collapse;width:100%;max-width:600px;background:#fff;border-radius:10px;overflow:hidden;}
@@ -3277,6 +3310,55 @@ app.get("/demo", (req, res) => {
 // Así puedes darle este enlace al dueño sin que vea los datos de tus otros negocios.
 // Incluye recomendaciones automáticas generadas a partir de sus propios datos.
 // Visítalo así: https://tu-dominio.com/mi-panel/mi-negocio?key=CLAVE_DE_ESE_NEGOCIO
+// Barra lateral única de los dos paneles del negocio. Pedidos va primero
+// (es el trabajo del día); Reseñas después. `activo`: "pedidos" | "resenas" | "actividad".
+// En el panel de pedidos sus enlaces son "#seccion"; desde reseñas son URL completas.
+function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura }) {
+  const k = encodeURIComponent(clave || "");
+  const s = encodeURIComponent(slug);
+  const ico = {
+    vivo: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
+    resenas: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3"/></svg>`,
+    actividad: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>`,
+    ajustes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`,
+    editar: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/></svg>`,
+    salir: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
+  };
+  const enPedidos = activo === "pedidos";
+  const pedidosUrl = (h) => (enPedidos ? `#${h}` : `/mi-panel/${s}/restaurante?key=${k}#${h}`);
+  const sub = (h, txt) => `<a class="sb-sub" href="${pedidosUrl(h)}">${txt}</a>`;
+  const resenasUrl = `/mi-panel/${s}?key=${k}&amp;ver=resenas`;
+  const verPedidos = pedidos && !soloLectura;
+  return `
+          <aside class="sidebar">
+            <div class="sidebar-logo">${logoSvg("#FFFFFF", 26)}</div>
+            ${nombre ? `<div class="sb-negocio">${escaparHtml(nombre)}</div>` : ""}
+            <nav class="sidebar-nav" aria-label="Panel del negocio">
+              ${verPedidos ? `
+              <div class="sb-grupo">Pedidos</div>
+              <a href="${pedidosUrl("en-vivo")}" class="sb-principal${enPedidos ? " activo" : ""}" data-sb="en-vivo">${ico.vivo}<span class="sb-txt">Mesas en vivo</span><span class="sb-movil">Pedidos</span></a>
+              ${sub("resumen", "Ventas")}
+              ${sub("menu", "Menú")}
+              ${sub("mesas", "Mesas y QR")}
+              ${sub("pagos", "Cobros")}
+              ${sub("cocina", "Equipo")}
+              ${sub("atencion", "Atención")}
+              <div class="sb-grupo">Reseñas</div>` : ""}
+              <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Resumen</span><span class="sb-movil">Reseñas</span></a>
+              ${verPedidos
+                ? `<a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad</a>`
+                : `<a href="${resenasUrl}#actividad" class="sb-principal${activo === "actividad" ? " activo" : ""}">${ico.actividad}Actividad</a>`}
+              ${!soloLectura ? `
+              ${verPedidos ? `<div class="sb-grupo">Mi negocio</div>` : ""}
+              <a href="/mi-panel/${s}/editar?key=${k}" class="sb-principal">${ico.editar}<span class="sb-txt">Opciones</span><span class="sb-movil">Negocio</span></a>
+              <a href="/mi-panel/${s}/configuracion?key=${k}" class="sb-principal">${ico.ajustes}<span class="sb-txt">Configuración</span><span class="sb-movil">Ajustes</span></a>` : ""}
+            </nav>
+            <div class="sidebar-pie">
+              <a href="/">${ico.salir}Cerrar sesión</a>
+            </div>
+          </aside>`;
+}
+
 app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
   const { slug } = req.params;
   const negocio = obtenerNegocio(slug);
@@ -3407,50 +3489,85 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
   const proyeccion = proyeccionPeriodo(eventos, negocio, periodoProyeccion);
   const soloLectura = req.query.key === negocio.claveSoloLectura && negocio.claveSoloLectura;
 
+  // Si el negocio tiene pedidos, su panel principal es el de pedidos (mesas en
+  // vivo). Las reseñas siguen aquí con ?ver=resenas, o con los filtros de
+  // esta página. 303, nunca 301: si se apaga el servicio, vuelve a reseñas.
+  const fuerzaResenas = req.query.ver === "resenas" || req.query.tarjeta || req.query.proyeccion ||
+    req.query.verTarjeta || req.query.verFecha;
+  if (!soloLectura && !fuerzaResenas && pedidosRestaurante.habilitado(slug)) {
+    return res.redirect(303, `/mi-panel/${encodeURIComponent(slug)}/restaurante?key=${encodeURIComponent(req.query.key)}`);
+  }
+
+  // Segundo servicio: menús y pedidos desde la mesa. Si está activado, se ven
+  // sus cifras aquí mismo; si no, se cuenta que existe. La clave de solo
+  // lectura no abre el panel de pedidos, así que tampoco ve el acceso.
+  const verPedidos = !soloLectura && (adminSesionValida(req) || pedidosRestaurante.habilitado(slug));
+  const pedidosResumen = verPedidos ? pedidosRestaurante.resumen(slug, zonaDe(negocio)) : null;
+  const enlacePedidos = `/mi-panel/${slug}/restaurante?key=${encodeURIComponent(req.query.key)}`;
+  const cop = (v) => `$${Number(v || 0).toLocaleString("es-CO")}`;
+  const deltaPedidos = (actual, antes, texto) => {
+    if (!antes) return "";
+    const pct = Math.round(((actual - antes) / antes) * 100);
+    return `<div class="dash-card-delta ${pct >= 0 ? "up" : "down"}">${pct >= 0 ? "▲ +" : "▼ "}${pct}% ${texto}</div>`;
+  };
+  const p = pedidosResumen;
+  const tarjetaPedidos = verPedidos ? `
+          <div class="seccion" id="pedidos">
+            <div class="card-titulo">Menú y pedidos desde la mesa
+              <span class="suave">${!p ? "" : p.abierto ? "Recibiendo pedidos" : p.soloMenu ? "Solo menú" : "Cerrado"}</span></div>
+            ${p ? `
+            <div class="dash-cards" style="grid-template-columns:repeat(3,1fr);margin-top:0;">
+              <div class="dash-card">
+                <div class="dash-card-lbl">Ventas de hoy</div>
+                <div class="dash-card-num">${cop(p.hoy.ventas)}</div>
+                <div class="dash-card-sub">${p.hoy.pedidos} ${p.hoy.pedidos === 1 ? "pedido" : "pedidos"}</div>
+                ${deltaPedidos(p.hoy.ventas, p.ayer.ventas, "vs. ayer")}
+              </div>
+              <div class="dash-card">
+                <div class="dash-card-lbl">Últimos 7 días</div>
+                <div class="dash-card-num">${cop(p.ventas7)}</div>
+                <div class="dash-card-sub">${p.pedidos7} ${p.pedidos7 === 1 ? "pedido" : "pedidos"}</div>
+                ${deltaPedidos(p.ventas7, p.ventasAnterior, "vs. semana anterior")}
+              </div>
+              <div class="dash-card">
+                <div class="dash-card-lbl">En curso ahora</div>
+                <div class="dash-card-num">${p.enCurso}</div>
+                <div class="dash-card-sub">${p.productos[0] ? `Lo más vendido: ${escaparHtml(p.productos[0].nombre)}` : `${p.productos} en el menú · ${p.mesas} mesas`}</div>
+              </div>
+            </div>` : ""}
+            <a href="${enlacePedidos}" class="pedidos-boton">Abrir mi panel de pedidos →</a>
+          </div>` : !soloLectura && /restaur|caf|bar|panad|comida|heladeri|pizz|pasteler|reposter|bebida|cocina/i.test(String(negocio.categoria || "").normalize("NFD").replace(/[̀-ͯ]/g, "")) ? `
+          <div class="seccion" id="pedidos">
+            <div class="chart-card pedidos-promo">
+              <div>
+                <div class="card-titulo" style="margin:0 0 4px;">Nuevo: menú y pedidos desde la mesa</div>
+                <div class="suave" style="font-size:0.84rem;">Tus clientes ven el menú en el celular, piden a la cocina y pagan directo a tu cuenta. Aquí verías tus ventas, lo más vendido y tus horas pico.</div>
+              </div>
+              <a href="https://wa.me/573003489609?text=${encodeURIComponent(`Hola, quiero activar menú y pedidos en Tapin para ${negocio.nombre}`)}" target="_blank" rel="noopener noreferrer" class="pedidos-boton">Quiero activarlo</a>
+            </div>
+          </div>` : "";
+
   res.send(`
     <html>
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Mi Panel — ${negocio.nombre}</title>
+        <title>Mi Panel — ${escaparHtml(negocio.nombre)}</title>
         <link rel="preconnect" href="https://fonts.googleapis.com">
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
         <style>
           ${ESTILO_BASE}
           ${ESTILO_PANEL_NEGOCIO}
+          .pedidos-boton{display:inline-block;margin-top:12px;background:${MARCA.verdeOscuro};color:#fff;border-radius:100px;padding:10px 18px;font-size:0.82rem;font-weight:700;text-decoration:none;white-space:nowrap;}
+          .pedidos-promo{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:0;border-left:4px solid ${MARCA.oro};}
+          .pedidos-promo .pedidos-boton{margin-top:0;}
+          .servicio-titulo{font-size:0.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${MARCA.textoSuave};margin:26px 0 10px;}
+          @media(max-width:640px){#pedidos .dash-cards{grid-template-columns:1fr!important;}}
         </style>
       </head>
       <body>
         <div class="dashboard-layout">
-          <aside class="sidebar">
-            <div class="sidebar-logo">${logoSvg("#FFFFFF", 26)}</div>
-            <nav class="sidebar-nav">
-              <a href="/mi-panel/${slug}?key=${req.query.key}" class="activo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
-                Resumen
-              </a>
-              <a href="/mi-panel/${slug}?key=${req.query.key}#actividad">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>
-                Actividad
-              </a>
-              ${!soloLectura ? `
-              <a href="/mi-panel/${slug}/editar?key=${req.query.key}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 005 15a1.65 1.65 0 00-1.51-1H3.5a2 2 0 010-4h.09A1.65 1.65 0 005 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09c0 .68.39 1.29 1 1.51.63.28 1.36.15 1.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06c-.48.46-.61 1.19-.33 1.82.22.61.83 1 1.51 1H21a2 2 0 010 4h-.09c-.68 0-1.29.39-1.51 1z"/></svg>
-                Opciones
-              </a>
-              <a href="/mi-panel/${slug}/configuracion?key=${req.query.key}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
-                Configuración
-              </a>
-              ` : ""}
-            </nav>
-            <div class="sidebar-pie">
-              <a href="/">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-                Cerrar sesión
-              </a>
-            </div>
-          </aside>
+          ${htmlSidebarNegocio({ slug, clave: req.query.key, nombre: negocio.nombre, activo: "resenas", pedidos: verPedidos, soloLectura })}
           <main class="dashboard-main">
         <div class="content" style="padding:0;max-width:none;">
 
@@ -3494,6 +3611,9 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             ` : ""}
           </div>
           ` : ""}
+
+          ${tarjetaPedidos}
+          ${verPedidos ? `<div class="servicio-titulo">Tarjetas de reseñas</div>` : ""}
 
           ${otrasSedes.length > 0 ? `
           <div class="seccion">
@@ -3959,7 +4079,7 @@ app.get("/mi-panel/:slug/editar", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Editar negocio — ${negocio.nombre}</title>
+        <title>Editar negocio — ${escaparHtml(negocio.nombre)}</title>
         <style>
           ${ESTILO_BASE}
           .form-card{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:480px;
@@ -4049,7 +4169,7 @@ app.get("/mi-panel/:slug/clave", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Cambiar clave — ${negocio.nombre}</title>
+        <title>Cambiar clave — ${escaparHtml(negocio.nombre)}</title>
         <style>
           ${ESTILO_BASE}
           .form-card{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:420px;
@@ -4277,7 +4397,7 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Configuración — ${negocio.nombre}</title>
+        <title>Configuración — ${escaparHtml(negocio.nombre)}</title>
         <style>
           ${ESTILO_BASE}
           .content{max-width:1120px;}
@@ -4477,7 +4597,7 @@ app.get("/reporte/:slug", limitarIntentosAdmin, (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Reporte — ${negocio.nombre}</title>
+        <title>Reporte — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           body{font-family:-apple-system,Segoe UI,Arial,sans-serif;background:#F8F4EC;padding:28px 20px;color:#16201C;margin:0;}
@@ -5070,7 +5190,7 @@ app.get("/entrega/:slug/firmar", limitarIntentosAdmin, (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Firmar acta — ${negocio.nombre}</title>
+        <title>Firmar acta — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           body{font-family:-apple-system,Arial,sans-serif;background:${MARCA.crema};margin:0;padding:20px;color:${MARCA.texto};}
@@ -5650,7 +5770,7 @@ app.get("/reportes-guardados/:slug", (req, res) => {
   res.send(`
     <html>
       <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Reportes guardados — ${negocio.nombre}</title>
+      <title>Reportes guardados — ${escaparHtml(negocio.nombre)}</title>
       <style>
         ${ESTILO_BASE}
         table{border-collapse:collapse;width:100%;max-width:500px;background:#fff;border-radius:10px;overflow:hidden;border:1px solid ${MARCA.borde};}
@@ -6572,7 +6692,7 @@ app.get("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Restablecer clave — ${negocio.nombre}</title>
+        <title>Restablecer clave — ${escaparHtml(negocio.nombre)}</title>
         <style>
           ${ESTILO_BASE}
           .form-card{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:420px;
@@ -7402,6 +7522,24 @@ app.get("/", (req, res) => {
           .acceso p{font-size:.86rem;line-height:1.5;margin:0;opacity:.85;}
           .acceso-flecha{margin-top:auto;padding-top:20px;font-weight:800;font-size:.88rem;}
 
+          /* ¿Quién eres?: una puerta por perfil */
+          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;}
+          .empezar{margin-bottom:110px;scroll-margin-top:90px;}
+          .perfiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;}
+          .perfil{border-radius:24px;padding:30px 26px;display:flex;flex-direction:column;box-shadow:0 14px 28px rgba(9,49,30,.08);}
+          .perfil-1{background:linear-gradient(135deg,#0a3e29,#146542);color:#fff;}
+          .perfil-2{background:linear-gradient(145deg,#fffef8,#fbf1d8);border:2px solid var(--gold);color:var(--ink);}
+          .perfil-3{background:var(--paper);border:1px solid var(--line);color:var(--ink);}
+          .perfil-icono{font-size:1.4rem;margin-bottom:16px;}
+          .perfil h3{font-family:'Playfair Display',Georgia,serif;font-size:1.45rem;margin:0 0 8px;}
+          .perfil p{font-size:.88rem;line-height:1.55;margin:0 0 18px;opacity:.88;}
+          .perfil-botones{display:flex;flex-direction:column;gap:10px;margin-top:auto;}
+          .perfil-btn{display:block;text-align:center;text-decoration:none;font-weight:700;font-size:.88rem;padding:13px 16px;border-radius:999px;border:1.5px solid currentColor;color:inherit;}
+          .perfil-btn.principal{background:var(--gold);border-color:var(--gold);color:var(--ink);}
+          .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
+          .perfil-btn:hover{transform:translateY(-2px);}
+          @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
+
           .planes{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:44px;}
           .plan{flex:1;min-width:280px;border:1px solid var(--line);border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);background:var(--paper);position:relative;}
           .plan.pro{background:linear-gradient(135deg,#fff 40%,#f9f1dd);border:2px solid var(--gold);}
@@ -7450,8 +7588,11 @@ app.get("/", (req, res) => {
 
           @media(max-width:760px){
             .site-header{height:64px;}
-            .site-nav a:not(.site-order){display:none;}
-            .site-order{padding:10px 15px;}
+            .site-nav{gap:10px;}
+            .site-nav a:not(.site-order):not(.site-entrar){display:none;}
+            .site-order,.site-entrar{padding:10px 15px;}
+            .perfiles{grid-template-columns:1fr;}
+            .empezar{margin-bottom:60px;}
             .hero h1{font-size:2.4rem;}
             .tarjeta-wrap{gap:14px;}
             .tarjeta-nfc{width:150px;height:190px;padding:14px;}
@@ -7478,12 +7619,11 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#como-funciona">Reseñas</a>
-            <a href="#menus">Menús y pedidos</a>
-            <a href="#accesos">Accesos</a>
+            <a href="#servicios">Servicios</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
-            <a class="site-order" href="/pedido">Pedir tarjeta</a>
+            <a class="site-entrar" href="/entrar">Entrar</a>
+            <a class="site-order" href="#empezar">Quiero Tapin</a>
           </nav>
         </header>
 
@@ -7492,8 +7632,8 @@ app.get("/", (req, res) => {
           <h1>Un toque. Más para tu negocio.</h1>
           <p>Consigue más reseñas en Google y, si tienes un restaurante o cafetería, muestra tu menú y recibe pedidos desde la mesa. Tus clientes solo usan su celular.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="#servicios">Ver los dos servicios</a>
-            <a class="hero-cta-alt" href="/demo-menu">Probar el menú</a>
+            <a class="hero-cta-main" href="#empezar">Quiero Tapin para mi negocio</a>
+            <a class="hero-cta-alt" href="/entrar">Ya tengo Tapin · Entrar</a>
           </div>
           <div class="tarjeta-wrap">
             <div class="tarjeta-nfc">
@@ -7528,6 +7668,42 @@ app.get("/", (req, res) => {
             <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
             <div><strong>Desde el celular</strong><span>Para dejar una reseña o abrir el menú</span></div>
             <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
+          </div>
+
+          <div class="empezar" id="empezar">
+            <div class="seccion-titulo">¿Quién eres?</div>
+            <div class="seccion-sub">Elige tu caso y te llevamos directo a donde necesitas.</div>
+            <div class="perfiles">
+              <div class="perfil perfil-1">
+                <div class="perfil-icono" aria-hidden="true">✦</div>
+                <h3>Quiero Tapin para mi negocio</h3>
+                <p>Compra tu tarjeta de reseñas o cotiza los menús y pedidos para tu restaurante o cafetería.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta de reseñas · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
+                  <a class="perfil-btn" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
+                  <a class="perfil-btn" href="/demo-menu">Probar la demo del menú</a>
+                </div>
+              </div>
+              <div class="perfil perfil-2">
+                <div class="perfil-icono" aria-hidden="true">▣</div>
+                <h3>Ya uso Tapin</h3>
+                <p>Entra con tu perfil. Cada persona ve solo lo que necesita.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn principal" href="/mis-negocios">Soy el dueño · Mi panel</a>
+                  <a class="perfil-btn" href="/entrar#cocina">Trabajo en la cocina o caja</a>
+                  <a class="perfil-btn" href="/entrar#mesero">Soy mesero</a>
+                </div>
+              </div>
+              <div class="perfil perfil-3">
+                <div class="perfil-icono" aria-hidden="true">☺</div>
+                <h3>Soy cliente</h3>
+                <p>No necesitas entrar ni registrarte: escanea el código de tu mesa con la cámara del celular, o toca la tarjeta Tapin para dejar tu reseña.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn" href="/descubre">Descubrir negocios con Tapin</a>
+                  <a class="perfil-btn" href="/cliente">Mi cuenta (opcional)</a>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="servicios" id="servicios">
@@ -7574,7 +7750,7 @@ app.get("/", (req, res) => {
               <div class="paso"><div class="paso-num">2</div><h3>Pide a su gusto</h3><p>Elige los productos, agrega notas como “sin cebolla” y envía el pedido.</p></div>
               <div class="paso"><div class="paso-num">3</div><h3>Llega a la cocina</h3><p>El pedido aparece en una tablet o computador, con el número de pedido y la mesa.</p></div>
               <div class="paso"><div class="paso-num">4</div><h3>Sabe cuándo está listo</h3><p>El cliente sigue su pedido. Tú decides si lo recoge en la barra o se lo llevan a la mesa.</p></div>
-              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de Wompi.</p></div>
+              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de pagos.</p></div>
             </div>
             <h3 class="menus-opciones">Elige la opción que necesita tu negocio</h3>
             <div class="pasos">
@@ -7585,17 +7761,6 @@ app.get("/", (req, res) => {
             <div class="hero-cta-row">
               <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
               <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
-            </div>
-          </div>
-
-          <div id="accesos">
-            <div class="seccion-titulo">Elige cómo continuar</div>
-            <div class="seccion-sub">Encuentra el acceso que necesitas.</div>
-            <div class="accesos">
-              <a class="acceso acceso-1" href="/pedido"><div class="acceso-icono">✦</div><h3>Tarjeta de reseñas</h3><p>Pide tu tarjeta y actívala con los datos de tu negocio.</p><span class="acceso-flecha">Pedir mi tarjeta →</span></a>
-              <a class="acceso acceso-2" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener"><div class="acceso-icono">☰</div><h3>Menús y pedidos</h3><p>Cuéntanos sobre tu restaurante o cafetería y cotiza el servicio.</p><span class="acceso-flecha">Cotizar por WhatsApp →</span></a>
-              <a class="acceso acceso-3" href="/mis-negocios"><div class="acceso-icono">▣</div><h3>Tengo un negocio</h3><p>Activa tu tarjeta o entra al panel de tu negocio.</p><span class="acceso-flecha">Entrar a mi negocio →</span></a>
-              <a class="acceso acceso-4" href="/descubre"><div class="acceso-icono">⌖</div><h3>Descubrir negocios</h3><p>Explora el mapa de negocios que ya usan Tapin.</p><span class="acceso-flecha">Ver el mapa →</span></a>
             </div>
           </div>
 
@@ -7664,7 +7829,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Cómo funcionan los menús y pedidos?</summary>
-                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de Wompi. El dinero va directo a ti, y Wompi cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
+                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
               </details>
               <details class="faq-item">
                 <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>
@@ -8345,7 +8510,7 @@ app.get("/mejorar-a-pro/:slug", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Mejorar a Pro — ${negocio.nombre}</title>
+        <title>Mejorar a Pro — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.crema};
@@ -8465,7 +8630,7 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Confirmación — ${negocio.nombre}</title>
+        <title>Confirmación — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.crema};
@@ -8592,7 +8757,7 @@ app.get("/suscripcion/:slug", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Suscripción Pro — ${negocio.nombre}</title>
+        <title>Suscripción Pro — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap');
@@ -9051,7 +9216,7 @@ process.on("unhandledRejection", (err) => avisarErrorCritico("unhandledRejection
 const pedidosRestaurante = require("./restaurante")(app, {
   DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
-  generarLinkAccesoNegocio, limitarIntentos,
+  generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
 });
 
 // Debe ir DESPUÉS de todas las rutas — Express solo la usa cuando algo
