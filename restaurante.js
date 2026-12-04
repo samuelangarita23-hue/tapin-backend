@@ -53,6 +53,9 @@ module.exports = function montarRestaurante(app, deps) {
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
     generarLinkAccesoNegocio, limitarIntentos,
   } = deps;
+  // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
+  const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
+  const ESTILO_SIDEBAR_NEGOCIO = deps.ESTILO_SIDEBAR_NEGOCIO || "";
 
   const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
   const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json");
@@ -738,16 +741,17 @@ module.exports = function montarRestaurante(app, deps) {
       body{overflow-x:clip;}
       button:hover,.btn:hover{transform:none;box-shadow:none;}
       :focus-visible{outline:3px solid ${MARCA.oro};outline-offset:2px;}
-      .m-hero{background:radial-gradient(circle at 88% 0,rgba(232,166,35,.34),transparent 46%),linear-gradient(150deg,${MARCA.verde},${MARCA.verdeOscuro} 62%,#082c1c);color:#fff;padding:26px 72px 58px 20px;}
+      .m-hero{background:radial-gradient(circle at 88% 0,rgba(232,166,35,.34),transparent 46%),linear-gradient(150deg,${MARCA.verde},${MARCA.verdeOscuro} 62%,#082c1c);color:#fff;padding:20px 20px 52px;}
+      .m-hero .m-chips{padding-right:52px;}
       .m-hero>div{max-width:640px;margin:0 auto;}
-      .m-hero h1{color:#fff;font-size:clamp(2rem,8vw,2.9rem);line-height:1.08;letter-spacing:-.02em;margin:12px 0 6px;overflow-wrap:anywhere;}
+      .m-hero h1{color:#fff;font-size:clamp(1.7rem,7vw,2.5rem);line-height:1.08;letter-spacing:-.02em;margin:10px 0 4px;overflow-wrap:anywhere;}
       .m-hero p{color:#dcebe1;margin:0;}
       .m-mesa{display:inline-block;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);border-radius:99px;padding:5px 13px;font-size:.82rem;font-weight:700;}
       .content{max-width:680px;padding:0 16px 130px;margin-top:-34px;}
       .r-caja{border-radius:20px;box-shadow:0 8px 24px rgba(6,46,30,.07);}
       .m-cats{position:sticky;top:0;z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:10px 16px;background:var(--r-fondo);}
       .m-cats::-webkit-scrollbar{display:none;}
-      .m-cats button{flex:none;min-height:42px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
+      .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
       .m-producto>div:first-child{min-width:0;overflow-wrap:anywhere;}
@@ -788,13 +792,32 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cuenta-pago{border-top:1px solid var(--r-borde);padding-top:10px;}
       .m-cuenta-pago>div{min-width:0;overflow-wrap:anywhere;}
       .m-numero{font-size:1.2rem;min-width:0;overflow-wrap:anywhere;}
-      .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:30px;}
+      .m-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+      .m-abierto{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:700;color:#dcebe1;}
+      .m-abierto::before{content:"";width:9px;height:9px;border-radius:50%;background:#6fdc8c;box-shadow:0 0 0 3px rgba(111,220,140,.25);}
+      .m-abierto.no::before{background:#f2b632;box-shadow:0 0 0 3px rgba(242,182,50,.25);}
+      .m-ayudas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px;}
+      .m-ayudas[hidden]{display:none;}
+      .m-ayuda{min-height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);color:#fff;font:inherit;font-weight:700;font-size:.9rem;padding:10px;cursor:pointer;}
+      .m-ayuda:disabled{opacity:.6;cursor:default;}
+      .m-aviso-ok{min-height:0;margin:10px 0 0 !important;font-weight:700;color:#fff !important;}
+      .m-aviso-ok:empty{display:none;}
+      .m-cats button[aria-current]{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
+      html.tapin-dark .m-cats button[aria-current]{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
+      .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
+      .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
     `, `
       <header class="m-hero"><div>
-        <span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+        <div class="m-chips"><span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+          <span class="m-abierto${datos.abierto ? "" : " no"}">${datos.abierto ? "Recibiendo pedidos" : "Solo menú"}</span></div>
         <h1>${escaparHtml(nombreNegocio)}</h1>
-        <p>${datos.abierto ? "Elige lo que se te antoje y pide desde aquí." : "Mira nuestro menú."}</p>
+        <p>${datos.abierto ? "Elige, toca + y envía tu pedido desde aquí." : "Mira nuestro menú."}</p>
+        <div id="ayudas" class="m-ayudas">
+          <button type="button" class="m-ayuda" data-aviso="ayuda"><span aria-hidden="true">🙋</span> Llamar al mesero</button>
+          <button type="button" class="m-ayuda" data-aviso="cuenta"><span aria-hidden="true">🧾</span> Pedir la cuenta</button>
+        </div>
+        <p id="aviso-ok" class="m-aviso-ok" role="status"></p>
       </div></header>
       <main class="content">
         ${datos.demo ? `<div class="r-caja"><b>Demostración.</b> Haz un pedido de prueba: no se envía ni se cobra nada. <a href="/#menus">Volver a Tapin</a></div>` : ""}
@@ -817,11 +840,6 @@ module.exports = function montarRestaurante(app, deps) {
           <p class="r-suave" id="aviso-cobro" aria-live="polite"></p>
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
-        <div id="ayudas" class="m-ayudas">
-          <button type="button" class="r-btn claro" data-aviso="cuenta">Pedir la cuenta</button>
-          <button type="button" class="r-btn claro" data-aviso="ayuda">Necesito ayuda</button>
-        </div>
-        <p id="aviso-ok" class="r-suave" role="status"></p>
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
@@ -1828,6 +1846,19 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
       @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
+      ${ESTILO_SIDEBAR_NEGOCIO}
+      .dashboard-main{padding:0;}
+      .dashboard-main .content{max-width:1120px;padding:30px 28px 80px;}
+      .dashboard-main .p-seccion:not(#en-vivo),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      /* Con barra lateral, las pestañas solo hacen falta en el celular: una fila que se desliza. */
+      @media(min-width:901px){.dashboard-main .p-nav{display:none;}}
+      @media(max-width:900px){
+        .dashboard-main{padding:0 0 calc(76px + env(safe-area-inset-bottom));}
+        .dashboard-main .content{padding:20px 14px 40px;}
+        .dashboard-main .p-nav{display:flex;overflow-x:auto;gap:4px;position:sticky;top:0;z-index:20;scrollbar-width:none;}
+        .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
+        .dashboard-main .p-nav a{flex:none;min-width:84px;min-height:50px;}
+      }
       summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
@@ -1845,13 +1876,81 @@ module.exports = function montarRestaurante(app, deps) {
       html.tapin-dark .cobro-estado:not(.si){background:#ffdc7a;color:#062e1e;}
       .cobro .r-caja{box-shadow:none;}
       @media(max-width:560px){.imp-fila{grid-template-columns:1fr;}}
+      /* Mesas en vivo */
+      .v-cabeza{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px;}
+      .v-cabeza h2{margin:0;}
+      .v-cabeza #v-act{flex:1;min-width:140px;font-size:.88rem;}
+      .v-cabeza .r-btn{min-height:40px;padding:8px 14px;font-size:.88rem;}
+      .v-cifras{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px;}
+      .v-cifra{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:12px 14px;}
+      .v-cifra b{display:block;font-size:1.5rem;line-height:1.15;font-variant-numeric:tabular-nums;}
+      .v-cifra span{color:var(--r-suave);font-size:.8rem;}
+      .v-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff5d9;border:1px solid ${MARCA.oro};border-radius:14px;padding:12px 14px;margin:0 0 14px;font-weight:700;color:#062e1e;}
+      .v-banner a{color:#062e1e;}
+      #v-alertas{display:grid;gap:8px;margin:0 0 14px;}
+      #v-alertas:empty{display:none;}
+      .v-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 16px;min-height:56px;cursor:pointer;background:${MARCA.verde};color:#fff;}
+      .v-alerta.ayuda{background:${MARCA.rojo};}
+      .v-alerta.cuenta{background:#f2b632;color:#062e1e;}
+      .v-alerta.devolver{background:#fff;color:${MARCA.rojo};border:2px solid ${MARCA.rojo};}
+      .v-alerta-t{flex:none;font-size:.84rem;font-weight:700;opacity:.9;}
+      .v-alerta-t.tarde{text-decoration:underline;}
+      .v-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;}
+      .v-mesa{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:128px;text-align:left;font:inherit;color:var(--r-texto);background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:14px;cursor:pointer;transition:transform .12s,box-shadow .12s;}
+      .v-mesa:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(6,46,30,.12);}
+      .v-nombre{font-size:1.12rem;font-weight:800;line-height:1.2;}
+      .v-estado{font-size:.8rem;font-weight:800;text-transform:uppercase;letter-spacing:.03em;}
+      .v-hace{font-size:.82rem;opacity:.85;}
+      .v-hace.tarde{font-weight:800;opacity:1;}
+      .v-quien,.v-linea{font-size:.86rem;overflow-wrap:anywhere;}
+      .v-cobrar{margin-top:auto;font-weight:800;font-size:.9rem;}
+      .v-marcas{display:flex;flex-wrap:wrap;gap:4px;}
+      .v-marcas i{font-style:normal;font-size:.72rem;font-weight:800;border-radius:99px;padding:2px 8px;background:rgba(6,46,30,.1);}
+      .v-mesa.ayuda{background:${MARCA.rojo};border-color:${MARCA.rojo};color:#fff;}
+      .v-mesa.cuenta{background:#f2b632;border-color:#f2b632;color:#062e1e;}
+      .v-mesa.listo{background:${MARCA.verde};border-color:${MARCA.verde};color:#fff;}
+      .v-mesa.ayuda .v-marcas i,.v-mesa.listo .v-marcas i{background:rgba(255,255,255,.22);}
+      .v-mesa.nuevo{border:3px solid ${MARCA.verdeOscuro};padding:12px;}
+      .v-mesa.preparando{background:var(--r-tenue);}
+      .v-mesa.pagada{background:var(--r-fondo);border-style:dashed;}
+      .v-mesa.libre{background:transparent;border:2px dashed #dedccc;min-height:96px;}
+      .v-mesa.libre .v-nombre{opacity:.6;}
+      .v-vacio{grid-column:1/-1;background:var(--r-caja);border:1px dashed var(--r-borde);border-radius:16px;padding:22px;text-align:center;}
+      .v-todas{grid-column:1/-1;margin:0 0 4px;}
+      #v-sinmesa:not(:empty){margin-top:22px;}
+      .v-hoja{border:0;padding:0;width:100%;max-width:100%;max-height:88vh;margin:auto 0 0;border-radius:20px 20px 0 0;background:var(--r-fondo);color:var(--r-texto);overflow:auto;}
+      .v-hoja::backdrop{background:rgba(6,46,30,.45);}
+      .v-hoja-cabeza{position:sticky;top:0;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;background:var(--r-fondo);padding:18px 18px 10px;border-bottom:1px solid var(--r-borde);}
+      .v-hoja-cabeza h3{margin:0 0 6px;font-size:1.3rem;}
+      #v-hoja-titulo:focus{outline:none;}
+      #v-hoja-error,#v-hoja-cont{margin-left:18px;margin-right:18px;}
+      #v-hoja-cont{padding:6px 0 24px;}
+      @media(min-width:760px){.v-hoja{margin:0 0 0 auto;height:100vh;max-height:100vh;width:420px;border-radius:0;}}
+      .v-pedido{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:14px;margin:12px 0;}
+      .v-pedido ul{margin:8px 0;padding-left:18px;}
+      .v-pasos{display:flex;gap:4px;list-style:none;padding:0;margin:8px 0;}
+      .v-pasos li{flex:1;text-align:center;font-size:.72rem;font-weight:700;border-radius:8px;padding:6px 2px;background:var(--r-fondo);color:var(--r-suave);}
+      .v-pasos li.hecho{background:${MARCA.verde};color:#fff;}
+      .v-cancelado{opacity:.6;}
+      .v-aviso{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#fdecea;color:#8a1c10;border-radius:12px;padding:12px;margin:10px 0;font-weight:700;}
+      .v-pie{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
+      .v-pie .r-btn{flex:1 1 140px;}
+      .v-chip{display:inline-block;border-radius:99px;padding:3px 10px;font-size:.78rem;font-weight:800;background:var(--r-tenue);}
+      .v-chip.ayuda{background:${MARCA.rojo};color:#fff;}
+      .v-chip.cuenta{background:#f2b632;color:#062e1e;}
+      .v-chip.listo{background:${MARCA.verde};color:#fff;}
+      @media(max-width:700px){.v-cifras{grid-template-columns:repeat(2,minmax(0,1fr));}.v-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}
+      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}}
     `, `
+      ${htmlSidebarNegocio ? `<div class="dashboard-layout">
+      ${htmlSidebarNegocio({ slug, clave: req.claveDueno, nombre: req.negocio.nombre, activo: "pedidos", pedidos: true, soloLectura: false })}
+      <main class="dashboard-main">` : `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 28)}</div>
-        <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}">&larr; Volver al panel</a></div>
+        <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}&amp;ver=resenas">&larr; Reseñas</a></div>`}
       <div class="content">
-        <div class="eyebrow">Menús y pedidos · ${e(req.negocio.nombre)}</div>
-        <h1 class="titulo-pagina">Pedidos desde la mesa</h1>
-        <p class="subtitulo">Tus clientes abren el menú en su celular y, si lo permites, piden directo a la cocina.</p>
+        <div class="eyebrow">Pedidos · ${e(req.negocio.nombre)}</div>
+        <h1 class="titulo-pagina">Tu restaurante hoy</h1>
+        <p class="subtitulo">Mira tus mesas en vivo, lo que piden y lo que falta cobrar.</p>
         ${req.query.error === "vacio" ? `<div class="r-error" role="alert">Antes de abrir el menú, agrega al menos un producto y una mesa.</div>` : ""}
 
         ${req.esAdmin ? `
@@ -1862,13 +1961,31 @@ module.exports = function montarRestaurante(app, deps) {
         </form>` : ""}
 
         <nav class="p-nav" aria-label="Secciones del panel">
-          <a href="#resumen"><b>Resumen</b><small>${n.hoy.pedidos} hoy</small></a>
+          <a href="#en-vivo"><b>En vivo</b><small>Mesas</small></a>
+          <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
           <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
           <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
-          <a href="#cocina"><b>Cocina</b><small>Pantalla</small></a>
+          <a href="#cocina"><b>Equipo</b><small>${(rest.dispositivos || []).length} equipos</small></a>
         </nav>
+        <section class="p-seccion" id="en-vivo" data-seccion>
+          <div class="v-cabeza"><h2>Mesas en vivo</h2>
+            <span id="v-act" class="r-suave" aria-live="polite">Cargando…</span>
+            <button type="button" class="r-btn claro" id="v-sonido">Avisarme con sonido</button></div>
+          <div id="v-red" class="r-error" role="alert" hidden>Sin conexión. Lo que ves puede no estar al día.</div>
+          <div id="v-banner"></div>
+          <div class="v-cifras" id="v-cifras"></div>
+          <div id="v-alertas" aria-live="polite"></div>
+          <div class="v-grid" id="v-grid"><p class="r-suave">Cargando tus mesas…</p></div>
+          <div id="v-sinmesa"></div>
+          <dialog id="v-hoja" class="v-hoja" aria-labelledby="v-hoja-titulo">
+            <div class="v-hoja-cabeza"><div><h3 id="v-hoja-titulo" tabindex="-1"></h3><span id="v-hoja-estado"></span></div>
+              <button type="button" class="r-btn claro" id="v-hoja-cerrar">Cerrar</button></div>
+            <div id="v-hoja-error" class="r-error" role="alert" hidden></div>
+            <div id="v-hoja-cont"></div>
+          </dialog>
+        </section>
 ${seccionResumen}
         <section class="p-seccion" id="atencion" data-seccion>
         <h2>Atención</h2>
@@ -2116,13 +2233,23 @@ ${seccionResumen}
         </details>
         </section>
       </div>
+      ${htmlSidebarNegocio ? `</main></div>` : ""}
       <script>${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), maximo: MAX_IMPORTAR,
-        inicial: "resumen",
+        inicial: "en-vivo",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
-      })});</script>
+      })});
+(function () {
+  const V = ${jsonScript({
+        vivo: urlPanel(req, "/en-vivo"), base: `/mi-panel/${s}/restaurante`,
+        q: `?key=${encodeURIComponent(req.claveDueno)}`, titulo: `Pedidos — ${req.negocio.nombre}`,
+      })};
+  V.visible = () => !document.getElementById("en-vivo").hidden;
+  (${clienteEnVivo.toString()})(V);
+  addEventListener("hashchange", () => V.recargar());
+})();</script>
     `));
   });
 
@@ -2534,6 +2661,105 @@ ${leerMenuPegado.toString()}
     res.redirect(303, urlPanel(req) + "#cocina");
   });
 
+  // ==================== MESAS EN VIVO (dueño) ====================
+  // Cada mesa con un solo estado, el más urgente:
+  // ayuda > cuenta > listo > nuevo > preparando > comiendo > pagada (15 min) > libre.
+  const PRIORIDAD = ["ayuda", "cuenta", "listo", "nuevo", "preparando", "comiendo", "pagada", "libre"];
+  function estadoEnVivo(slug, rest, negocio) {
+    const comandas = leerComandas(slug);
+    const ordenes = comandas.ordenes || [];
+    const avisos = comandas.avisos || [];
+    revisarPendientes(slug, ordenes);
+    const ahora = Date.now();
+    const mesas = rest.mesas || [];
+    const codigoDe = (x) => {
+      const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
+      return m ? m.codigo : null;
+    };
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) });
+    const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
+    const porCobrarDe = (os) => os.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado").reduce((s, o) => s + o.total, 0);
+    const mas = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b);
+
+    const tarjetas = mesas.map((m) => {
+      const os = abiertas.filter((o) => codigoDe(o) === m.codigo);
+      const av = avisos.filter((a) => codigoDe(a) === m.codigo);
+      const cerradas = ordenes.filter((o) => codigoDe(o) === m.codigo && o.estado === "entregado" && o.pagado &&
+        ahora - Date.parse(o.actualizadaEl || o.creadaEl) < 15 * 60 * 1000);
+      const vivas = os.filter((o) => o.estado !== "cancelado");
+      const con = (e) => vivas.filter((o) => o.estado === e);
+      let estado = "libre", desde = null;
+      const avDe = (t) => av.filter((a) => a.tipo === t);
+      if (avDe("ayuda").length) { estado = "ayuda"; desde = avDe("ayuda").map((a) => a.creadoEl).reduce(mas); }
+      else if (avDe("cuenta").length) { estado = "cuenta"; desde = avDe("cuenta").map((a) => a.creadoEl).reduce(mas); }
+      else {
+        for (const [e, est] of [["listo", "listo"], ["nuevo", "nuevo"], ["preparando", "preparando"]]) {
+          if (con(e).length) { estado = est; desde = con(e).map((o) => o.actualizadaEl || o.creadaEl).reduce(mas); break; }
+        }
+        if (estado === "libre" && vivas.some((o) => o.estado === "entregado" && !o.pagado)) {
+          estado = "comiendo";
+          desde = vivas.filter((o) => o.estado === "entregado").map((o) => o.actualizadaEl || o.creadaEl).reduce(mas);
+        } else if (estado === "libre" && cerradas.length) {
+          estado = "pagada";
+          desde = cerradas.map((o) => o.actualizadaEl || o.creadaEl).reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b));
+        }
+      }
+      const clientes = [...new Set(vivas.map((o) => o.nombre).filter(Boolean))];
+      const marcas = [];
+      if (vivas.some((o) => o.cobro === "antes" && !o.pagado && !o.pagoPrueba)) marcas.push("Sin pagar");
+      if (vivas.some((o) => estadoPago(o) === "iniciado")) marcas.push("Revisa el pago");
+      if (os.some((o) => o.devolver)) marcas.push("Devolver dinero");
+      return {
+        codigo: m.codigo, nombre: m.nombre, estado, desde,
+        ocupada: !["libre", "pagada"].includes(estado),
+        clientes, productos: vivas.reduce((s, o) => s + o.items.reduce((t, i) => t + i.cantidad, 0), 0),
+        total: vivas.reduce((s, o) => s + o.total, 0), porCobrar: porCobrarDe(vivas), marcas,
+        avisos: av.map(({ mesaCodigo, ...a }) => a),
+        ordenes: os.map(publica),
+      };
+    });
+    // Lo más urgente primero; dentro de un estado, lo que lleva más tiempo esperando.
+    // Las libres van en el orden en que el dueño creó sus mesas.
+    const orden = new Map(mesas.map((m, i) => [m.codigo, i]));
+    const tiempo = (t) => (t.desde ? Date.parse(t.desde) : Infinity);
+    tarjetas.sort((a, b) => PRIORIDAD.indexOf(a.estado) - PRIORIDAD.indexOf(b.estado) ||
+      (a.estado === "libre" || a.estado === "pagada" ? 0 : tiempo(a) - tiempo(b)) ||
+      orden.get(a.codigo) - orden.get(b.codigo));
+
+    const sinMesa = abiertas.filter((o) => !codigoDe(o)).map(publica);
+    const avisosSinMesa = avisos.filter((a) => !codigoDe(a)).map(({ mesaCodigo, ...a }) => a);
+    const alertas = [];
+    for (const t of tarjetas) for (const a of t.avisos) alertas.push({ tipo: a.tipo, mesa: t.nombre, codigo: t.codigo, desde: a.creadoEl, avisoId: a.id });
+    for (const a of avisosSinMesa) alertas.push({ tipo: a.tipo, mesa: a.mesa || "Sin mesa", codigo: null, desde: a.creadoEl, avisoId: a.id });
+    for (const o of abiertas.filter((x) => x.devolver)) {
+      alertas.push({ tipo: "devolver", mesa: o.mesa || "Sin mesa", codigo: codigoDe(o), desde: o.actualizadaEl || o.creadaEl, ordenId: o.id, monto: o.devolver, numero: o.numero, nombre: o.nombre });
+    }
+    alertas.sort((a, b) => Date.parse(a.desde) - Date.parse(b.desde));
+    const n = resumenPedidos(slug, zonaDe(negocio));
+    return {
+      ahora: new Date(ahora).toISOString(),
+      atencion: rest.activo ? "abierto" : rest.soloMenu ? "solo-menu" : "cerrado",
+      entrega: rest.entrega, cobro: rest.cobro,
+      resumen: {
+        mesasOcupadas: tarjetas.filter((t) => t.ocupada).length, mesasTotal: mesas.length,
+        enCocina: abiertas.filter((o) => o.estado === "nuevo" || o.estado === "preparando").length,
+        porCobrar: porCobrarDe(abiertas), ventasHoy: n.hoy.ventas, pedidosHoy: n.hoy.pedidos,
+      },
+      alertas, mesas: tarjetas, sinMesa,
+    };
+  }
+
+  app.get(`${rutaPanel}/en-vivo`, exigirDueno, (req, res) => {
+    res.json(estadoEnVivo(req.params.slug, leerRestaurante(req.params.slug), req.negocio));
+  });
+  // El dueño puede hacer todo lo de la cocina desde sus mesas; queda anotado como "Dueño".
+  app.post(`${rutaPanel}/orden/:id`, exigirDueno, (req, res) => {
+    req.quien = { nombre: quienPanel(req), id: "" };
+    accionOrden(req, res);
+  });
+  app.post(`${rutaPanel}/aviso/:id`, exigirDueno, atenderAviso);
+
   // Para mostrar u ocultar el acceso en el panel principal. Nunca lanza un
   // error: un archivo dañado aquí no debe tumbar el panel de reseñas.
   return {
@@ -2618,7 +2844,12 @@ function clienteMesa(D) {
 
   const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
   const total = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
-  const error = (msg) => { $("error").textContent = msg || ""; $("error").hidden = !msg; };
+  const error = (msg) => {
+    $("error").textContent = msg || "";
+    $("error").hidden = !msg;
+    // Que se vea encima del botón fijo de abajo.
+    if (msg) $("error").scrollIntoView({ block: "center" });
+  };
 
   function carritoCambio() {
     intento = ""; // un pedido distinto necesita un identificador distinto
@@ -2713,10 +2944,16 @@ function clienteMesa(D) {
     $("ordenes").hidden = enCarrito;
     $("barra").hidden = !D.abierto || !n;
     $("principal").disabled = enviando;
-    const desde = mesaElegida() ? " desde " + mesaElegida() : "";
+    const elegido = pagoElegido();
+    // El botón repite cómo va a pagar, para que nadie se sorprenda después.
+    const comoPaga = elegido === D.enLinea ? "Pedir y pagar en línea"
+      : elegido === D.enlacePago || (elegido === "Transferencia" && D.medio) ? "Pedir y ver cómo pagar"
+        : elegido === "Efectivo" ? "Pedir · pago en efectivo"
+          : elegido === "Tarjeta" ? "Pedir · pago con tarjeta"
+            : "Enviar pedido";
     $("principal-texto").textContent = enviando ? "Enviando…"
-      : !enCarrito ? "Ver pedido (" + n + ")"
-        : (pagoElegido() === D.enLinea ? "Pedir y pagar" : "Enviar pedido") + desde;
+      : !enCarrito ? "Ver mi pedido (" + n + ")"
+        : comoPaga + (D.mesas && mesaElegida() ? " · " + mesaElegida() : "");
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
     $("aviso-cobro").textContent = pagoElegido() === D.enLinea
@@ -2821,9 +3058,8 @@ function clienteMesa(D) {
         caja.append(a);
       }
       if (o.estado === "entregado") {
-        const a = crear("a", "", "¿Cómo te fue? Califícanos");
+        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos");
         a.href = D.calificar;
-        a.style.cssText = "display:inline-block;margin-top:14px;";
         caja.append(a);
       }
       return caja;
@@ -2924,14 +3160,39 @@ function clienteMesa(D) {
     opcion.append(radio, textos);
     $("pagos").append(opcion);
   });
-  categorias.forEach((cat, i) => {
+  const chips = categorias.map((cat, i) => {
     const b = crear("button", "", cat);
     b.type = "button";
     b.onclick = () => $("cat-" + i).scrollIntoView({
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
     $("categorias").append(b);
+    return b;
   });
+  // Marca la categoría que se está viendo y la deja a la vista en la fila.
+  function marcarCategoria() {
+    if (enCarrito || !chips.length) return;
+    let actual = 0;
+    categorias.forEach((_, i) => {
+      const t = $("cat-" + i);
+      if (t && t.getBoundingClientRect().top < 130) actual = i;
+    });
+    chips.forEach((b, i) => {
+      if (i === actual) {
+        if (!b.hasAttribute("aria-current")) {
+          b.setAttribute("aria-current", "true");
+          const fila = $("categorias");
+          fila.scrollTo({ left: b.offsetLeft - fila.clientWidth / 2 + b.offsetWidth / 2, behavior: "auto" });
+        }
+      } else b.removeAttribute("aria-current");
+    });
+  }
+  let marcando = false;
+  addEventListener("scroll", () => {
+    if (marcando) return;
+    marcando = true;
+    requestAnimationFrame(() => { marcando = false; marcarCategoria(); });
+  }, { passive: true });
   $("nombre").value = leer(":nombre", "");
   $("volver").onclick = () => { enCarrito = false; error(""); pintar(); };
   $("principal").onclick = () => {
@@ -2948,7 +3209,8 @@ function clienteMesa(D) {
         const r = await red(D.base + "/aviso", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: b.dataset.aviso, mesa: mesaElegida() }),
         });
-        $("aviso-ok").textContent = r.ok ? "Listo, ya avisamos." : "No pudimos avisar. Acércate a la caja.";
+        $("aviso-ok").textContent = !r.ok ? "No pudimos avisar. Acércate a la caja."
+          : b.dataset.aviso === "cuenta" ? "✓ Listo, ya pedimos tu cuenta." : "✓ Listo, el mesero ya viene.";
       } catch (_) {
         $("aviso-ok").textContent = "No hay conexión. Acércate a la caja.";
       }
@@ -2956,6 +3218,7 @@ function clienteMesa(D) {
     };
   }
   pintar();
+  marcarCategoria();
   ciclo();
 }
 
@@ -3224,6 +3487,296 @@ function leerMenuPegado(entrada) {
   return productos;
 }
 
+// Mesas en vivo, en el panel del dueño. Consulta cada 5 s (pausa si la pestaña
+// no se ve), pinta una tarjeta por mesa y abre una hoja con sus pedidos.
+function clienteEnVivo(D) {
+  const $ = (id) => document.getElementById(id);
+  const pesos = (n) => "$" + Number(n || 0).toLocaleString("es-CO");
+  const crear = (tag, clase, texto) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (texto != null) el.textContent = texto;
+    return el;
+  };
+  const ETIQUETA = {
+    ayuda: "Necesita ayuda", cuenta: "Pide la cuenta", nuevo: "Pedido nuevo", preparando: "En preparación",
+    comiendo: "Comiendo", pagada: "Pagada", libre: "Libre",
+  };
+  const etiqueta = (t) => (t.estado === "listo" ? (datos && datos.entrega === "recoger" ? "Listo: que lo recojan" : "Listo para llevar") : ETIQUETA[t.estado]);
+  // Minutos de espera a partir de los cuales el tiempo se resalta.
+  const UMBRAL = { ayuda: 3, cuenta: 3, listo: 5, nuevo: 5, preparando: 20 };
+  let datos = null, firma = "", desfase = 0, abierta = null, timer = null, falloRed = false, vistos = null, audio = null;
+
+  const minutos = (iso) => Math.max(0, Math.floor((Date.now() + desfase - Date.parse(iso)) / 60000));
+  const hace = (iso) => {
+    if (!iso) return "";
+    const m = minutos(iso);
+    return m < 1 ? "ahora" : m < 60 ? "hace " + m + " min" : "hace " + Math.floor(m / 60) + " h " + (m % 60) + " min";
+  };
+  function sonar() {
+    if (!audio) return;
+    [0, 0.25].forEach((t) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; g.gain.value = 0.25;
+      o.connect(g); g.connect(audio.destination);
+      o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.15);
+    });
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+
+  async function cargar() {
+    clearTimeout(timer);
+    if (document.hidden || !D.visible()) return;
+    try {
+      const r = await fetch(D.vivo, { headers: { Accept: "application/json" }, cache: "no-store" });
+      if (r.status === 401) return aviso("Tu acceso venció. Vuelve a entrar desde tu panel de Tapin.");
+      if (!r.ok) throw new Error();
+      const d = await r.json();
+      desfase = Date.parse(d.ahora) - Date.now();
+      falloRed = false;
+      // Suena si llegó un aviso o un pedido que no habíamos visto (nunca en la primera carga).
+      const ids = new Set([...d.alertas.map((a) => a.avisoId || a.ordenId), ...d.mesas.flatMap((m) => m.ordenes.map((o) => o.id)), ...d.sinMesa.map((o) => o.id)]);
+      if (vistos && [...ids].some((x) => x && !vistos.has(x))) sonar();
+      vistos = ids;
+      const nueva = JSON.stringify(d, (k, v) => (k === "ahora" ? undefined : v));
+      datos = d;
+      if (nueva !== firma) { firma = nueva; pintar(); }
+      else pintarTiempos();
+      $("v-act").textContent = "Actualizado " + new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      $("v-red").hidden = true;
+      timer = setTimeout(cargar, 5000);
+    } catch (_) {
+      falloRed = true;
+      $("v-red").hidden = false;
+      timer = setTimeout(cargar, 15000);
+    }
+  }
+  function aviso(msg) {
+    $("v-red").textContent = msg;
+    $("v-red").hidden = false;
+  }
+
+  function pintar() {
+    const d = datos;
+    // Cifras
+    const cifra = (num, txt) => { const c = crear("div", "v-cifra"); c.append(crear("b", "", num), crear("span", "", txt)); return c; };
+    $("v-cifras").replaceChildren(
+      cifra(d.resumen.mesasOcupadas + " de " + d.resumen.mesasTotal, "mesas ocupadas"),
+      cifra(String(d.resumen.enCocina), d.resumen.enCocina === 1 ? "pedido en cocina" : "pedidos en cocina"),
+      cifra(pesos(d.resumen.porCobrar), "por cobrar"),
+      cifra(pesos(d.resumen.ventasHoy), "ventas de hoy"));
+    // Estado de la atención
+    const banner = $("v-banner");
+    banner.replaceChildren();
+    if (d.atencion !== "abierto") {
+      const b = crear("div", "v-banner");
+      b.append(crear("span", "", d.atencion === "cerrado" ? "Tu menú está cerrado: nadie puede pedir." : "Tus clientes ven el menú, pero no pueden pedir."));
+      const a = crear("a", "r-btn", "Abrir la atención");
+      a.href = "#atencion";
+      b.append(a);
+      banner.append(b);
+    }
+    // Alertas
+    const alertas = d.alertas.map((a) => {
+      const b = crear("button", "v-alerta " + a.tipo);
+      b.type = "button";
+      const txt = a.tipo === "devolver" ? "Devuelve " + pesos(a.monto) + " a " + a.nombre + " (#" + a.numero + ")"
+        : a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda");
+      const t = crear("span", "v-alerta-t", hace(a.desde));
+      t.dataset.desde = a.desde;
+      if (minutos(a.desde) >= 3) t.classList.add("tarde");
+      b.append(crear("b", "", txt), t);
+      b.onclick = () => (a.codigo ? abrir(a.codigo) : null);
+      return b;
+    });
+    $("v-alertas").replaceChildren(...alertas);
+    document.title = (d.alertas.length ? "(" + d.alertas.length + ") " : "") + D.titulo;
+    // Mesas
+    const grid = $("v-grid");
+    if (!d.mesas.length) {
+      const vacio = crear("div", "r-caja v-vacio");
+      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién está sentado y qué pidió."));
+      const a = crear("a", "r-btn", "Crear mis mesas");
+      a.href = "#mesas";
+      vacio.append(a);
+      grid.replaceChildren(vacio);
+    } else {
+      grid.replaceChildren(...d.mesas.map((t) => {
+        const c = crear("button", "v-mesa " + t.estado);
+        c.type = "button";
+        c.setAttribute("aria-label", t.nombre + ": " + etiqueta(t));
+        c.append(crear("span", "v-nombre", t.nombre), crear("span", "v-estado", etiqueta(t)));
+        if (t.desde && t.estado !== "libre") {
+          const h = crear("span", "v-hace", hace(t.desde));
+          h.dataset.desde = t.desde;
+          if (UMBRAL[t.estado] && minutos(t.desde) >= UMBRAL[t.estado]) h.classList.add("tarde");
+          c.append(h);
+        }
+        if (t.clientes.length) c.append(crear("span", "v-quien", t.clientes.slice(0, 2).join(", ") + (t.clientes.length > 2 ? " +" + (t.clientes.length - 2) : "")));
+        if (t.productos) c.append(crear("span", "v-linea", t.productos + (t.productos === 1 ? " producto · " : " productos · ") + pesos(t.total)));
+        if (t.porCobrar) c.append(crear("span", "v-cobrar", "Por cobrar " + pesos(t.porCobrar)));
+        if (t.marcas.length) {
+          const m = crear("span", "v-marcas");
+          for (const x of t.marcas) m.append(crear("i", "", x));
+          c.append(m);
+        }
+        c.onclick = () => abrir(t.codigo);
+        return c;
+      }));
+      if (d.mesas.every((t) => t.estado === "libre")) {
+        grid.append(crear("p", "r-suave v-todas", "Todas las mesas están libres. Cuando alguien pida, aparece aquí."));
+      }
+    }
+    // Pedidos sin mesa (mesa borrada, etc.)
+    const sin = $("v-sinmesa");
+    sin.replaceChildren();
+    if (d.sinMesa.length) {
+      sin.append(crear("h3", "p-sub", "Pedidos sin mesa"));
+      for (const o of d.sinMesa) sin.append(pedido(o));
+    }
+    if (abierta) pintarHoja();
+  }
+  function pintarTiempos() {
+    for (const el of document.querySelectorAll("#en-vivo [data-desde]")) el.textContent = hace(el.dataset.desde);
+  }
+
+  // ---------- Hoja de una mesa ----------
+  async function enviar(ruta, cuerpo) {
+    $("v-hoja-error").hidden = true;
+    try {
+      const r = await fetch(D.base + ruta + D.q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
+      if (!r.ok) {
+        let msg = "No se pudo guardar el cambio.";
+        try { msg = (await r.json()).error || msg; } catch (_) {}
+        $("v-hoja-error").textContent = msg;
+        $("v-hoja-error").hidden = false;
+      }
+    } catch (_) {
+      $("v-hoja-error").textContent = "No se guardó el cambio: no hay conexión.";
+      $("v-hoja-error").hidden = false;
+    }
+    await cargar();
+  }
+  function boton(txt, clase, alTocar) {
+    const b = crear("button", "r-btn " + clase, txt);
+    b.type = "button";
+    b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
+    return b;
+  }
+  const AVANZAR = { nuevo: "Empezar a preparar", preparando: "Marcar listo", listo: "Marcar entregado" };
+  function pedido(o) {
+    const caja = crear("div", "r-caja v-pedido");
+    const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
+    const f = crear("div", "r-fila");
+    f.append(crear("b", "", "#" + o.numero + " · " + (o.nombre || "Cliente")), crear("span", "r-suave", hora));
+    caja.append(f);
+    if (o.elegida) caja.append(crear("div", "r-suave", "Mesa elegida por el cliente"));
+    const pasos = crear("ol", "v-pasos");
+    ["nuevo", "preparando", "listo", "entregado"].forEach((e, i, arr) => {
+      const li = crear("li", arr.indexOf(o.estado) >= i ? "hecho" : "", ["Nuevo", "Preparando", "Listo", "Entregado"][i]);
+      if (o.estado === e) li.setAttribute("aria-current", "step");
+      pasos.append(li);
+    });
+    if (o.estado === "cancelado") caja.append(crear("b", "v-cancelado", "Cancelado"));
+    else caja.append(pasos);
+    for (const i of o.items) {
+      caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
+      if (i.nota) caja.append(crear("div", "r-nota", i.nota));
+    }
+    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+      : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
+        : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
+          : "Sin pagar (" + o.pago + ")")));
+    const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
+    if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
+    if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    const acc = crear("div", "r-acciones");
+    const ruta = "/orden/" + encodeURIComponent(o.id);
+    const faltaPago = o.cobro === "antes" && !o.pagado;
+    if (AVANZAR[o.estado] && !faltaPago) acc.append(boton(AVANZAR[o.estado], "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
+    if (!o.pagado && o.estado !== "cancelado") {
+      acc.append(boton("Marcar pagado", faltaPago ? "" : "claro", async () => {
+        if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
+        if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        await enviar(ruta, { accion: "pagar" });
+      }));
+    }
+    if (AVANZAR[o.estado]) {
+      acc.append(boton("Cancelar", "rojo", async () => {
+        const p = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : "");
+        if (confirm(p)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
+      }));
+    }
+    if (o.devolver) {
+      caja.append(crear("div", "r-nota", "Devuelve " + pesos(o.devolver) + " en tu cuenta de " + (o.devolverEn || "pagos") + "."));
+      acc.append(boton("Ya lo devolví", "claro", async () => {
+        if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar(ruta, { accion: "devuelto" });
+      }));
+    }
+    caja.append(acc);
+    return caja;
+  }
+  function abrir(codigo) {
+    abierta = codigo;
+    pintarHoja();
+    const h = $("v-hoja");
+    if (!h.open) { h.showModal ? h.showModal() : h.setAttribute("open", ""); }
+    $("v-hoja-titulo").focus();
+  }
+  function cerrar() {
+    abierta = null;
+    const h = $("v-hoja");
+    if (h.open) (h.close ? h.close() : h.removeAttribute("open"));
+  }
+  function pintarHoja() {
+    const t = datos && datos.mesas.find((m) => m.codigo === abierta);
+    if (!t) return cerrar();
+    const cont = $("v-hoja-cont");
+    const scroll = $("v-hoja").scrollTop;
+    $("v-hoja-titulo").textContent = t.nombre;
+    $("v-hoja-estado").textContent = etiqueta(t) + (t.desde && t.estado !== "libre" ? " · " + hace(t.desde) : "");
+    $("v-hoja-estado").className = "v-chip " + t.estado;
+    const partes = [];
+    for (const a of t.avisos) {
+      const c = crear("div", "r-caja v-aviso " + a.tipo);
+      const txt = crear("b", "", (a.tipo === "cuenta" ? "Pide la cuenta" : "Necesita ayuda") + " · " + hace(a.creadoEl));
+      c.append(txt, boton("Ya lo atendimos", "", () => enviar("/aviso/" + encodeURIComponent(a.id), {})));
+      partes.push(c);
+    }
+    if (!t.ordenes.length) partes.push(crear("p", "r-suave", t.estado === "pagada" ? "Ya pagaron y se fueron. La mesa queda libre." : "Esta mesa no tiene pedidos abiertos."));
+    for (const o of t.ordenes) partes.push(pedido(o));
+    const pendientes = t.ordenes.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado");
+    if (t.porCobrar && pendientes.length > 1) {
+      const pie = crear("div", "v-pie");
+      pie.append(crear("b", "", "Por cobrar en esta mesa: " + pesos(t.porCobrar)), boton("Marcar todo pagado", "", async () => {
+        if (!confirm("¿Ya cobraste " + pesos(t.porCobrar) + " de " + t.nombre + "? Se marcarán " + pendientes.length + " pedidos como pagados.")) return;
+        for (const o of pendientes) await enviar("/orden/" + encodeURIComponent(o.id), { accion: "pagar" });
+      }));
+      partes.push(pie);
+    }
+    cont.replaceChildren(...partes);
+    $("v-hoja").scrollTop = scroll;
+  }
+
+  $("v-hoja-cerrar").onclick = cerrar;
+  $("v-hoja").addEventListener("close", () => { abierta = null; });
+  $("v-hoja").addEventListener("click", (ev) => { if (ev.target === $("v-hoja")) cerrar(); });
+  $("v-sonido").onclick = async () => {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      await audio.resume();
+      sonar();
+      $("v-sonido").textContent = "Sonido activado";
+      try { localStorage.setItem("tapin-vivo-sonido", "si"); } catch (_) {}
+    } catch (_) {}
+  };
+  try { if (localStorage.getItem("tapin-vivo-sonido") === "si") $("v-sonido").textContent = "Toca para activar el sonido"; } catch (_) {}
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) cargar(); });
+  setInterval(pintarTiempos, 30000);
+  D.recargar = cargar;
+  cargar();
+}
+
 function clientePanel(D) {
   const $ = (id) => document.getElementById(id);
   const secciones = [...document.querySelectorAll("[data-seccion]")];
@@ -3231,11 +3784,20 @@ function clientePanel(D) {
     const pedida = location.hash.slice(1);
     const actual = secciones.some((s) => s.id === pedida) ? pedida : D.inicial;
     for (const s of secciones) s.hidden = s.id !== actual;
-    for (const a of document.querySelectorAll(".p-nav a")) {
-      if (a.hash === "#" + actual) a.setAttribute("aria-current", "page");
+    for (const a of document.querySelectorAll(".p-nav a, .sidebar-nav a[href^='#']")) {
+      const es = a.hash === "#" + actual;
+      if (es) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
+      if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);
     }
-    if (mover && pedida === actual) document.querySelector(".p-nav").scrollIntoView({ block: "start" });
+    // "Mesas en vivo" queda marcado en la barra mientras se esté en pedidos.
+    const vivo = document.querySelector(".sidebar-nav [data-sb='en-vivo']");
+    if (vivo) vivo.classList.toggle("aqui", actual === "en-vivo");
+    if (mover && pedida === actual) {
+      const nav = document.querySelector(".p-nav");
+      (nav && nav.offsetParent ? nav : document.getElementById(actual)).scrollIntoView({ block: "start" });
+    }
+    if (D.alCambiar) D.alCambiar(actual);
   }
   addEventListener("hashchange", () => mostrarSeccion(true));
   mostrarSeccion(true);
