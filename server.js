@@ -812,18 +812,50 @@ const NEGOCIOS = {
   // },
 };
 
-// ---------- Almacenamiento simple en archivo JSON ----------
-function leerDatos() {
-  if (!fs.existsSync(DATA_FILE)) return {};
+// ---------- Lectura y escritura seguras de archivos JSON ----------
+// Se escribe en un archivo temporal, se fuerza a disco y se renombra: un corte a
+// mitad de camino (reinicio, falta de memoria) nunca deja el archivo a medias.
+// La versión anterior queda como .bak por si el archivo principal se daña.
+function escribirJsonSeguro(archivo, datos) {
+  const tmp = `${archivo}.${process.pid}.tmp`;
+  const fd = fs.openSync(tmp, "w");
   try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-  } catch {
-    return {};
+    fs.writeSync(fd, JSON.stringify(datos, null, 2));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (fs.existsSync(archivo)) {
+    try { fs.copyFileSync(archivo, `${archivo}.bak`); } catch (e) { console.error(`[ERROR] no se pudo copiar ${path.basename(archivo)} a .bak: ${e.message}`); }
+  }
+  fs.renameSync(tmp, archivo);
+}
+// Si el archivo está dañado NO devuelve {} (eso borraría todo al guardar):
+// guarda el dañado aparte, usa la copia .bak y, si tampoco sirve, falla a propósito.
+function leerJsonSeguro(archivo, vacio = {}) {
+  if (!fs.existsSync(archivo)) return vacio;
+  try {
+    return JSON.parse(fs.readFileSync(archivo, "utf8"));
+  } catch (e) {
+    console.error(`[ERROR] ${path.basename(archivo)} está dañado (${e.message}). Se usa la copia .bak.`);
+    try { fs.copyFileSync(archivo, `${archivo}.danado-${Date.now()}`); } catch (_) {}
+    const bak = `${archivo}.bak`;
+    if (fs.existsSync(bak)) {
+      const datos = JSON.parse(fs.readFileSync(bak, "utf8"));
+      fs.copyFileSync(bak, archivo);
+      return datos;
+    }
+    throw new Error(`${path.basename(archivo)} está dañado y no hay copia: no se guarda nada para no perder datos.`);
   }
 }
 
+// ---------- Almacenamiento simple en archivo JSON ----------
+function leerDatos() {
+  return leerJsonSeguro(DATA_FILE);
+}
+
 function guardarDatos(datos) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(datos, null, 2));
+  escribirJsonSeguro(DATA_FILE, datos);
 }
 
 // ---------- Códigos de activación ----------
@@ -834,16 +866,11 @@ function guardarDatos(datos) {
 const CODIGOS_FILE = path.join(DATA_DIR, "codigos.json");
 
 function leerCodigos() {
-  if (!fs.existsSync(CODIGOS_FILE)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(CODIGOS_FILE, "utf8"));
-  } catch {
-    return {};
-  }
+  return leerJsonSeguro(CODIGOS_FILE);
 }
 
 function guardarCodigos(codigos) {
-  fs.writeFileSync(CODIGOS_FILE, JSON.stringify(codigos, null, 2));
+  escribirJsonSeguro(CODIGOS_FILE, codigos);
 }
 
 // ---------- Login mágico de dueños (sin contraseña) ----------
@@ -852,15 +879,10 @@ function guardarCodigos(codigos) {
 // abrirse, muestra todos los negocios cuyo campo "email" coincide.
 const TOKENS_FILE = path.join(DATA_DIR, "tokens.json");
 function leerTokens() {
-  if (!fs.existsSync(TOKENS_FILE)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(TOKENS_FILE, "utf8"));
-  } catch {
-    return {};
-  }
+  return leerJsonSeguro(TOKENS_FILE);
 }
 function guardarTokens(tokens) {
-  fs.writeFileSync(TOKENS_FILE, JSON.stringify(tokens, null, 2));
+  escribirJsonSeguro(TOKENS_FILE, tokens);
 }
 function generarToken() {
   const chars = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -878,11 +900,10 @@ function generarToken() {
 //                             nunca se envía al navegador.
 const PEDIDOS_FILE = path.join(DATA_DIR, "pedidos.json");
 function leerPedidos() {
-  if (!fs.existsSync(PEDIDOS_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(PEDIDOS_FILE, "utf8")); } catch { return {}; }
+  return leerJsonSeguro(PEDIDOS_FILE);
 }
 function guardarPedidos(pedidos) {
-  fs.writeFileSync(PEDIDOS_FILE, JSON.stringify(pedidos, null, 2));
+  escribirJsonSeguro(PEDIDOS_FILE, pedidos);
 }
 
 // Genera la firma de integridad que exige Wompi: SHA256 de
@@ -903,18 +924,16 @@ const CLIENTES_FILE = path.join(DATA_DIR, "clientes.json");
 const SESIONES_FILE = path.join(DATA_DIR, "sesiones-clientes.json");
 
 function leerClientes() {
-  if (!fs.existsSync(CLIENTES_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(CLIENTES_FILE, "utf8")); } catch { return {}; }
+  return leerJsonSeguro(CLIENTES_FILE);
 }
 function guardarClientes(clientes) {
-  fs.writeFileSync(CLIENTES_FILE, JSON.stringify(clientes, null, 2));
+  escribirJsonSeguro(CLIENTES_FILE, clientes);
 }
 function leerSesionesClientes() {
-  if (!fs.existsSync(SESIONES_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(SESIONES_FILE, "utf8")); } catch { return {}; }
+  return leerJsonSeguro(SESIONES_FILE);
 }
 function guardarSesionesClientes(sesiones) {
-  fs.writeFileSync(SESIONES_FILE, JSON.stringify(sesiones, null, 2));
+  escribirJsonSeguro(SESIONES_FILE, sesiones);
 }
 
 // Hashea la contraseña con scrypt (nativo de Node, no necesita librerías externas
@@ -944,6 +963,9 @@ function verificarPassword(password, salt, hashGuardado) {
 function tieneClaveConfigurada(negocio) {
   return !!(negocio && (negocio.claveAcceso || negocio.claveAccesoHash));
 }
+// Aciertos recientes de clave de negocio (solo en memoria, nunca la clave).
+const PIMIENTA_CLAVES = crypto.randomBytes(32);
+const clavesRecientes = new Map();
 function claveNegocioValida(negocio, slug, intento) {
   if (!intento || !negocio) return false;
   // Un link de acceso temporal (generado por el propio servidor para correos
@@ -954,7 +976,18 @@ function claveNegocioValida(negocio, slug, intento) {
     return !!(entrada && entrada.slug === slug && new Date(entrada.expiraEl) > new Date());
   }
   if (negocio.claveAccesoHash && negocio.claveAccesoSalt) {
-    return verificarPassword(intento, negocio.claveAccesoSalt, negocio.claveAccesoHash);
+    // Verificar la clave es lento a propósito (~60 ms). El panel pregunta cada
+    // pocos segundos, así que un acierto se recuerda 10 minutos en memoria.
+    // Incluye la huella guardada: si el dueño cambia la clave, deja de valer.
+    const marca = crypto.createHmac("sha256", PIMIENTA_CLAVES).update(`${slug}\0${negocio.claveAccesoHash}\0${intento}`).digest("hex");
+    const hasta = clavesRecientes.get(marca);
+    if (hasta && hasta > Date.now()) return true;
+    const valida = verificarPassword(intento, negocio.claveAccesoSalt, negocio.claveAccesoHash);
+    if (valida) {
+      if (clavesRecientes.size >= 5000) clavesRecientes.clear();
+      clavesRecientes.set(marca, Date.now() + 10 * 60 * 1000);
+    }
+    return valida;
   }
   // Cuenta vieja, todavía con la clave en texto plano.
   if (negocio.claveAcceso && intento === negocio.claveAcceso) {
@@ -981,11 +1014,10 @@ function hashClaveNegocio(claveTextoPlano) {
 // lugar un token temporal de un solo propósito, independiente de la clave real.
 const TOKENS_ACCESO_NEGOCIO_FILE = path.join(DATA_DIR, "tokens-acceso-negocio.json");
 function leerTokensAccesoNegocio() {
-  if (!fs.existsSync(TOKENS_ACCESO_NEGOCIO_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(TOKENS_ACCESO_NEGOCIO_FILE, "utf8")); } catch { return {}; }
+  return leerJsonSeguro(TOKENS_ACCESO_NEGOCIO_FILE);
 }
 function guardarTokensAccesoNegocio(tokens) {
-  fs.writeFileSync(TOKENS_ACCESO_NEGOCIO_FILE, JSON.stringify(tokens, null, 2));
+  escribirJsonSeguro(TOKENS_ACCESO_NEGOCIO_FILE, tokens);
 }
 function generarLinkAccesoNegocio(slug, diasValidez = 7) {
   const tokens = leerTokensAccesoNegocio();
@@ -5857,7 +5889,7 @@ app.get("/auditoria", limitarIntentosAdmin, (req, res) => {
   }
   let registros = [];
   try {
-    if (fs.existsSync(AUDITORIA_GLOBAL_FILE)) registros = JSON.parse(fs.readFileSync(AUDITORIA_GLOBAL_FILE, "utf8"));
+    if (fs.existsSync(AUDITORIA_GLOBAL_FILE)) registros = leerJsonSeguro(AUDITORIA_GLOBAL_FILE, []);
   } catch {
     registros = [];
   }
@@ -5911,7 +5943,17 @@ app.get("/respaldo", limitarIntentosAdmin, (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.status(401).send("No autorizado. Agrega ?key=TU_CLAVE a la URL.");
   }
-  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "restaurantes.json", "comandas.json"];
+  const respaldo = armarRespaldo();
+  const nombreArchivo = `respaldo-tapin-${new Date().toISOString().slice(0, 10)}.json`;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${nombreArchivo}"`);
+  res.send(JSON.stringify(respaldo, null, 2));
+});
+
+// Todo lo que hay que guardar para poder reconstruir Tapin. Las comandas ya
+// no están en un solo archivo (una por negocio), pero aquí salen juntas como antes.
+function armarRespaldo() {
+  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "tokens-acceso-negocio.json", "restaurantes.json", "auditoria-global.json"];
   const respaldo = { generadoEl: new Date().toISOString() };
   for (const archivo of archivos) {
     const ruta = path.join(DATA_DIR, archivo);
@@ -5921,11 +5963,13 @@ app.get("/respaldo", limitarIntentosAdmin, (req, res) => {
       respaldo[archivo] = { errorLeyendo: err.message };
     }
   }
-  const nombreArchivo = `respaldo-tapin-${new Date().toISOString().slice(0, 10)}.json`;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="${nombreArchivo}"`);
-  res.send(JSON.stringify(respaldo, null, 2));
-});
+  try {
+    respaldo["comandas.json"] = pedidosRestaurante.todasLasComandas();
+  } catch (err) {
+    respaldo["comandas.json"] = { errorLeyendo: err.message };
+  }
+  return respaldo;
+}
 
 // Igual que /respaldo, pero te lo manda por correo en vez de descargarlo —
 // pensado para programarlo en cron-job.org una vez a la semana, así el
@@ -5939,16 +5983,7 @@ app.get("/respaldo-correo", limitarIntentosAdmin, async (req, res) => {
   if (!destino) {
     return res.status(400).send("Falta a quién mandarlo — agrega &a=tu@correo.com o configura ADMIN_EMAIL/EMAIL_USER en Render.");
   }
-  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "restaurantes.json", "comandas.json"];
-  const respaldo = { generadoEl: new Date().toISOString() };
-  for (const archivo of archivos) {
-    const ruta = path.join(DATA_DIR, archivo);
-    try {
-      respaldo[archivo] = fs.existsSync(ruta) ? JSON.parse(fs.readFileSync(ruta, "utf8")) : null;
-    } catch (err) {
-      respaldo[archivo] = { errorLeyendo: err.message };
-    }
-  }
+  const respaldo = armarRespaldo();
   const contenido = Buffer.from(JSON.stringify(respaldo, null, 2), "utf8");
   const nombreArchivo = `respaldo-tapin-${new Date().toISOString().slice(0, 10)}.json`;
   const resultado = await enviarEmail(
@@ -8718,7 +8753,7 @@ const AUDITORIA_GLOBAL_FILE = path.join(DATA_DIR, "auditoria-global.json");
 function registrarAuditoriaGlobal(accion, detalle, req) {
   let registros = [];
   try {
-    if (fs.existsSync(AUDITORIA_GLOBAL_FILE)) registros = JSON.parse(fs.readFileSync(AUDITORIA_GLOBAL_FILE, "utf8"));
+    if (fs.existsSync(AUDITORIA_GLOBAL_FILE)) registros = leerJsonSeguro(AUDITORIA_GLOBAL_FILE, []);
   } catch {
     registros = [];
   }
@@ -8730,7 +8765,7 @@ function registrarAuditoriaGlobal(accion, detalle, req) {
     fechaLegible: new Date().toLocaleString("es-CO", { timeZone: "America/Bogota" }),
   });
   if (registros.length > 5000) registros = registros.slice(-5000); // no crece sin control
-  fs.writeFileSync(AUDITORIA_GLOBAL_FILE, JSON.stringify(registros, null, 2));
+  escribirJsonSeguro(AUDITORIA_GLOBAL_FILE, registros);
 }
 
 // Página donde el dueño de un negocio Pro registra su tarjeta una sola vez,
@@ -9092,7 +9127,8 @@ app.get("/privacidad", (req, res) => {
           <h2>1. ¿Qué datos recogemos?</h2>
           <ul>
             <li><b>De los negocios:</b> nombre del negocio, correo electrónico, dirección, categoría, enlace de reseñas de Google, y datos de facturación procesados por nuestro proveedor de pagos (Wompi).</li>
-            <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario.</li>
+            <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario o hacer un pedido.</li>
+            <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador).</li>
             <li><b>De usuarios registrados (clientes con cuenta):</b> nombre, correo, y contraseña (guardada de forma cifrada, nunca en texto plano).</li>
           </ul>
 
@@ -9106,7 +9142,7 @@ app.get("/privacidad", (req, res) => {
           </ul>
 
           <h2>3. ¿Con quién compartimos tus datos?</h2>
-          <p>No vendemos ni compartimos tus datos personales con terceros para fines de mercadeo. Compartimos información únicamente con proveedores necesarios para operar el servicio: Wompi (pagos), y proveedores de infraestructura (hosting de correo y servidores). Estos proveedores solo acceden a lo estrictamente necesario para prestar su servicio.</p>
+          <p>No vendemos ni compartimos tus datos personales con terceros para fines de mercadeo. Compartimos información únicamente con proveedores necesarios para operar el servicio: los procesadores de pago (Wompi y, en los pedidos de restaurantes, el que el negocio haya conectado), y proveedores de infraestructura (hosting de correo y servidores). Estos proveedores solo acceden a lo estrictamente necesario para prestar su servicio.</p>
 
           <h2>4. ¿Cómo protegemos tus datos?</h2>
           <p>Los datos se almacenan en servidores con acceso restringido. Las contraseñas se guardan cifradas. Las transacciones de pago se procesan directamente por Wompi — Tapin nunca almacena números de tarjeta completos.</p>
@@ -9115,7 +9151,7 @@ app.get("/privacidad", (req, res) => {
           <p>Como titular de tus datos, tienes derecho a conocer, actualizar, rectificar y solicitar la eliminación de tus datos personales, así como a revocar la autorización otorgada para su tratamiento. Para ejercer estos derechos, escríbenos al correo de soporte indicado en la página de contacto.</p>
 
           <h2>6. Retención de datos</h2>
-          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
+          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
 
           <h2>7. Cambios a esta política</h2>
           <p>Podemos actualizar esta política ocasionalmente. Los cambios importantes se notificarán a través de nuestros canales habituales.</p>
