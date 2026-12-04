@@ -29,6 +29,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const lectorMenu = require("./lector-menu");
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -43,11 +44,14 @@ const MINUTOS_PAGO = 15; // tiempo para completar cada intento de pago
 const MAX_INTENTOS_PAGO = 10;
 const GENERAL = "general"; // no choca: los códigos de mesa son hexadecimales
 const MAX_PRODUCTOS = 300;
-const MAX_IMPORTAR = 100; // por vez, para no pasar el límite de tamaño de Express
+const MAX_IMPORTAR = 300; // por vez (= MAX_PRODUCTOS); esa ruta tiene su propio límite de tamaño
+const MAX_LECTURAS_DIA = 25; // lecturas de fotos/PDF por negocio al día (cada una cuesta)
 const MAX_CERRADAS = 1000; // comandas terminadas que se guardan por negocio
 const MAX_NUEVAS_POR_MESA = 10; // freno a pedidos falsos
 
 module.exports = function montarRestaurante(app, deps) {
+  // Aquí y no arriba: las funciones sueltas (leerMenuPegado, leerPrecioCOP) se pueden usar sin Express.
+  const express = require("express");
   const {
     DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
@@ -140,6 +144,21 @@ module.exports = function montarRestaurante(app, deps) {
     }
   })();
   const comandasDe = (slug) => leerConCache(archivoComandas(slug))?.datos || null;
+
+  // ---------- Fotos de los platos ----------
+  // Una carpeta por negocio (nombre por huella: nunca sale del DATA_DIR) y un JPEG
+  // por producto. La versión va en el nombre, así el navegador las guarda un año.
+  const FOTOS_DIR = path.join(DATA_DIR, "fotos-menu");
+  const MAX_FOTO = 600 * 1024;
+  const carpetaFotos = (slug) => path.join(FOTOS_DIR, crypto.createHash("sha256").update(String(slug)).digest("hex").slice(0, 24));
+  const archivoFoto = (slug, id, v) => path.join(carpetaFotos(slug), `${id}-${v}.jpg`);
+  const urlFoto = (slug, p) => (p.foto ? `/foto-menu/${encodeURIComponent(slug)}/${p.id}-${p.foto}.jpg` : "");
+  const borrarFoto = (slug, p) => {
+    if (p && p.foto) { try { fs.unlinkSync(archivoFoto(slug, p.id, p.foto)); } catch (_) { /* ya no estaba */ } }
+  };
+  // Lo que ve el cliente de cada producto.
+  const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
+    ({ id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
@@ -230,7 +249,14 @@ module.exports = function montarRestaurante(app, deps) {
     for (let i = 13; i >= 0; i--) dias.push(diaDe(new Date(ahora.getTime() - i * 864e5)));
     const porDia = new Map(dias.map((d) => [d, { ventas: 0, pedidos: 0 }]));
     const hace30 = ahora.getTime() - 30 * 864e5;
+    const hace90 = ahora.getTime() - 90 * 864e5;
     const productos = new Map(), horas = Array(24).fill(0), mesas = new Map(), pagos = new Map();
+    // Días de la semana (0 = lunes) y "momento" día+hora, con 90 días para que
+    // cada día de la semana tenga varias semanas detrás y no dependa de una sola.
+    const diaSemanaDe = (f) => (["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(f.toLocaleDateString("en-US", { timeZone: zona, weekday: "short" })));
+    const semanaDias = Array.from({ length: 7 }, () => ({ pedidos: 0, ventas: 0 }));
+    const fechasPorDiaSemana = Array.from({ length: 7 }, () => new Set());
+    const momentos = new Map();
     let ventas30 = 0, pedidos30 = 0, cancelados30 = 0;
     for (const o of ordenes) {
       const f = new Date(o.creadaEl);
@@ -238,6 +264,16 @@ module.exports = function montarRestaurante(app, deps) {
       const cancelado = o.estado === "cancelado";
       const d = porDia.get(diaDe(f));
       if (d && !cancelado) { d.ventas += o.total || 0; d.pedidos += 1; }
+      if (!cancelado && f.getTime() >= hace90) {
+        const ds = diaSemanaDe(f);
+        if (ds >= 0) {
+          semanaDias[ds].pedidos += 1;
+          semanaDias[ds].ventas += o.total || 0;
+          fechasPorDiaSemana[ds].add(diaDe(f));
+          const k = `${ds}-${horaDe(f)}`;
+          momentos.set(k, (momentos.get(k) || 0) + 1);
+        }
+      }
       if (f.getTime() < hace30) continue;
       if (cancelado) { cancelados30 += 1; continue; }
       ventas30 += o.total || 0;
@@ -267,6 +303,11 @@ module.exports = function montarRestaurante(app, deps) {
       porCobrar: ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.pagoPrueba && o.total > 0).length,
       productos: [...productos.values()].sort((a, b) => b.cantidad - a.cantidad || b.ventas - a.ventas).slice(0, 5),
       horas, mesas: ordenar(mesas).slice(0, 5), pagos: ordenar(pagos),
+      // Promedio por cada vez que hubo ese día con ventas: un viernes con 3
+      // semanas de datos no le gana a un sábado solo por tener más semanas.
+      diasSemana: semanaDias.map((x, i) => ({ ...x, veces: fechasPorDiaSemana[i].size })),
+      momentoPico: [...momentos].map(([k, n]) => ({ dia: Number(k.split("-")[0]), hora: Number(k.split("-")[1]), n }))
+        .sort((a, b) => b.n - a.n)[0] || null,
       total: ordenes.length,
     };
   }
@@ -811,8 +852,7 @@ module.exports = function montarRestaurante(app, deps) {
       proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
       medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
       pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
-      productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
-        ({ id, categoria, nombre, descripcion, precio, disponible })),
+      productos: paraCliente(req.params.slug, rest),
     }));
   });
 
@@ -851,7 +891,11 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
-      .m-producto>div:first-child{min-width:0;overflow-wrap:anywhere;}
+      .m-producto>div:first-child,.m-producto.con-foto>div:nth-child(2){min-width:0;overflow-wrap:anywhere;}
+      .m-producto.con-foto>div:nth-child(2){flex:1;}
+      .m-foto{width:84px;height:84px;object-fit:cover;border-radius:12px;flex:none;align-self:flex-start;background:rgba(0,0,0,.05);}
+      .r-agotado .m-foto{filter:grayscale(1);opacity:.6;}
+      @media(max-width:380px){.m-foto{width:68px;height:68px;}}
       .m-producto h3,.m-linea h3{font-family:inherit;font-size:1.05rem;margin:0 0 3px;}
       .m-producto .r-suave{margin:0 0 8px;line-height:1.4;}
       .r-precio{font-weight:800;white-space:nowrap;font-size:1.03rem;}
@@ -861,6 +905,9 @@ module.exports = function montarRestaurante(app, deps) {
       .r-cant button{width:44px;height:44px;padding:0;font-size:1.3rem;border-radius:50%;}
       .r-agotado{opacity:.62;}
       .m-etiqueta{border:1px solid var(--r-borde);border-radius:99px;padding:5px 11px;font-size:.78rem;font-weight:700;flex:none;}
+      .m-previa{border:2px solid ${MARCA.oro};}
+      .m-previa-botones{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;}
+      .m-previa-botones .r-btn{width:auto;margin:0;}
       .m-privacidad{font-size:.8rem;margin:6px 0 12px;}
       .m-privacidad a{color:inherit;}
       .m-total{display:flex;justify-content:space-between;align-items:baseline;font-size:1.35rem;font-weight:800;border-top:1px dashed var(--r-borde);padding-top:14px;margin-top:4px;}
@@ -919,7 +966,9 @@ module.exports = function montarRestaurante(app, deps) {
         <p id="aviso-ok" class="m-aviso-ok" role="status"></p>
       </div></header>
       <main class="content">
-        ${datos.demo ? `<div class="r-caja"><b>Demostración.</b> Haz un pedido de prueba: no se envía ni se cobra nada. <a href="/#menus">Volver a Tapin</a></div>` : ""}
+        ${datos.vistaPrevia ? `<div class="r-caja m-previa"><b>Vista previa de tu menú.</b> Así lo ven tus clientes. Revisa nombres, precios, descripciones y que cada producto esté en su categoría. Puedes probar un pedido: no se envía nada.
+          <div class="m-previa-botones">${datos.porRevisar ? `<form method="POST" action="${escaparHtml(datos.revisado)}" style="margin:0;"><button type="submit" class="r-btn">✓ Está bien, ya lo revisé</button></form>` : ""}<a class="r-btn claro" href="${escaparHtml(datos.volver)}">Corregir en mi panel</a></div></div>`
+          : datos.demo ? `<div class="r-caja"><b>Demostración.</b> Haz un pedido de prueba: no se envía ni se cobra nada. <a href="/#menus">Volver a Tapin</a></div>` : ""}
         <div id="cerrado" class="r-caja" hidden>En este momento no estamos recibiendo pedidos por aquí. Acércate a la caja.</div>
         ${datos.mesas ? `<div class="r-caja"><label><b>¿En qué mesa estás?</b><select class="r-campo" id="mesa-elegida" autocomplete="off" style="margin-bottom:0;">
           <option value="">Elige tu mesa</option>${datos.mesas.map((x) => `<option value="${escaparHtml(x)}">${escaparHtml(x)}</option>`).join("")}
@@ -1769,7 +1818,15 @@ module.exports = function montarRestaurante(app, deps) {
     const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
     const producto = (p) => `
       <details class="r-caja">
-        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <div class="p-foto">
+          ${p.foto ? `<img class="p-foto-img" src="${e(urlFoto(slug, p))}" alt="Foto de ${e(p.nombre)}" width="96" height="96">` : `<div class="p-foto-img p-foto-vacia" aria-hidden="true">🍽️</div>`}
+          <div>
+            <label class="r-btn claro p-foto-btn">📷 ${p.foto ? "Cambiar foto" : "Agregar foto"}<input type="file" accept="image/*" class="imp-oculto" data-subir-foto="${url(`/producto/${p.id}/foto`)}"></label>
+            ${p.foto ? `<form method="POST" action="${url(`/producto/${p.id}/foto/quitar`)}" style="display:inline;"><button type="submit" class="r-btn claro">Quitar foto</button></form>` : ""}
+            <p class="r-suave p-foto-estado" role="status">${p.foto ? "" : "Con foto, el plato se antoja más."}</p>
+          </div>
+        </div>
         <form method="POST" action="${url("/producto")}" style="margin-top:14px;">
           <input type="hidden" name="id" value="${e(p.id)}">${campos(p)}
           <button type="submit" class="r-btn">Guardar cambios</button>
@@ -1810,8 +1867,8 @@ module.exports = function montarRestaurante(app, deps) {
     const estadoSistema = (x, disponible) => {
       const dato = rest[x];
       const usable = dato && conexion(slug, rest, x);
-      const nombre = !dato ? (disponible ? "Conectar" : "No disponible") : !usable ? "Reconectar" : !dato.activo ? "Apagado" : dato.ambiente === "test" ? "En prueba" : "Conectado";
-      return `<span class="cobro-estado${usable && dato.activo ? " si" : ""}">${nombre}</span>`;
+      const nombre = !dato ? (disponible ? "Conectar" : "Muy pronto") : !usable ? "Reconectar" : !dato.activo ? "Apagado" : dato.ambiente === "test" ? "En prueba" : "Conectado";
+      return `<span class="cobro-estado${usable && dato.activo ? " si" : !dato && !disponible ? " pronto" : ""}">${nombre}</span>`;
     };
     const controlSistema = (x, detalle) => {
       const dato = rest[x];
@@ -1865,6 +1922,21 @@ module.exports = function montarRestaurante(app, deps) {
     const barrasHoras = n.horas.slice(desde, hasta + 1).map((c, i) => `
       <div class="n-hora${desde + i === pico.h && c ? " pico" : ""}" title="${desde + i}:00 · ${c} ${c === 1 ? "pedido" : "pedidos"}">
         <i style="height:${c ? Math.max(6, Math.round((c / maxHora) * 100)) : 2}%"></i><span>${(desde + i) % 3 === 0 ? desde + i : ""}</span></div>`).join("");
+    // Días de la semana: promedio de pedidos en cada día en que hubo ventas.
+    const NOMBRES_DIA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+    const promDia = n.diasSemana.map((x, i) => ({ i, prom: x.veces ? x.pedidos / x.veces : 0, ...x }));
+    const mejorDia = promDia.reduce((a, b) => (b.prom > a.prom ? b : a), { prom: 0, i: -1 });
+    const peorDia = promDia.filter((x) => x.veces).reduce((a, b) => (b.prom < a.prom ? b : a), { prom: Infinity, i: -1 });
+    const maxProm = Math.max(1e-9, mejorDia.prom);
+    const barrasSemana = promDia.map((x) => `
+      <div class="n-hora${x.i === mejorDia.i && x.prom ? " pico" : ""}" title="${NOMBRES_DIA[x.i]} · ${x.prom ? (Math.round(x.prom * 10) / 10).toLocaleString("es-CO") : 0} pedidos en promedio">
+        <i style="height:${x.prom ? Math.max(6, Math.round((x.prom / maxProm) * 100)) : 2}%"></i><span>${NOMBRES_DIA[x.i].slice(0, 3)}</span></div>`).join("");
+    const semanasConDatos = Math.max(0, ...n.diasSemana.map((x) => x.veces));
+    const notaDias = !mejorDia.prom ? "Últimos 90 días"
+      : semanasConDatos < 2 ? `Por ahora el ${NOMBRES_DIA[mejorDia.i]}. Con más semanas de pedidos será más preciso.`
+        : `Tu día más fuerte es el ${NOMBRES_DIA[mejorDia.i]}${peorDia.i >= 0 && peorDia.i !== mejorDia.i ? `; el más flojo, el ${NOMBRES_DIA[peorDia.i]}` : ""}`;
+    const momento = n.momentoPico && n.momentoPico.n >= 2
+      ? `El momento con más pedidos es el ${NOMBRES_DIA[n.momentoPico.dia]} a las ${n.momentoPico.hora}:00. Ten todo listo un rato antes.` : "";
     const pasos = [
       [rest.productos.length > 0, "Sube tu menú", "#menu"],
       [rest.mesas.length > 0, "Crea tus mesas y sus QR", "#mesas"],
@@ -1901,6 +1973,9 @@ module.exports = function montarRestaurante(app, deps) {
             ${n.productos.length ? lista(n.productos.map((p) => ({ nombre: p.nombre, n: p.cantidad, ventas: p.ventas })), (f) => `${f.n} · ${pesos(f.ventas)}`) : `<p class="r-suave">Sin ventas todavía.</p>`}</div>
           <div class="r-caja"><b>Horas con más pedidos</b><p class="r-suave n-nota">${pico.c ? `Tu hora pico es a las ${pico.h}:00` : "Últimos 30 días"}</p>
             <div class="n-horas" role="img" aria-label="Pedidos por hora">${barrasHoras}</div></div>
+          <div class="r-caja"><b>Días más concurridos</b><p class="r-suave n-nota">${e(notaDias)}</p>
+            <div class="n-horas n-semana" role="img" aria-label="Pedidos promedio por día de la semana">${barrasSemana}</div>
+            ${momento ? `<p class="n-momento">${e(momento)}</p>` : ""}</div>
           <div class="r-caja"><b>Mesas con más pedidos</b><p class="r-suave n-nota">Últimos 30 días</p>
             ${n.mesas.length ? lista(n.mesas, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
           <div class="r-caja"><b>Cómo pagan</b><p class="r-suave n-nota">Últimos 30 días</p>
@@ -1936,6 +2011,8 @@ module.exports = function montarRestaurante(app, deps) {
       .n-pista i{display:block;height:100%;border-radius:9px;background:${MARCA.verdeOscuro};}
       html.tapin-dark .n-pista i{background:#ffdc7a;}
       .n-horas{display:flex;align-items:flex-end;gap:3px;height:120px;}
+      .n-semana{gap:8px;}
+      .n-momento{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--r-tenue);font-size:.86rem;font-weight:600;}
       .n-hora{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0;}
       .n-hora i{display:block;width:100%;border-radius:4px 4px 1px 1px;background:var(--r-tenue);border:1px solid var(--r-borde);}
       .n-hora.pico i{background:${MARCA.oro};border-color:${MARCA.oro};}
@@ -1986,12 +2063,41 @@ module.exports = function montarRestaurante(app, deps) {
       .imp-fila .r-campo{margin-bottom:8px;}
       .imp-fila.revisar{border:2px solid ${MARCA.oro};}
       .r-nota-imp{font-weight:700;}
+      .imp-fila .r-fila .r-btn{margin-left:6px;white-space:nowrap;flex:none;}
+      .p-foto{display:flex;gap:14px;align-items:center;margin-top:14px;}
+      .p-foto-img{width:96px;height:96px;object-fit:cover;border-radius:12px;flex:none;background:var(--r-tenue);}
+      .p-foto-vacia{display:flex;align-items:center;justify-content:center;font-size:2rem;}
+      .p-foto-btn{cursor:pointer;margin:0 6px 6px 0;}
+      .p-foto-btn:focus-within{outline:2px solid ${MARCA.verde};outline-offset:2px;}
+      .p-foto-estado{margin:4px 0 0;font-size:.84rem;}
+      .p-foto-estado.mal{color:#b3261e;font-weight:700;}
+      .imp-archivo{border:2px dashed var(--r-borde);border-radius:14px;padding:16px;margin:14px 0 6px;}
+      .imp-archivo p{margin:0 0 8px;}
+      .imp-elegir{display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin:4px 0 8px;}
+      .imp-oculto{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;}
+      .imp-oculto:focus-visible + .imp-consejo{outline:2px solid ${MARCA.verde};}
+      .imp-consejo{font-size:.84rem;}
+      .imp-estado{border-radius:10px;padding:12px 14px;margin-top:8px;font-weight:600;background:var(--r-tenue);}
+      .imp-estado.leyendo::before{content:"";display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:imp-gira 0.8s linear infinite;}
+      .imp-estado.mal{background:#fdecea;color:#8a1c12;}
+      .imp-estado.bien{border-left:4px solid ${MARCA.verde};}
+      html.tapin-dark .imp-estado.mal{background:#4a1a15;color:#ffd9d3;}
+      @keyframes imp-gira{to{transform:rotate(360deg);}}
+      @media(prefers-reduced-motion:reduce){.imp-estado.leyendo::before{animation:none;}}
+      .imp-o{display:flex;align-items:center;gap:10px;color:var(--r-suave);font-size:.84rem;margin:14px 0 4px;}
+      .imp-o::before,.imp-o::after{content:"";flex:1;height:1px;background:var(--r-borde);}
+      .imp-revisar{border-left:5px solid ${MARCA.oro};}
+      .imp-revisar p{margin:0 0 8px;}
+      .imp-revisar-botones{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
       .cobro>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;min-height:48px;}
       .cobro>summary::-webkit-details-marker{display:none;}
       .cobro[open]>summary{margin-bottom:14px;}
       .cobro small{display:block;color:var(--r-suave);font-size:.84rem;margin-top:2px;}
       .cobro-estado{flex:none;max-width:45%;text-align:center;border-radius:99px;padding:9px 15px;font-size:.84rem;font-weight:800;background:${MARCA.verdeOscuro};color:#fff;}
       .cobro-estado.si{background:var(--r-tenue);color:var(--r-texto);}
+      .cobro-estado.pronto,html.tapin-dark .cobro-estado.pronto{background:transparent;border:1px dashed var(--r-borde);color:var(--r-suave);}
+      .cobro-aviso{border-left:5px solid ${MARCA.oro};}
+      .cobro-aviso p{margin:0 0 6px;}
       html.tapin-dark .cobro-estado:not(.si){background:#ffdc7a;color:#062e1e;}
       .cobro .r-caja{box-shadow:none;}
       @media(max-width:560px){.imp-fila{grid-template-columns:1fr;}}
@@ -2128,8 +2234,26 @@ ${seccionResumen}
         <section class="p-seccion" id="menu" data-seccion>
         <h2>Menú</h2>
         <p class="r-suave">Sube todo de una vez o agrega productos. Abre una categoría para editarla.</p>
+        ${rest.menuPorRevisar && rest.productos.length ? `
+        <div class="r-caja imp-revisar" role="status">
+          <p><b>Revisa tu menú como lo verán tus clientes.</b></p>
+          <p class="r-suave">Lo subiste hace poco. Ábrelo y comprueba nombres, precios y categorías antes de compartirlo. Si algo está mal, corrígelo abajo.</p>
+          <div class="imp-revisar-botones">
+            <a class="r-btn" href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú</a>
+            <form method="POST" action="${url("/menu-revisado")}" style="margin:0;"><button type="submit" class="r-btn claro">Ya lo revisé, está bien</button></form>
+          </div>
+        </div>` : rest.productos.length ? `<p class="r-suave"><a href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú como lo ven mis clientes →</a></p>` : ""}
         <details class="r-caja" id="importar"${rest.productos.length ? "" : " open"}>
           <summary><b>Subir todo el menú</b></summary>
+          <div class="imp-archivo">
+            <p><b>Con fotos, PDF o Word</b></p>
+            <p class="r-suave">Toma fotos de tu carta (una por página) o sube el PDF o el Word. Leemos los productos y precios, y tú revisas todo antes de guardar.</p>
+            <label class="r-btn imp-elegir" for="imp-archivos">📷 Tomar fotos o elegir archivos</label>
+            <input type="file" id="imp-archivos" class="imp-oculto" multiple accept="image/*,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain">
+            <p class="r-suave imp-consejo">Para que se lea bien: buena luz, la carta de frente y completa, sin reflejos ni dedos encima.</p>
+            <div id="imp-estado" class="imp-estado" role="status" aria-live="polite" hidden></div>
+          </div>
+          <p class="imp-o"><span>o pega el texto</span></p>
           <p class="r-suave">Pega tu menú desde WhatsApp, Word, un PDF o Excel. Pon cada categoría en una línea y cada producto con su precio en otra. Podrás revisarlo antes de guardar.</p>
           <label>Tu menú<textarea class="r-campo" id="imp-texto" rows="9" maxlength="40000" placeholder="Bebidas&#10;Capuchino - Con leche cremada $8.500&#10;Limonada 7.000&#10;&#10;Para comer&#10;Sándwich de pollo 18.500"></textarea></label>
           <p class="r-suave">Desde Excel, copia las columnas así: Categoría, Nombre, Descripción y Precio. Si un producto ya existe con la misma categoría y nombre, se actualizará su precio.</p>
@@ -2176,6 +2300,7 @@ ${seccionResumen}
         <section class="p-seccion" id="pagos" data-seccion>
         <h2>Cobros</h2>
         <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
+        ${!CLAVE_PAGOS ? `<div class="r-caja cobro-aviso" role="status"><p><b>Los pagos en línea se activan muy pronto.</b></p><p class="r-suave">Tapin está terminando de activarlos. Mientras tanto, tus clientes pueden pagar en la caja o por transferencia (más abajo, en “Los confirma tu equipo”). No tienes que hacer nada: cuando estén listos, aquí podrás conectar tu cuenta.</p></div>` : ""}
         <h3 class="p-sub">Se confirman automáticamente</h3>
         <p class="r-suave">Conecta el sistema que ya usa tu negocio. Puedes conectar varios, pero solo uno cobra a la vez.</p>
 
@@ -2222,7 +2347,7 @@ ${seccionResumen}
 
         <details class="r-caja cobro"${w ? " open" : ""}>
           <summary><span><b>Wompi</b><small>Pago en línea</small></span>
-            <span class="cobro-estado${w && w.activo && cred ? " si" : ""}">${!CLAVE_PAGOS ? "No disponible" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
+            <span class="cobro-estado${w && w.activo && cred ? " si" : !CLAVE_PAGOS ? " pronto" : ""}">${!CLAVE_PAGOS ? "Muy pronto" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
         ${!CLAVE_PAGOS ? `<div class="r-caja"><p>Los pagos en línea todavía no están disponibles. Por ahora, cobra en la caja.</p></div>` : `
         <div class="r-caja">
           <p>El cliente paga con Wompi y el dinero entra a <b>tu cuenta de Wompi</b>. Tapin no recibe tu dinero. Wompi te cobra sus tarifas.</p>
@@ -2356,7 +2481,7 @@ ${seccionResumen}
       <script>${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 (${clientePanel.toString()})(${jsonScript({
-        guardar: urlPanel(req, "/importar"), maximo: MAX_IMPORTAR,
+        guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), maximo: MAX_IMPORTAR,
         inicial: "en-vivo",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
       })});
@@ -2629,7 +2754,7 @@ ${leerMenuPegado.toString()}
 
   // Guarda la lista ya revisada por el dueño: todo o nada. Si un producto ya
   // existe (misma categoría y nombre), actualiza su precio y conserva lo demás.
-  app.post(`${rutaPanel}/importar`, exigirDueno, (req, res) => {
+  app.post(`${rutaPanel}/importar`, exigirDueno, express.json({ limit: "1mb" }), (req, res) => {
     const lista = req.body && req.body.productos;
     if (!Array.isArray(lista) || !lista.length || lista.length > MAX_IMPORTAR) {
       return res.status(400).json({ error: `Puedes guardar entre 1 y ${MAX_IMPORTAR} productos a la vez.` });
@@ -2658,8 +2783,129 @@ ${leerMenuPegado.toString()}
     if (nuevos && rest.productos.length > MAX_PRODUCTOS) {
       return res.status(400).json({ error: `El menú no puede tener más de ${MAX_PRODUCTOS} productos.` });
     }
+    // Hasta que el dueño confirme que lo vio como lo verán sus clientes, el
+    // panel le recuerda revisarlo.
+    rest.menuPorRevisar = ahoraIso();
+    anotar(rest, quienPanel(req), `Subió el menú: ${nuevos} ${nuevos === 1 ? "producto nuevo" : "productos nuevos"}, ${actualizados} ${actualizados === 1 ? "actualizado" : "actualizados"}`);
     guardarRestaurante(req.params.slug, rest);
     res.json({ nuevos, actualizados });
+  });
+
+  // ---------- Leer el menú desde fotos, PDF o Word ----------
+  // No guarda nada: devuelve la lista para que el dueño la revise en pantalla
+  // y la guarde con /importar. Cada lectura con IA cuesta, así que hay un tope
+  // diario por negocio (en memoria; se reinicia con el servidor, lo cual está bien).
+  const lecturasHoy = new Map(); // slug -> { dia, n }
+  app.post(`${rutaPanel}/leer-menu`, exigirDueno, express.json({ limit: "30mb" }), async (req, res) => {
+    const { slug } = req.params;
+    const archivos = req.body && Array.isArray(req.body.archivos) ? req.body.archivos : null;
+    if (!archivos || !archivos.length) return res.status(400).json({ error: "Elige al menos una foto o un archivo del menú." });
+    if (archivos.length > 10) return res.status(400).json({ error: "Sube máximo 10 fotos o archivos a la vez." });
+    const { partes, error } = lectorMenu.prepararArchivos(archivos);
+    if (error) return res.status(400).json({ error });
+
+    // Sin la IA configurada: Word y texto con el lector simple; fotos y PDF no.
+    if (!lectorMenu.disponible()) {
+      if (partes.some((p) => p.clase !== "texto")) {
+        return res.status(503).json({ error: "Leer fotos y PDF todavía no está activo. Mientras tanto, copia el texto del menú y pégalo en el cuadro de arriba, o sube el Word (.docx)." });
+      }
+      const productos = leerMenuPegado(partes.map((p) => p.texto).join("\n\n"));
+      if (!productos.length) return res.status(422).json({ error: "No encontramos productos con precio en ese archivo. Revisa que cada producto tenga su precio en la misma línea." });
+      return res.json({ productos, problema: "", simple: true });
+    }
+
+    const dia = new Date().toISOString().slice(0, 10);
+    const cuenta = lecturasHoy.get(slug);
+    const n = cuenta && cuenta.dia === dia ? cuenta.n : 0;
+    if (n >= MAX_LECTURAS_DIA) {
+      return res.status(429).json({ error: `Ya leímos ${MAX_LECTURAS_DIA} menús hoy para tu negocio. Mañana puedes leer más; mientras tanto, puedes pegar el texto.` });
+    }
+    lecturasHoy.set(slug, { dia, n: n + 1 });
+    const r = await lectorMenu.leerConIA(partes);
+    if (r.error) {
+      // Si falló el servicio (y no la foto), esa lectura no cuenta para el límite del día.
+      if (!r.mejorarFoto) lecturasHoy.set(slug, { dia, n });
+      return res.status(422).json({ error: r.error, mejorarFoto: !!r.mejorarFoto });
+    }
+    res.json({ productos: r.productos, problema: r.problema || "", recortado: !!r.recortado });
+  });
+
+  // El dueño confirma que ya vio su menú como lo verán sus clientes.
+  app.post(`${rutaPanel}/menu-revisado`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    if (rest.menuPorRevisar) {
+      delete rest.menuPorRevisar;
+      anotar(rest, quienPanel(req), "Revisó el menú como lo ven los clientes");
+      guardarRestaurante(req.params.slug, rest);
+    }
+    res.redirect(303, urlPanel(req, "") + "#menu");
+  });
+
+  // Vista previa del menú para el dueño, aunque la atención esté cerrada.
+  // Es la misma página del cliente en modo demostración: nada se envía.
+  app.get(`${rutaPanel}/ver-menu`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    res.send(paginaMesa(req.negocio.nombre, "Vista previa", {
+      // base sin la clave: también se usa para guardar el carrito en el navegador.
+      demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
+      revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
+      abierto: true, entrega: rest.entrega, cobro: rest.cobro, enLinea: EN_LINEA, pagos: PAGOS,
+      productos: paraCliente(req.params.slug, rest),
+    }));
+  });
+
+  // Foto de un plato. Solo se sirve si el producto todavía la tiene.
+  app.get("/foto-menu/:slug/:archivo", (req, res) => {
+    const m = /^([A-Za-z0-9_-]{1,40})-([a-f0-9]{16})\.jpg$/.exec(req.params.archivo);
+    const rest = m && propio(todosRestaurantes(), req.params.slug);
+    const p = rest && rest.productos.find((x) => x.id === m[1] && x.foto === m[2]);
+    if (!p) return res.status(404).type("text/plain").send("No encontrada");
+    res.set({ "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Type": "image/jpeg" });
+    res.sendFile(archivoFoto(req.params.slug, p.id, p.foto), (err) => {
+      if (err && !res.headersSent) res.status(404).type("text/plain").send("No encontrada");
+    });
+  });
+
+  // El celular del dueño achica la foto a JPEG antes de enviarla; aquí se revisa otra vez.
+  app.post(`${rutaPanel}/producto/:id/foto`, exigirDueno, express.json({ limit: "1mb" }), (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const p = rest.productos.find((x) => x.id === req.params.id);
+    if (!p) return res.status(404).json({ error: "Ese producto ya no existe. Recarga la página." });
+    let buf;
+    try { buf = Buffer.from(String((req.body && req.body.datos) || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
+    if (buf.length < 500 || !(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) {
+      return res.status(400).json({ error: "Esa foto no se pudo abrir. Tómala de nuevo." });
+    }
+    if (buf.length > MAX_FOTO) return res.status(400).json({ error: "La foto es muy pesada. Tómala de nuevo." });
+    const v = aleatorio(8);
+    try {
+      fs.mkdirSync(carpetaFotos(slug), { recursive: true });
+      const tmp = archivoFoto(slug, p.id, v) + ".tmp";
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, archivoFoto(slug, p.id, v));
+    } catch (err) {
+      console.error(`[fotos] no se pudo guardar la foto de ${slug}: ${err.message}`);
+      return res.status(500).json({ error: "No se pudo guardar la foto. Inténtalo de nuevo." });
+    }
+    const vieja = { id: p.id, foto: p.foto };
+    p.foto = v;
+    guardarRestaurante(slug, rest);
+    borrarFoto(slug, vieja);
+    res.json({ foto: urlFoto(slug, p) });
+  });
+
+  app.post(`${rutaPanel}/producto/:id/foto/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const p = rest.productos.find((x) => x.id === req.params.id);
+    if (p && p.foto) {
+      const vieja = { id: p.id, foto: p.foto };
+      delete p.foto;
+      guardarRestaurante(slug, rest);
+      borrarFoto(slug, vieja);
+    }
+    res.redirect(303, urlPanel(req) + "#menu");
   });
 
   app.post(`${rutaPanel}/producto`, exigirDueno, (req, res) => {
@@ -2692,8 +2938,10 @@ ${leerMenuPegado.toString()}
 
   app.post(`${rutaPanel}/producto/:id/borrar`, exigirDueno, (req, res) => {
     const rest = leerRestaurante(req.params.slug);
+    const borrado = rest.productos.find((p) => p.id === req.params.id);
     rest.productos = rest.productos.filter((p) => p.id !== req.params.id);
     guardarRestaurante(req.params.slug, rest);
+    borrarFoto(req.params.slug, borrado);
     res.redirect(303, urlPanel(req) + "#menu");
   });
 
@@ -3044,7 +3292,18 @@ function clienteMesa(D) {
       titulo.id = "cat-" + i;
       vista.append(titulo);
       for (const p of D.productos.filter((x) => x.categoria === cat)) {
-        const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado"));
+        const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado") + (p.foto ? " con-foto" : ""));
+        if (p.foto) {
+          const img = crear("img", "m-foto");
+          img.src = p.foto;
+          img.alt = "Foto de " + p.nombre;
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.width = 84;
+          img.height = 84;
+          img.onerror = () => img.remove(); // si falla, el plato se ve igual que sin foto
+          caja.append(img);
+        }
         const info = crear("div");
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
@@ -3997,11 +4256,13 @@ function clientePanel(D) {
     const veces = new Map();
     for (const f of filas) veces.set(clave(f.p), (veces.get(clave(f.p)) || 0) + 1);
     let pendientes = 0;
-    for (const { p, caja, nota } of filas) {
+    for (const { p, caja, nota, ok } of filas) {
       let problema = "";
       if (!p.nombre.trim() || !p.categoria.trim()) problema = "Falta el nombre o la categoría";
       else if (leerPrecioCOP(p.precio) === null) problema = p.aviso || "Escribe un precio válido";
       else if (veces.get(clave(p)) > 1) problema = "Está repetido";
+      else if (p.aviso) problema = p.aviso; // la lectura automática no estaba segura
+      ok.hidden = !(p.aviso && problema === p.aviso && leerPrecioCOP(p.precio) !== null);
       const actual = actuales.get(clave(p));
       const precio = leerPrecioCOP(p.precio);
       nota.textContent = problema || (!actual ? "Nuevo: $" + precio.toLocaleString("es-CO")
@@ -4018,7 +4279,11 @@ function clientePanel(D) {
   function agregarFila(producto) {
     const p = { ...producto, precio: producto.precio === null ? "" : String(producto.precio) };
     const caja = crear("div", "imp-fila");
-    const fila = { p, caja, nota: crear("span", "r-nota-imp") };
+    const ok = crear("button", "r-btn", "Está bien");
+    ok.type = "button";
+    ok.hidden = true;
+    const fila = { p, caja, ok, nota: crear("span", "r-nota-imp") };
+    ok.onclick = () => { p.aviso = ""; revisar(); };
     const cabeza = crear("div", "r-fila");
     const quitar = crear("button", "r-btn claro", "Quitar");
     quitar.type = "button";
@@ -4027,7 +4292,7 @@ function clientePanel(D) {
       caja.remove();
       revisar();
     };
-    cabeza.append(fila.nota, quitar);
+    cabeza.append(fila.nota, ok, quitar);
     caja.append(cabeza);
     for (const [campo, titulo, maximo] of [["nombre", "Nombre", 80], ["precio", "Precio en COP (75.5 = $75.500)", 14], ["categoria", "Categoría", 40], ["descripcion", "Descripción", 200]]) {
       const etiqueta = crear("label", "", titulo);
@@ -4037,7 +4302,7 @@ function clientePanel(D) {
       if (campo === "precio") entrada.inputMode = "decimal";
       entrada.oninput = () => {
         p[campo] = entrada.value.trim();
-        if (campo === "precio") p.nota = ""; // ya lo corrigió una persona
+        if (campo === "precio" || campo === "nombre") { p.nota = ""; p.aviso = ""; } // ya lo corrigió una persona
         revisar();
       };
       etiqueta.append(entrada);
@@ -4046,15 +4311,117 @@ function clientePanel(D) {
     filas.push(fila);
     $("imp-filas").append(caja);
   }
-  $("imp-leer").onclick = () => {
-    const productos = leerMenuPegado($("imp-texto").value);
-    if (!productos.length) return error("No encontramos productos. Pon cada producto con su precio en una línea.");
+  function mostrarLista(productos) {
     filas = [];
     $("imp-filas").replaceChildren();
     productos.forEach(agregarFila);
     $("imp-revision").hidden = false;
     revisar();
     $("imp-resumen").focus();
+  }
+  $("imp-leer").onclick = () => {
+    const productos = leerMenuPegado($("imp-texto").value);
+    if (!productos.length) return error("No encontramos productos. Pon cada producto con su precio en una línea.");
+    mostrarLista(productos);
+  };
+
+  // ---- Fotos, PDF o Word del menú ----
+  const estado = (msg, tipo) => {
+    const caja = $("imp-estado");
+    caja.textContent = msg || "";
+    caja.hidden = !msg;
+    caja.className = "imp-estado" + (tipo ? " " + tipo : "");
+  };
+  const leerComo = (archivo, modo) => new Promise((ok, mal) => {
+    const lector = new FileReader();
+    lector.onload = () => ok(lector.result);
+    lector.onerror = () => mal(new Error("leer"));
+    if (modo === "url") lector.readAsDataURL(archivo); else lector.readAsArrayBuffer(archivo);
+  });
+  // Las fotos del celular pesan mucho: se achican a JPEG (lado mayor 2000 px) antes de enviarlas.
+  async function prepararFoto(archivo) {
+    const datos = await leerComo(archivo, "url");
+    const img = await new Promise((ok, mal) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => mal(new Error("foto"));
+      i.src = datos;
+    });
+    const ancho = img.naturalWidth, alto = img.naturalHeight;
+    if (Math.max(ancho, alto) < 700) throw new Error("pequena");
+    const escala = Math.min(1, 2000 / Math.max(ancho, alto));
+    const lienzo = document.createElement("canvas");
+    lienzo.width = Math.round(ancho * escala);
+    lienzo.height = Math.round(alto * escala);
+    const ctx = lienzo.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+    ctx.drawImage(img, 0, 0, lienzo.width, lienzo.height);
+    // Solo se frenan fotos que de verdad no sirven: casi sin contraste (en blanco,
+    // tapadas o quemadas por el flash) o casi negras. Un menú escaneado pasa.
+    const muestra = ctx.getImageData(0, 0, lienzo.width, lienzo.height).data;
+    let suma = 0, suma2 = 0, n = 0;
+    for (let k = 0; k < muestra.length; k += 4 * 97) {
+      const v = (muestra[k] + muestra[k + 1] + muestra[k + 2]) / 3;
+      suma += v; suma2 += v * v; n++;
+    }
+    const brillo = n ? suma / n : 128;
+    const contraste = n ? Math.sqrt(Math.max(0, suma2 / n - brillo * brillo)) : 50;
+    if (brillo < 30 && contraste < 20) throw new Error("oscura");
+    if (contraste < 6) throw new Error("blanca");
+    return lienzo.toDataURL("image/jpeg", 0.85).split(",")[1];
+  }
+  const aBase64 = (buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let s = "";
+    for (let k = 0; k < bytes.length; k += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(k, k + 0x8000));
+    return btoa(s);
+  };
+  const CONSEJO = "Toma la foto de frente, con buena luz, sin reflejos y que se vea todo el texto.";
+  $("imp-archivos").onchange = async () => {
+    const elegidos = [...$("imp-archivos").files];
+    $("imp-archivos").value = "";
+    if (!elegidos.length) return;
+    error("");
+    if (elegidos.length > 10) return estado("Sube máximo 10 archivos a la vez.", "mal");
+    const archivos = [];
+    estado("Preparando " + (elegidos.length === 1 ? "el archivo" : elegidos.length + " archivos") + "…");
+    for (const a of elegidos) {
+      try {
+        if ((a.type || "").startsWith("image/")) archivos.push({ nombre: a.name, datos: await prepararFoto(a) });
+        else {
+          if (a.size > 20 * 1024 * 1024) return estado("“" + a.name + "” es muy pesado (máximo 20 MB).", "mal");
+          archivos.push({ nombre: a.name, datos: aBase64(await leerComo(a)) });
+        }
+      } catch (err) {
+        const m = err && err.message;
+        return estado(m === "pequena" ? "La foto “" + a.name + "” es muy pequeña para leer los precios. Tómala más de cerca. " + CONSEJO
+          : m === "oscura" ? "La foto “" + a.name + "” está muy oscura. Tómala con más luz. " + CONSEJO
+            : m === "blanca" ? "La foto “" + a.name + "” no deja ver ningún texto (salió en blanco, tapada o con reflejo). " + CONSEJO
+              : "No pudimos abrir “" + a.name + "”. Si es una foto, tómala de nuevo. También puedes subir el PDF o el Word.", "mal");
+      }
+    }
+    estado("Leyendo tu menú… puede tardar hasta un minuto. No cierres esta página.", "leyendo");
+    $("imp-archivos").disabled = true;
+    try {
+      const r = await fetch(D.leer, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archivos }) });
+      const tipo = r.headers.get("content-type") || "";
+      const datos = tipo.includes("json") ? await r.json() : {};
+      if (!r.ok || !Array.isArray(datos.productos)) {
+        return estado(datos.error || "No pudimos leer el menú. Vuelve a entrar a tu panel e inténtalo de nuevo.", "mal");
+      }
+      const dudosos = datos.productos.filter((x) => x.aviso || x.precio === null).length;
+      estado("Encontramos " + datos.productos.length + (datos.productos.length === 1 ? " producto" : " productos") + ". "
+        + (datos.simple ? "" : "La lectura automática puede equivocarse: revisa cada nombre y precio antes de guardar. ")
+        + (dudosos ? dudosos + (dudosos === 1 ? " quedó marcado" : " quedaron marcados") + " para que los revises. " : "")
+        + (datos.recortado ? "El menú era muy largo: sube el resto después de guardar. " : "")
+        + (datos.problema ? datos.problema : ""), "bien");
+      mostrarLista(datos.productos);
+    } catch (_) {
+      estado("No hay conexión. Inténtalo de nuevo cuando tengas internet.", "mal");
+    } finally {
+      $("imp-archivos").disabled = false;
+    }
   };
   $("imp-guardar").onclick = async () => {
     $("imp-guardar").disabled = true;
@@ -4074,6 +4441,61 @@ function clientePanel(D) {
     }
     $("imp-guardar").disabled = false;
   };
+
+  // ---- Foto de cada plato: se achica a JPEG de 900 px en el celular ----
+  async function fotoDePlato(archivo) {
+    const datos = await leerComo(archivo, "url");
+    const img = await new Promise((ok, mal) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => mal(new Error("foto"));
+      i.src = datos;
+    });
+    const lado = Math.max(img.naturalWidth, img.naturalHeight);
+    if (lado < 300) throw new Error("pequena");
+    const escala = Math.min(1, 900 / lado);
+    const lienzo = document.createElement("canvas");
+    lienzo.width = Math.round(img.naturalWidth * escala);
+    lienzo.height = Math.round(img.naturalHeight * escala);
+    const ctx = lienzo.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+    ctx.drawImage(img, 0, 0, lienzo.width, lienzo.height);
+    for (const calidad of [0.82, 0.7, 0.55]) {
+      const b64 = lienzo.toDataURL("image/jpeg", calidad).split(",")[1];
+      if (b64.length * 0.75 < 580 * 1024) return b64;
+    }
+    throw new Error("pesada");
+  }
+  for (const entrada of document.querySelectorAll("[data-subir-foto]")) {
+    entrada.onchange = async () => {
+      const archivo = entrada.files[0];
+      entrada.value = "";
+      if (!archivo) return;
+      const aviso = entrada.closest(".p-foto").querySelector(".p-foto-estado");
+      const decir = (msg, malo) => { aviso.textContent = msg; aviso.classList.toggle("mal", !!malo); };
+      decir("Subiendo la foto…");
+      entrada.disabled = true;
+      try {
+        const datos = await fotoDePlato(archivo);
+        const r = await fetch(entrada.dataset.subirFoto, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datos }) });
+        const tipo = r.headers.get("content-type") || "";
+        const resp = tipo.includes("json") ? await r.json() : {};
+        if (!r.ok) throw new Error(resp.error || "servidor");
+        decir("Foto guardada.");
+        history.replaceState(null, "", "#menu");
+        location.reload();
+      } catch (err) {
+        const m = err && err.message;
+        decir(m === "pequena" ? "La foto es muy pequeña. Tómala más de cerca."
+          : m === "foto" ? "No pudimos abrir esa foto. Prueba con otra."
+            : m === "pesada" ? "La foto es muy pesada. Prueba con otra."
+              : m === "Failed to fetch" ? "No hay conexión. Inténtalo de nuevo."
+                : m && m !== "servidor" ? m : "No se pudo guardar la foto. Inténtalo de nuevo.", true);
+        entrada.disabled = false;
+      }
+    };
+  }
 
   for (const f of document.querySelectorAll("[data-confirmar]")) {
     f.addEventListener("submit", (ev) => { if (!confirm(f.dataset.confirmar)) ev.preventDefault(); });
