@@ -58,26 +58,95 @@ module.exports = function montarRestaurante(app, deps) {
   const ESTILO_SIDEBAR_NEGOCIO = deps.ESTILO_SIDEBAR_NEGOCIO || "";
 
   const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
-  const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json");
+  const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json"); // formato viejo: todos juntos
+  const COMANDAS_DIR = path.join(DATA_DIR, "comandas"); // ahora: un archivo por negocio
 
   // ---------- Almacenamiento ----------
-  // Si el archivo está dañado, esto lanza un error a propósito: devolver {}
-  // haría que el siguiente guardado borrara los menús de todos los negocios.
+  // Si el archivo está dañado NO se devuelve {} (el siguiente guardado borraría
+  // los datos de todos): se usa la copia .bak y, si tampoco sirve, se falla.
   function leerJson(archivo) {
     if (!fs.existsSync(archivo)) return {};
-    return JSON.parse(fs.readFileSync(archivo, "utf8"));
+    try {
+      return JSON.parse(fs.readFileSync(archivo, "utf8"));
+    } catch (e) {
+      console.error(`[ERROR] ${path.basename(archivo)} está dañado (${e.message}). Se usa la copia .bak.`);
+      try { fs.copyFileSync(archivo, `${archivo}.danado-${Date.now()}`); } catch (_) {}
+      const bak = `${archivo}.bak`;
+      if (!fs.existsSync(bak)) throw e;
+      const datos = JSON.parse(fs.readFileSync(bak, "utf8"));
+      fs.copyFileSync(bak, archivo);
+      return datos;
+    }
   }
-  // Escribe en un temporal y renombra, para no dejar un archivo a medias.
-  function guardarJson(archivo, contenido) {
-    const temporal = `${archivo}.tmp`;
-    fs.writeFileSync(temporal, JSON.stringify(contenido, null, 2));
+  // Temporal + forzar a disco + renombrar: un corte nunca deja el archivo a
+  // medias. La versión anterior queda como .bak.
+  function guardarJson(archivo, contenido, compacto = false) {
+    const temporal = `${archivo}.${process.pid}.tmp`;
+    const fd = fs.openSync(temporal, "w");
+    try {
+      fs.writeSync(fd, compacto ? JSON.stringify(contenido) : JSON.stringify(contenido, null, 2));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (fs.existsSync(archivo)) {
+      try { fs.copyFileSync(archivo, `${archivo}.bak`); } catch (e) { console.error(`[ERROR] sin .bak de ${path.basename(archivo)}: ${e.message}`); }
+    }
     fs.renameSync(temporal, archivo);
   }
+  // Copia en memoria: el sondeo cada pocos segundos ya no lee ni interpreta el
+  // archivo; solo mira su fecha y tamaño (casi gratis) y lo relee si cambió.
+  // Quien lee recibe una copia, para que un cambio a medias no quede en memoria.
+  const copia = (v) => JSON.parse(JSON.stringify(v));
+  const enMemoria = new Map(); // archivo -> { m, t, datos }
+  function leerConCache(archivo) {
+    let st;
+    try { st = fs.statSync(archivo); } catch { enMemoria.delete(archivo); return null; }
+    const c = enMemoria.get(archivo);
+    if (c && c.m === st.mtimeMs && c.t === st.size) return c.datos;
+    const datos = leerJson(archivo);
+    const st2 = fs.statSync(archivo); // pudo cambiar si se recuperó del .bak
+    enMemoria.set(archivo, { m: st2.mtimeMs, t: st2.size, datos });
+    return datos;
+  }
+  function guardarConCache(archivo, datos, compacto) {
+    guardarJson(archivo, datos, compacto);
+    const st = fs.statSync(archivo);
+    enMemoria.set(archivo, { m: st.mtimeMs, t: st.size, datos });
+  }
+  const todosRestaurantes = () => leerConCache(RESTAURANTES_FILE) || {};
+
+  // Nombre de archivo seguro y sin choques (mayúsculas, símbolos) para cada negocio.
+  const archivoComandas = (slug) =>
+    path.join(COMANDAS_DIR, `${String(slug).toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 60)}-${crypto.createHash("sha256").update(String(slug)).digest("hex").slice(0, 8)}.json`);
+  const negociosConComandas = new Set(); // para la revisión periódica de pagos
+  (function cargarComandas() {
+    fs.mkdirSync(COMANDAS_DIR, { recursive: true });
+    for (const nombre of fs.readdirSync(COMANDAS_DIR)) {
+      if (!nombre.endsWith(".json")) continue;
+      const x = leerConCache(path.join(COMANDAS_DIR, nombre));
+      if (x && typeof x.slug === "string" && x.datos) negociosConComandas.add(x.slug);
+    }
+    // Una sola vez: pasar el archivo viejo (todos juntos) a un archivo por negocio.
+    if (fs.existsSync(COMANDAS_FILE)) {
+      const viejo = leerJson(COMANDAS_FILE);
+      for (const [slug, datos] of Object.entries(viejo)) {
+        if (negociosConComandas.has(slug)) continue;
+        guardarConCache(archivoComandas(slug), { slug, datos }, true);
+        negociosConComandas.add(slug);
+      }
+      fs.renameSync(COMANDAS_FILE, `${COMANDAS_FILE}.migrado-${Date.now()}`);
+      console.log(`[comandas] ${Object.keys(viejo).length} negocios pasados a un archivo cada uno`);
+    }
+  })();
+  const comandasDe = (slug) => leerConCache(archivoComandas(slug))?.datos || null;
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
   function leerRestaurante(slug) {
-    return propio(leerJson(RESTAURANTES_FILE), slug) || {
+    const r = propio(todosRestaurantes(), slug);
+    if (r) return copia(r);
+    return {
       habilitado: false, // lo cambia solo el administrador de Tapin
       activo: false, // lo cambia el dueño
       soloMenu: false, // muestra el menú sin recibir pedidos (nunca junto con activo)
@@ -95,13 +164,11 @@ module.exports = function montarRestaurante(app, deps) {
     };
   }
   function guardarRestaurante(slug, rest) {
-    const todos = leerJson(RESTAURANTES_FILE);
-    todos[slug] = rest;
-    guardarJson(RESTAURANTES_FILE, todos);
+    guardarConCache(RESTAURANTES_FILE, { ...todosRestaurantes(), [slug]: copia(rest) });
   }
   function leerComandas(slug) {
-    const c = propio(leerJson(COMANDAS_FILE), slug);
-    return c || { ordenes: [], avisos: [] };
+    const c = comandasDe(slug);
+    return c ? copia(c) : { ordenes: [], avisos: [] };
   }
   // Una comanda sigue abierta hasta que se entrega Y se paga (o se cancela).
   // Si hay dinero por devolver, tampoco se cierra hasta que la caja lo confirme.
@@ -112,10 +179,40 @@ module.exports = function montarRestaurante(app, deps) {
       let quitadas = 0;
       datos.ordenes = datos.ordenes.filter((o) => abierta(o) || quitadas++ >= sobran);
     }
-    const todas = leerJson(COMANDAS_FILE);
-    todas[slug] = datos;
-    guardarJson(COMANDAS_FILE, todas);
+    borrarDatosViejos(datos);
+    const guardada = copia(datos);
+    guardarConCache(archivoComandas(slug), { slug, datos: guardada }, true);
+    negociosConComandas.add(slug);
   }
+  // Ley 1581: el nombre del cliente y sus notas solo sirven para atender el
+  // pedido. Pasados DIAS_DATOS_CLIENTE de un pedido cerrado se borran; quedan
+  // los productos y montos para las cuentas del negocio.
+  const DIAS_DATOS_CLIENTE = 30;
+  function borrarDatosViejos(datos) {
+    const limite = Date.now() - DIAS_DATOS_CLIENTE * 24 * 3600 * 1000;
+    let cambio = false;
+    for (const o of datos.ordenes || []) {
+      if (o.datosBorrados || abierta(o) || !(Date.parse(o.creadaEl) < limite)) continue;
+      o.nombre = "";
+      for (const it of o.items || []) if (it.nota) it.nota = "";
+      o.datosBorrados = true;
+      cambio = true;
+    }
+    return cambio;
+  }
+  // Aunque un negocio deje de recibir pedidos, sus nombres viejos se borran igual.
+  function revisarDatosViejos() {
+    for (const slug of negociosConComandas) {
+      try {
+        const datos = leerComandas(slug);
+        if (borrarDatosViejos(datos)) guardarComandas(slug, datos);
+      } catch (err) {
+        console.error(`[ERROR] borrando datos viejos de ${slug}: ${err.message}`);
+      }
+    }
+  }
+  setTimeout(revisarDatosViejos, 5000).unref();
+  setInterval(revisarDatosViejos, 6 * 3600 * 1000).unref();
 
   // ---------- Utilidades ----------
   const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -557,7 +654,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Aunque el cliente cierre la página y la cocina esté apagada.
   setInterval(() => {
     try {
-      for (const [slug, x] of Object.entries(leerJson(COMANDAS_FILE))) revisarPendientes(slug, x.ordenes || []);
+      for (const slug of negociosConComandas) revisarPendientes(slug, comandasDe(slug)?.ordenes || []);
     } catch (err) {
       console.error("[pagos] error en la revisión periódica:", err.message);
     }
@@ -764,6 +861,8 @@ module.exports = function montarRestaurante(app, deps) {
       .r-cant button{width:44px;height:44px;padding:0;font-size:1.3rem;border-radius:50%;}
       .r-agotado{opacity:.62;}
       .m-etiqueta{border:1px solid var(--r-borde);border-radius:99px;padding:5px 11px;font-size:.78rem;font-weight:700;flex:none;}
+      .m-privacidad{font-size:.8rem;margin:6px 0 12px;}
+      .m-privacidad a{color:inherit;}
       .m-total{display:flex;justify-content:space-between;align-items:baseline;font-size:1.35rem;font-weight:800;border-top:1px dashed var(--r-borde);padding-top:14px;margin-top:4px;}
       .m-pagos{border:0;padding:0;margin:8px 0;display:grid;gap:10px;min-width:0;}
       .m-pagos legend{font-family:'Playfair Display',Georgia,serif;font-size:1.35rem;font-weight:700;margin-bottom:12px;padding:0;}
@@ -834,6 +933,7 @@ module.exports = function montarRestaurante(app, deps) {
           <div id="lineas"></div>
           <div class="r-caja">
             <label><b>Tu nombre</b><input class="r-campo" id="nombre" maxlength="40" autocomplete="given-name" placeholder="Para llamarte cuando esté listo"></label>
+            <p class="r-suave m-privacidad">Tu nombre y tus notas solo se usan para atender este pedido y se borran a los ${DIAS_DATOS_CLIENTE} días. <a href="/privacidad#pedidos" target="_blank" rel="noopener">Privacidad</a></p>
             <div class="m-total"><span>Total</span><span id="total"></span></div>
           </div>
           <fieldset class="m-pagos" id="pagos"><legend>¿Cómo quieres pagar?</legend></fieldset>
@@ -1237,9 +1337,16 @@ module.exports = function montarRestaurante(app, deps) {
   const exigirMesero = exigirPersonal("mesero");
 
   // ---------- Activar un equipo con el PIN ----------
-  // Además del límite por IP, cada negocio se bloquea tras varios fallos
-  // seguidos, vengan de donde vengan.
-  const fallosPin = new Map(); // slug -> { n, hasta }
+  // Tras MAX_FALLOS_PIN fallos, se bloquea solo esa conexión (IP) en ese
+  // negocio: un extraño ya no puede dejar sin activar al equipo de verdad.
+  // Si llegan muchos fallos de muchas IP a la vez, se bloquea todo el negocio.
+  // (Con un PIN de 8 cifras, 30 intentos cada 15 minutos no alcanzan a adivinarlo.)
+  const MAX_FALLOS_NEGOCIO = 30;
+  const fallosPin = new Map(); // "slug|ip" o "slug" -> { n, hasta }
+  const olvidarFallosPin = (slug) => {
+    for (const k of fallosPin.keys()) if (k === slug || k.startsWith(`${slug}|`)) fallosPin.delete(k);
+  };
+  const fallosVigentes = (f, ahora) => (f && f.hasta > ahora ? f.n : 0);
   // Acepta el código del negocio (como sale en el panel), su enlace de Tapin
   // o el del equipo. Los códigos distinguen mayúsculas: prueba tal cual y en mayúsculas.
   function buscarCodigoNegocio(v) {
@@ -1324,8 +1431,11 @@ module.exports = function montarRestaurante(app, deps) {
     if (!rol) return fallar("Elige si este equipo es de cocina o de mesero.");
     if (!nombre) return fallar("Escribe quién usará este equipo.");
     const ahora = Date.now();
-    const bloqueo = fallosPin.get(slug);
-    if (bloqueo && bloqueo.hasta > ahora && bloqueo.n >= MAX_FALLOS_PIN) {
+    for (const [k, f] of fallosPin) if (f.hasta < ahora) fallosPin.delete(k);
+    const claveIp = `${slug}|${String(req.ip || "")}`;
+    const deIp = fallosVigentes(fallosPin.get(claveIp), ahora);
+    const delNegocio = fallosVigentes(fallosPin.get(slug), ahora);
+    if (deIp >= MAX_FALLOS_PIN || delNegocio >= MAX_FALLOS_NEGOCIO) {
       return fallar("La activación quedó bloqueada 15 minutos por varios PIN incorrectos. El dueño ya puede verlo en su panel.");
     }
     const rest = leerRestaurante(slug);
@@ -1335,16 +1445,19 @@ module.exports = function montarRestaurante(app, deps) {
     }
     const pin = texto(body.pin, 8);
     if (!/^[0-9]{8}$/.test(pin) || !iguales(huellaPin(pin, p.sal), p.huella)) {
-      const n = (bloqueo && bloqueo.hasta > ahora ? bloqueo.n : 0) + 1;
-      fallosPin.set(slug, { n, hasta: ahora + BLOQUEO_PIN });
-      if (n === MAX_FALLOS_PIN) {
-        anotar(rest, "Alerta", `${MAX_FALLOS_PIN} PIN de activación incorrectos seguidos (${aparatoDe(req.get("user-agent"))}). La activación se bloqueó 15 minutos.`);
+      fallosPin.set(claveIp, { n: deIp + 1, hasta: ahora + BLOQUEO_PIN });
+      fallosPin.set(slug, { n: delNegocio + 1, hasta: ahora + BLOQUEO_PIN });
+      let alerta = "";
+      if (deIp + 1 === MAX_FALLOS_PIN) alerta = `${MAX_FALLOS_PIN} PIN de activación incorrectos seguidos desde un mismo equipo (${aparatoDe(req.get("user-agent"))}). Ese equipo quedó bloqueado 15 minutos.`;
+      if (delNegocio + 1 === MAX_FALLOS_NEGOCIO) alerta = `${MAX_FALLOS_NEGOCIO} PIN de activación incorrectos en pocos minutos desde varios equipos. La activación se bloqueó 15 minutos para todos.`;
+      if (alerta) {
+        anotar(rest, "Alerta", alerta);
         rest.alertaEquipo = ahoraIso();
         guardarRestaurante(slug, rest);
       }
       return fallar("PIN de activación incorrecto.");
     }
-    fallosPin.delete(slug);
+    fallosPin.delete(claveIp);
     limpiarEquipos(rest);
     if (rest.dispositivos.length >= MAX_EQUIPOS) {
       return fallar(`Ya hay ${MAX_EQUIPOS} equipos activados. El dueño debe quitar alguno en su panel.`);
@@ -1535,6 +1648,12 @@ module.exports = function montarRestaurante(app, deps) {
       if (orden.estado === "cancelado") return res.status(409).json({ error: "Ese pedido fue cancelado." });
       orden.pagado = true;
       delete orden.pagoAnulado;
+    } else if (accion === "sinpagar") {
+      // El cliente se fue sin pagar: se cierra sin contarlo como venta y queda anotado.
+      if (orden.estado !== "entregado" || orden.pagado) return res.status(409).json({ error: "Solo se usa con pedidos entregados y sin pagar." });
+      if (estadoPago(orden) === "iniciado") return res.status(409).json({ error: "Hay un pago en línea en curso. Espera a que se confirme." });
+      orden.estado = "cancelado";
+      orden.sinPagar = true;
     } else if (accion === "devuelto") {
       if (!orden.devolver) return res.status(409).json({ error: "Ese pedido no tiene pagos por devolver." });
       orden.devuelto = (orden.devuelto || 0) + orden.devolver;
@@ -1558,7 +1677,7 @@ module.exports = function montarRestaurante(app, deps) {
     orden.actualizadaEl = new Date().toISOString();
     // Quién lo hizo, en el pedido y, si toca dinero, también en la actividad del panel.
     const quien = (req.quien && req.quien.nombre) || "Equipo";
-    const hecho = { pagar: "Marcó pagado", devuelto: "Registró la devolución", cancelar: "Canceló" }[accion]
+    const hecho = { pagar: "Marcó pagado", devuelto: "Registró la devolución", cancelar: "Canceló", sinpagar: "Anotó que se fueron sin pagar" }[accion]
       || `Pasó a "${orden.estado}"`;
     orden.historial = [...(orden.historial || []), { cuando: orden.actualizadaEl, quien, que: hecho }].slice(-20);
     guardarComandas(slug, comandas);
@@ -2626,7 +2745,7 @@ ${leerMenuPegado.toString()}
     delete rest.alertaEquipo;
     anotar(rest, quienPanel(req), habia ? "Cambió el PIN de activación" : "Creó el PIN de activación");
     guardarRestaurante(req.params.slug, rest);
-    fallosPin.delete(req.params.slug);
+    olvidarFallosPin(req.params.slug);
     res.send(pagina("PIN de activación", `.content{max-width:460px;}`, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
       <div class="content">
@@ -2682,11 +2801,19 @@ ${leerMenuPegado.toString()}
     const porCobrarDe = (os) => os.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado").reduce((s, o) => s + o.total, 0);
     const mas = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b);
 
+    const liberadas = comandas.liberadas || {};
+    const cuando = (o) => Date.parse(o.actualizadaEl || o.creadaEl);
     const tarjetas = mesas.map((m) => {
       const os = abiertas.filter((o) => codigoDe(o) === m.codigo);
       const av = avisos.filter((a) => codigoDe(a) === m.codigo);
-      const cerradas = ordenes.filter((o) => codigoDe(o) === m.codigo && o.estado === "entregado" && o.pagado &&
-        ahora - Date.parse(o.actualizadaEl || o.creadaEl) < 15 * 60 * 1000);
+      // Pedidos ya entregados y pagados que no se han "liberado" a mano.
+      const liberada = liberadas[m.codigo] ? Date.parse(liberadas[m.codigo]) : 0;
+      const cerradasTodas = ordenes.filter((o) => codigoDe(o) === m.codigo && o.estado === "entregado" && o.pagado && cuando(o) > liberada);
+      // Si pagaron antes de comer, al entregar todavía están sentados: la mesa sigue
+      // ocupada hasta que alguien la libere (o pasen 3 horas, por si nadie lo hace).
+      const comiendoPagado = cerradasTodas.filter((o) => (o.cobro || rest.cobro) === "antes" && ahora - cuando(o) < 3 * 3600 * 1000);
+      // Si pagaron al final, ya se van: "Pagada" un rato y luego libre.
+      const cerradas = cerradasTodas.filter((o) => (o.cobro || rest.cobro) !== "antes" && ahora - cuando(o) < 15 * 60 * 1000);
       const vivas = os.filter((o) => o.estado !== "cancelado");
       const con = (e) => vivas.filter((o) => o.estado === e);
       let estado = "libre", desde = null;
@@ -2697,15 +2824,17 @@ ${leerMenuPegado.toString()}
         for (const [e, est] of [["listo", "listo"], ["nuevo", "nuevo"], ["preparando", "preparando"]]) {
           if (con(e).length) { estado = est; desde = con(e).map((o) => o.actualizadaEl || o.creadaEl).reduce(mas); break; }
         }
-        if (estado === "libre" && vivas.some((o) => o.estado === "entregado" && !o.pagado)) {
+        const comiendo = [...vivas.filter((o) => o.estado === "entregado"), ...comiendoPagado];
+        if (estado === "libre" && (vivas.some((o) => o.estado === "entregado" && !o.pagado) || comiendoPagado.length)) {
           estado = "comiendo";
-          desde = vivas.filter((o) => o.estado === "entregado").map((o) => o.actualizadaEl || o.creadaEl).reduce(mas);
+          desde = comiendo.map((o) => o.actualizadaEl || o.creadaEl).reduce(mas);
         } else if (estado === "libre" && cerradas.length) {
           estado = "pagada";
           desde = cerradas.map((o) => o.actualizadaEl || o.creadaEl).reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b));
         }
       }
-      const clientes = [...new Set(vivas.map((o) => o.nombre).filter(Boolean))];
+      const enMesa = [...vivas, ...comiendoPagado];
+      const clientes = [...new Set(enMesa.map((o) => o.nombre).filter(Boolean))];
       const marcas = [];
       if (vivas.some((o) => o.cobro === "antes" && !o.pagado && !o.pagoPrueba)) marcas.push("Sin pagar");
       if (vivas.some((o) => estadoPago(o) === "iniciado")) marcas.push("Revisa el pago");
@@ -2713,10 +2842,12 @@ ${leerMenuPegado.toString()}
       return {
         codigo: m.codigo, nombre: m.nombre, estado, desde,
         ocupada: !["libre", "pagada"].includes(estado),
-        clientes, productos: vivas.reduce((s, o) => s + o.items.reduce((t, i) => t + i.cantidad, 0), 0),
-        total: vivas.reduce((s, o) => s + o.total, 0), porCobrar: porCobrarDe(vivas), marcas,
+        clientes, productos: enMesa.reduce((s, o) => s + o.items.reduce((t, i) => t + i.cantidad, 0), 0),
+        total: enMesa.reduce((s, o) => s + o.total, 0), porCobrar: porCobrarDe(vivas), marcas,
+        // Se puede liberar a mano cuando ya no queda nada pendiente en la mesa.
+        liberable: !vivas.length && !av.length && (comiendoPagado.length > 0 || cerradas.length > 0),
         avisos: av.map(({ mesaCodigo, ...a }) => a),
-        ordenes: os.map(publica),
+        ordenes: [...os, ...comiendoPagado].map(publica),
       };
     });
     // Lo más urgente primero; dentro de un estado, lo que lleva más tiempo esperando.
@@ -2759,10 +2890,27 @@ ${leerMenuPegado.toString()}
     accionOrden(req, res);
   });
   app.post(`${rutaPanel}/aviso/:id`, exigirDueno, atenderAviso);
+  // "Liberar mesa": ya se fueron. Lo pagado y entregado antes de este momento deja de ocuparla.
+  app.post(`${rutaPanel}/mesa/:codigo/liberar`, exigirDueno, (req, res) => {
+    const { slug, codigo } = req.params;
+    const rest = leerRestaurante(slug);
+    if (!(rest.mesas || []).some((m) => m.codigo === codigo)) return res.status(404).json({ error: "Mesa no encontrada." });
+    const comandas = leerComandas(slug);
+    const vigentes = new Set(rest.mesas.map((m) => m.codigo));
+    const liberadas = Object.fromEntries(Object.entries(comandas.liberadas || {}).filter(([k]) => vigentes.has(k)));
+    liberadas[codigo] = new Date().toISOString();
+    comandas.liberadas = liberadas;
+    guardarComandas(slug, comandas);
+    res.json({ ok: true });
+  });
 
   // Para mostrar u ocultar el acceso en el panel principal. Nunca lanza un
   // error: un archivo dañado aquí no debe tumbar el panel de reseñas.
   return {
+    // Para /respaldo: las comandas de todos los negocios, como antes en comandas.json.
+    todasLasComandas() {
+      return Object.fromEntries([...negociosConComandas].map((slug) => [slug, copia(comandasDe(slug) || {})]));
+    },
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
     },
@@ -3707,6 +3855,13 @@ function clienteEnVivo(D) {
         if (confirm(p)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
       }));
     }
+    if (o.estado === "entregado" && !o.pagado && o.pagoEstado !== "iniciado") {
+      acc.append(boton("Se fue sin pagar", "rojo", async () => {
+        if (confirm("¿El cliente del pedido #" + o.numero + " se fue sin pagar " + pesos(o.total) + "? Se cierra el pedido, no cuenta como venta y queda anotado.")) {
+          await enviar(ruta, { accion: "sinpagar" });
+        }
+      }));
+    }
     if (o.devolver) {
       caja.append(crear("div", "r-nota", "Devuelve " + pesos(o.devolver) + " en tu cuenta de " + (o.devolverEn || "pagos") + "."));
       acc.append(boton("Ya lo devolví", "claro", async () => {
@@ -3743,7 +3898,12 @@ function clienteEnVivo(D) {
       c.append(txt, boton("Ya lo atendimos", "", () => enviar("/aviso/" + encodeURIComponent(a.id), {})));
       partes.push(c);
     }
-    if (!t.ordenes.length) partes.push(crear("p", "r-suave", t.estado === "pagada" ? "Ya pagaron y se fueron. La mesa queda libre." : "Esta mesa no tiene pedidos abiertos."));
+    if (t.liberable) {
+      const lib = crear("div", "v-pie");
+      lib.append(crear("span", "", t.estado === "pagada" ? "Ya pagaron. Cuando se vayan, libera la mesa." : "Todo pagado y entregado. Cuando se vayan, libera la mesa."),
+        boton("Liberar mesa", "", () => enviar("/mesa/" + encodeURIComponent(t.codigo) + "/liberar", {})));
+      partes.push(lib);
+    } else if (!t.ordenes.length) partes.push(crear("p", "r-suave", "Esta mesa no tiene pedidos abiertos."));
     for (const o of t.ordenes) partes.push(pedido(o));
     const pendientes = t.ordenes.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado");
     if (t.porCobrar && pendientes.length > 1) {
