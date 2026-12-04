@@ -30,6 +30,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const lectorMenu = require("./lector-menu");
+const enlaceMenu = require("./enlace-menu");
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -156,6 +157,38 @@ module.exports = function montarRestaurante(app, deps) {
   const borrarFoto = (slug, p) => {
     if (p && p.foto) { try { fs.unlinkSync(archivoFoto(slug, p.id, p.foto)); } catch (_) { /* ya no estaba */ } }
   };
+  // Foto de una sección del menú (por ejemplo, la foto de pastas sobre "Pastas").
+  const huellaCat = (categoria) => crypto.createHash("sha256").update(String(categoria)).digest("hex").slice(0, 12);
+  const archivoFotoCat = (slug, categoria, v) => path.join(carpetaFotos(slug), `cat-${huellaCat(categoria)}-${v}.jpg`);
+  const fotosDeCategorias = (slug, rest) => {
+    const fotos = {};
+    const conProductos = new Set(rest.productos.map((p) => p.categoria));
+    for (const [cat, v] of Object.entries(rest.fotosCategoria || {})) {
+      if (conProductos.has(cat)) fotos[cat] = `/foto-menu/${encodeURIComponent(slug)}/cat-${huellaCat(cat)}-${v}.jpg`;
+    }
+    return fotos;
+  };
+  const borrarFotoCat = (slug, categoria, v) => {
+    if (v) { try { fs.unlinkSync(archivoFotoCat(slug, categoria, v)); } catch (_) { /* ya no estaba */ } }
+  };
+  // Revisa y guarda un JPEG que mandó el celular del dueño. Devuelve { v } o { error, estado }.
+  function guardarJpeg(slug, datos, ruta) {
+    let buf;
+    try { buf = Buffer.from(String(datos || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
+    if (buf.length < 500 || !(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) return { estado: 400, error: "Esa foto no se pudo abrir. Tómala de nuevo." };
+    if (buf.length > MAX_FOTO) return { estado: 400, error: "La foto es muy pesada. Tómala de nuevo." };
+    const v = aleatorio(8);
+    try {
+      fs.mkdirSync(carpetaFotos(slug), { recursive: true });
+      const destino = ruta(v);
+      fs.writeFileSync(destino + ".tmp", buf);
+      fs.renameSync(destino + ".tmp", destino);
+    } catch (err) {
+      console.error(`[fotos] no se pudo guardar una foto de ${slug}: ${err.message}`);
+      return { estado: 500, error: "No se pudo guardar la foto. Inténtalo de nuevo." };
+    }
+    return { v };
+  }
   // Lo que ve el cliente de cada producto.
   const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
     ({ id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
@@ -852,7 +885,7 @@ module.exports = function montarRestaurante(app, deps) {
       proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
       medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
       pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
-      productos: paraCliente(req.params.slug, rest),
+      productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
 
@@ -893,6 +926,7 @@ module.exports = function montarRestaurante(app, deps) {
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
       .m-producto>div:first-child,.m-producto.con-foto>div:nth-child(2){min-width:0;overflow-wrap:anywhere;}
       .m-producto.con-foto>div:nth-child(2){flex:1;}
+      .m-foto-cat{display:block;width:100%;aspect-ratio:16/9;max-height:170px;object-fit:cover;border-radius:16px;margin:0 0 12px;background:rgba(0,0,0,.05);}
       .m-foto{width:84px;height:84px;object-fit:cover;border-radius:12px;flex:none;align-self:flex-start;background:rgba(0,0,0,.05);}
       .r-agotado .m-foto{filter:grayscale(1);opacity:.6;}
       @media(max-width:380px){.m-foto{width:68px;height:68px;}}
@@ -1841,11 +1875,21 @@ module.exports = function montarRestaurante(app, deps) {
           </form>
         </div>
       </details>`;
+    const fotosCat = fotosDeCategorias(slug, rest);
     const productos = categorias.map((cat) => {
       const lista = rest.productos.filter((p) => p.categoria === cat);
+      const fc = Object.prototype.hasOwnProperty.call(fotosCat, cat) ? fotosCat[cat] : "";
       return `
       <details class="r-caja p-grupo" data-recordar="${e(cat)}">
-        <summary><b>${e(cat)}</b><span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span></summary>
+        <summary><b>${e(cat)}</b>${fc ? " 🖼️" : ""}<span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span></summary>
+        <div class="p-foto p-foto-seccion">
+          ${fc ? `<img class="p-foto-img p-foto-ancha" src="${e(fc)}" alt="Foto de la sección ${e(cat)}" width="160" height="90">` : `<div class="p-foto-img p-foto-vacia p-foto-ancha" aria-hidden="true">🖼️</div>`}
+          <div>
+            <label class="r-btn claro p-foto-btn">${fc ? "Cambiar foto de la sección" : "Agregar foto de la sección"}<input type="file" accept="image/*" class="imp-oculto" data-subir-foto="${url("/categoria-foto")}" data-categoria="${e(cat)}"></label>
+            ${fc ? `<form method="POST" action="${url("/categoria-foto/quitar")}" style="display:inline;"><input type="hidden" name="categoria" value="${e(cat)}"><button type="submit" class="r-btn claro">Quitar</button></form>` : ""}
+            <p class="r-suave p-foto-estado" role="status">${fc ? "" : "Sale arriba de la sección en el menú de tus clientes."}</p>
+          </div>
+        </div>
         ${lista.map(producto).join("")}
       </details>`;
     }).join("");
@@ -2066,6 +2110,15 @@ module.exports = function montarRestaurante(app, deps) {
       .imp-fila .r-fila .r-btn{margin-left:6px;white-space:nowrap;flex:none;}
       .p-foto{display:flex;gap:14px;align-items:center;margin-top:14px;}
       .p-foto-img{width:96px;height:96px;object-fit:cover;border-radius:12px;flex:none;background:var(--r-tenue);}
+      .imp-enlace{margin-top:12px;}
+      .imp-enlace label{display:block;margin-bottom:8px;}
+      .imp-foto{display:flex;align-items:center;gap:10px;grid-column:1/-1;margin:4px 0 10px;}
+      .imp-foto img{width:72px;height:72px;object-fit:cover;border-radius:10px;flex:none;}
+      .imp-foto span,.imp-foto b{flex:1;min-width:0;}
+      .imp-secciones>p{font-weight:700;margin:12px 0 4px;}
+      .p-foto-ancha{width:160px;height:90px;}
+      .p-foto-seccion{margin:4px 0 12px;}
+      @media(max-width:420px){.p-foto-ancha{width:110px;height:62px;}}
       .p-foto-vacia{display:flex;align-items:center;justify-content:center;font-size:2rem;}
       .p-foto-btn{cursor:pointer;margin:0 6px 6px 0;}
       .p-foto-btn:focus-within{outline:2px solid ${MARCA.verde};outline-offset:2px;}
@@ -2250,7 +2303,12 @@ ${seccionResumen}
             <p class="r-suave">Toma fotos de tu carta (una por página) o sube el PDF o el Word. Leemos los productos y precios, y tú revisas todo antes de guardar.</p>
             <label class="r-btn imp-elegir" for="imp-archivos">📷 Tomar fotos o elegir archivos</label>
             <input type="file" id="imp-archivos" class="imp-oculto" multiple accept="image/*,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain">
-            <p class="r-suave imp-consejo">Para que se lea bien: buena luz, la carta de frente y completa, sin reflejos ni dedos encima.</p>
+            <p class="r-suave imp-consejo">Para que se lea bien: buena luz, la carta de frente y completa, sin reflejos ni dedos encima. Si tu menú trae fotos de los platos, también las ponemos en cada plato.</p>
+            <div class="imp-enlace">
+              <label>O pega el enlace de tu menú<input class="r-campo" id="imp-url" type="url" inputmode="url" autocomplete="off" maxlength="2000" placeholder="https://… (PDF, Google Drive, Dropbox o tu página)"></label>
+              <button type="button" class="r-btn claro" id="imp-leer-enlace">Leer enlace</button>
+              <p class="r-suave imp-consejo">¿Tu menú está en Canva? Toca Compartir → Descargar → PDF y súbelo con el botón de arriba.</p>
+            </div>
             <div id="imp-estado" class="imp-estado" role="status" aria-live="polite" hidden></div>
           </div>
           <p class="imp-o"><span>o pega el texto</span></p>
@@ -2481,7 +2539,8 @@ ${seccionResumen}
       <script>${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 (${clientePanel.toString()})(${jsonScript({
-        guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), maximo: MAX_IMPORTAR,
+        guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), leerEnlace: urlPanel(req, "/leer-enlace"),
+        fotoProducto: urlPanel(req, "/producto/__ID__/foto"), fotoCategoria: urlPanel(req, "/categoria-foto"), maximo: MAX_IMPORTAR,
         inicial: "en-vivo",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
       })});
@@ -2765,6 +2824,7 @@ ${leerMenuPegado.toString()}
     const vistos = new Set();
     let nuevos = 0;
     let actualizados = 0;
+    const ids = []; // en el mismo orden de la lista, para subir después las fotos
     for (const [i, item] of lista.entries()) {
       const datos = datosProducto(item);
       if (!datos) return res.status(400).json({ error: `Revisa el producto ${i + 1}: necesita nombre, categoría y precio.` });
@@ -2774,9 +2834,12 @@ ${leerMenuPegado.toString()}
       if (actual) {
         actual.precio = datos.precio;
         if (datos.descripcion) actual.descripcion = datos.descripcion;
+        ids.push(actual.id);
         actualizados++;
       } else {
-        rest.productos.push({ id: aleatorio(6), disponible: true, ...datos });
+        const id = aleatorio(6);
+        rest.productos.push({ id, disponible: true, ...datos });
+        ids.push(id);
         nuevos++;
       }
     }
@@ -2788,7 +2851,7 @@ ${leerMenuPegado.toString()}
     rest.menuPorRevisar = ahoraIso();
     anotar(rest, quienPanel(req), `Subió el menú: ${nuevos} ${nuevos === 1 ? "producto nuevo" : "productos nuevos"}, ${actualizados} ${actualizados === 1 ? "actualizado" : "actualizados"}`);
     guardarRestaurante(req.params.slug, rest);
-    res.json({ nuevos, actualizados });
+    res.json({ nuevos, actualizados, ids });
   });
 
   // ---------- Leer el menú desde fotos, PDF o Word ----------
@@ -2803,14 +2866,43 @@ ${leerMenuPegado.toString()}
     if (archivos.length > 10) return res.status(400).json({ error: "Sube máximo 10 fotos o archivos a la vez." });
     const { partes, error } = lectorMenu.prepararArchivos(archivos);
     if (error) return res.status(400).json({ error });
+    await responderLectura(req, res, partes);
+  });
 
-    // Sin la IA configurada: Word y texto con el lector simple; fotos y PDF no.
+  // Lo mismo, desde un enlace (PDF, foto, Google Drive, Dropbox o página web).
+  // Solo el dueño puede usarlo, y con un tope diario aparte: el servidor sale a internet.
+  const enlacesHoy = new Map(); // slug -> { dia, n }
+  app.post(`${rutaPanel}/leer-enlace`, exigirDueno, async (req, res) => {
+    const { slug } = req.params;
+    const url = texto(req.body && req.body.url, 2000);
+    if (!url) return res.status(400).json({ error: "Pega el enlace de tu menú." });
+    const dia = new Date().toISOString().slice(0, 10);
+    const cuenta = enlacesHoy.get(slug);
+    const n = cuenta && cuenta.dia === dia ? cuenta.n : 0;
+    if (n >= 40) return res.status(429).json({ error: "Ya abrimos muchos enlaces hoy para tu negocio. Mañana puedes seguir, o sube el archivo." });
+    enlacesHoy.set(slug, { dia, n: n + 1 });
+    const r = await enlaceMenu.leerEnlace(url);
+    if (r.error) return res.status(422).json({ error: r.error, canva: !!r.canva });
+    let partes;
+    if (r.archivos) {
+      const listo = lectorMenu.prepararBuffers(r.archivos);
+      if (listo.error) return res.status(422).json({ error: listo.error });
+      partes = listo.partes;
+    } else {
+      partes = [{ clase: "texto", web: true, nombre: r.web.nombre, texto: r.web.texto, fotos: r.web.fotos }];
+    }
+    await responderLectura(req, res, partes);
+  });
+
+  async function responderLectura(req, res, partes) {
+    const { slug } = req.params;
+    // Sin la IA configurada: Word, texto y páginas web con el lector simple; fotos y PDF no.
     if (!lectorMenu.disponible()) {
       if (partes.some((p) => p.clase !== "texto")) {
         return res.status(503).json({ error: "Leer fotos y PDF todavía no está activo. Mientras tanto, copia el texto del menú y pégalo en el cuadro de arriba, o sube el Word (.docx)." });
       }
       const productos = leerMenuPegado(partes.map((p) => p.texto).join("\n\n"));
-      if (!productos.length) return res.status(422).json({ error: "No encontramos productos con precio en ese archivo. Revisa que cada producto tenga su precio en la misma línea." });
+      if (!productos.length) return res.status(422).json({ error: "No encontramos productos con precio. Revisa que cada producto tenga su precio en la misma línea." });
       return res.json({ productos, problema: "", simple: true });
     }
 
@@ -2827,8 +2919,8 @@ ${leerMenuPegado.toString()}
       if (!r.mejorarFoto) lecturasHoy.set(slug, { dia, n });
       return res.status(422).json({ error: r.error, mejorarFoto: !!r.mejorarFoto });
     }
-    res.json({ productos: r.productos, problema: r.problema || "", recortado: !!r.recortado });
-  });
+    res.json({ productos: r.productos, problema: r.problema || "", recortado: !!r.recortado, fotosCategoria: r.fotosCategoria || [], imagenes: r.imagenes || [] });
+  }
 
   // El dueño confirma que ya vio su menú como lo verán sus clientes.
   app.post(`${rutaPanel}/menu-revisado`, exigirDueno, (req, res) => {
@@ -2850,18 +2942,27 @@ ${leerMenuPegado.toString()}
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
       abierto: true, entrega: rest.entrega, cobro: rest.cobro, enLinea: EN_LINEA, pagos: PAGOS,
-      productos: paraCliente(req.params.slug, rest),
+      productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
 
   // Foto de un plato. Solo se sirve si el producto todavía la tiene.
   app.get("/foto-menu/:slug/:archivo", (req, res) => {
-    const m = /^([A-Za-z0-9_-]{1,40})-([a-f0-9]{16})\.jpg$/.exec(req.params.archivo);
-    const rest = m && propio(todosRestaurantes(), req.params.slug);
-    const p = rest && rest.productos.find((x) => x.id === m[1] && x.foto === m[2]);
-    if (!p) return res.status(404).type("text/plain").send("No encontrada");
+    const rest = propio(todosRestaurantes(), req.params.slug);
+    let archivo = null;
+    const m = rest && /^([A-Za-z0-9_-]{1,40})-([a-f0-9]{16})\.jpg$/.exec(req.params.archivo);
+    const mc = rest && /^cat-([a-f0-9]{12})-([a-f0-9]{16})\.jpg$/.exec(req.params.archivo);
+    if (mc) {
+      const conProductos = new Set(rest.productos.map((p) => p.categoria));
+      const cat = Object.keys(rest.fotosCategoria || {}).find((c) => huellaCat(c) === mc[1] && rest.fotosCategoria[c] === mc[2] && conProductos.has(c));
+      if (cat !== undefined) archivo = archivoFotoCat(req.params.slug, cat, mc[2]);
+    } else if (m) {
+      const p = rest.productos.find((x) => x.id === m[1] && x.foto === m[2]);
+      if (p) archivo = archivoFoto(req.params.slug, p.id, p.foto);
+    }
+    if (!archivo) return res.status(404).type("text/plain").send("No encontrada");
     res.set({ "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Type": "image/jpeg" });
-    res.sendFile(archivoFoto(req.params.slug, p.id, p.foto), (err) => {
+    res.sendFile(archivo, (err) => {
       if (err && !res.headersSent) res.status(404).type("text/plain").send("No encontrada");
     });
   });
@@ -2872,27 +2973,42 @@ ${leerMenuPegado.toString()}
     const rest = leerRestaurante(slug);
     const p = rest.productos.find((x) => x.id === req.params.id);
     if (!p) return res.status(404).json({ error: "Ese producto ya no existe. Recarga la página." });
-    let buf;
-    try { buf = Buffer.from(String((req.body && req.body.datos) || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
-    if (buf.length < 500 || !(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) {
-      return res.status(400).json({ error: "Esa foto no se pudo abrir. Tómala de nuevo." });
-    }
-    if (buf.length > MAX_FOTO) return res.status(400).json({ error: "La foto es muy pesada. Tómala de nuevo." });
-    const v = aleatorio(8);
-    try {
-      fs.mkdirSync(carpetaFotos(slug), { recursive: true });
-      const tmp = archivoFoto(slug, p.id, v) + ".tmp";
-      fs.writeFileSync(tmp, buf);
-      fs.renameSync(tmp, archivoFoto(slug, p.id, v));
-    } catch (err) {
-      console.error(`[fotos] no se pudo guardar la foto de ${slug}: ${err.message}`);
-      return res.status(500).json({ error: "No se pudo guardar la foto. Inténtalo de nuevo." });
-    }
+    const g = guardarJpeg(slug, req.body && req.body.datos, (v) => archivoFoto(slug, p.id, v));
+    if (g.error) return res.status(g.estado).json({ error: g.error });
     const vieja = { id: p.id, foto: p.foto };
-    p.foto = v;
+    p.foto = g.v;
     guardarRestaurante(slug, rest);
     borrarFoto(slug, vieja);
     res.json({ foto: urlFoto(slug, p) });
+  });
+
+  app.post(`${rutaPanel}/categoria-foto`, exigirDueno, express.json({ limit: "1mb" }), (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const categoria = String((req.body && req.body.categoria) || "");
+    if (!rest.productos.some((p) => p.categoria === categoria)) return res.status(404).json({ error: "Esa sección ya no existe. Recarga la página." });
+    const g = guardarJpeg(slug, req.body && req.body.datos, (v) => archivoFotoCat(slug, categoria, v));
+    if (g.error) return res.status(g.estado).json({ error: g.error });
+    rest.fotosCategoria = { ...(rest.fotosCategoria || {}) };
+    const vieja = rest.fotosCategoria[categoria];
+    rest.fotosCategoria[categoria] = g.v;
+    guardarRestaurante(slug, rest);
+    borrarFotoCat(slug, categoria, vieja);
+    res.json({ foto: fotosDeCategorias(slug, rest)[categoria] });
+  });
+
+  app.post(`${rutaPanel}/categoria-foto/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const categoria = String((req.body && req.body.categoria) || "");
+    if (rest.fotosCategoria && Object.prototype.hasOwnProperty.call(rest.fotosCategoria, categoria)) {
+      const vieja = rest.fotosCategoria[categoria];
+      rest.fotosCategoria = { ...rest.fotosCategoria };
+      delete rest.fotosCategoria[categoria];
+      guardarRestaurante(slug, rest);
+      borrarFotoCat(slug, categoria, vieja);
+    }
+    res.redirect(303, urlPanel(req) + "#menu");
   });
 
   app.post(`${rutaPanel}/producto/:id/foto/quitar`, exigirDueno, (req, res) => {
@@ -3291,6 +3407,16 @@ function clienteMesa(D) {
       const titulo = crear("h2", "r-cat", cat);
       titulo.id = "cat-" + i;
       vista.append(titulo);
+      const fotoCat = D.fotosCategoria && Object.prototype.hasOwnProperty.call(D.fotosCategoria, cat) ? D.fotosCategoria[cat] : "";
+      if (fotoCat) {
+        const img = crear("img", "m-foto-cat");
+        img.src = fotoCat;
+        img.alt = "Foto de " + cat;
+        img.loading = i ? "lazy" : "eager";
+        img.decoding = "async";
+        img.onerror = () => img.remove();
+        vista.append(img);
+      }
       for (const p of D.productos.filter((x) => x.categoria === cat)) {
         const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado") + (p.foto ? " con-foto" : ""));
         if (p.foto) {
@@ -4294,6 +4420,18 @@ function clientePanel(D) {
     };
     cabeza.append(fila.nota, ok, quitar);
     caja.append(cabeza);
+    if (p.fotoDatos) {
+      // Foto del plato que venía en el menú: se ve aquí y se guarda con el producto.
+      const marco = crear("div", "imp-foto");
+      const img = crear("img");
+      img.src = "data:image/jpeg;base64," + p.fotoDatos;
+      img.alt = "Foto que venía en tu menú";
+      const sinFoto = crear("button", "r-btn claro", "Quitar foto");
+      sinFoto.type = "button";
+      sinFoto.onclick = () => { p.fotoDatos = ""; marco.remove(); revisar(); };
+      marco.append(img, crear("span", "r-suave", "Foto de tu menú"), sinFoto);
+      caja.append(marco);
+    }
     for (const [campo, titulo, maximo] of [["nombre", "Nombre", 80], ["precio", "Precio en COP (75.5 = $75.500)", 14], ["categoria", "Categoría", 40], ["descripcion", "Descripción", 200]]) {
       const etiqueta = crear("label", "", titulo);
       const entrada = crear("input", "r-campo");
@@ -4311,8 +4449,33 @@ function clientePanel(D) {
     filas.push(fila);
     $("imp-filas").append(caja);
   }
-  function mostrarLista(productos) {
+  let fotosSeccion = []; // [{ categoria, datos }] fotos de secciones que venían en el menú
+  function mostrarSecciones() {
+    let caja = $("imp-secciones");
+    if (!caja) {
+      caja = crear("div", "imp-secciones");
+      caja.id = "imp-secciones";
+      $("imp-filas").before(caja);
+    }
+    caja.replaceChildren();
+    if (!fotosSeccion.length) return;
+    caja.append(crear("p", "", "Fotos de secciones que venían en tu menú (salen arriba de cada sección):"));
+    for (const f of fotosSeccion) {
+      const marco = crear("div", "imp-foto");
+      const img = crear("img");
+      img.src = "data:image/jpeg;base64," + f.datos;
+      img.alt = "Foto de la sección " + f.categoria;
+      const sinFoto = crear("button", "r-btn claro", "Quitar");
+      sinFoto.type = "button";
+      sinFoto.onclick = () => { fotosSeccion = fotosSeccion.filter((x) => x !== f); mostrarSecciones(); };
+      marco.append(img, crear("b", "", f.categoria), sinFoto);
+      caja.append(marco);
+    }
+  }
+  function mostrarLista(productos, secciones) {
     filas = [];
+    fotosSeccion = secciones || [];
+    mostrarSecciones();
     $("imp-filas").replaceChildren();
     productos.forEach(agregarFila);
     $("imp-revision").hidden = false;
@@ -4401,28 +4564,95 @@ function clientePanel(D) {
               : "No pudimos abrir “" + a.name + "”. Si es una foto, tómala de nuevo. También puedes subir el PDF o el Word.", "mal");
       }
     }
+    await pedirLectura(D.leer, { archivos }, archivos);
+  };
+  $("imp-leer-enlace").onclick = async () => {
+    const url = $("imp-url").value.trim();
+    error("");
+    if (!/^https?:\/\/\S+$/i.test(url)) return estado("Pega el enlace completo de tu menú (empieza por https://).", "mal");
+    if (/(^|\.)canva\.(com|site|link)\//i.test(url.replace(/^https?:\/\//i, ""))) {
+      return estado("Canva no deja leer sus diseños desde un enlace. En Canva toca Compartir → Descargar → PDF, y sube ese PDF con el botón de arriba: así también salen las fotos de tus platos.", "mal");
+    }
+    await pedirLectura(D.leerEnlace, { url }, []);
+  };
+
+  // Pide la lectura (de archivos o de un enlace), recorta las fotos de los platos y muestra la lista.
+  async function pedirLectura(destino, cuerpo, enviados) {
     estado("Leyendo tu menú… puede tardar hasta un minuto. No cierres esta página.", "leyendo");
     $("imp-archivos").disabled = true;
+    $("imp-leer-enlace").disabled = true;
     try {
-      const r = await fetch(D.leer, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archivos }) });
+      const r = await fetch(destino, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
       const tipo = r.headers.get("content-type") || "";
       const datos = tipo.includes("json") ? await r.json() : {};
       if (!r.ok || !Array.isArray(datos.productos)) {
         return estado(datos.error || "No pudimos leer el menú. Vuelve a entrar a tu panel e inténtalo de nuevo.", "mal");
       }
+      // Fuentes de las fotos: las que subió el dueño ya están aquí; las del PDF, Word o web llegan del servidor.
+      const fuentes = new Map();
+      for (const x of datos.imagenes || []) {
+        if (x.archivo !== undefined && enviados[x.archivo]) fuentes.set(x.imagen, "data:image/jpeg;base64," + enviados[x.archivo].datos);
+        else if (x.datos && /^image\/(jpeg|png|webp|gif)$/.test(x.tipo)) fuentes.set(x.imagen, "data:" + x.tipo + ";base64," + x.datos);
+      }
+      let conFoto = 0;
+      for (const p of datos.productos) {
+        if (p.foto && fuentes.has(p.foto.imagen)) {
+          p.fotoDatos = await recortar(fuentes.get(p.foto.imagen), p.foto.caja);
+          if (p.fotoDatos) conFoto++;
+        }
+        delete p.foto;
+      }
+      const secciones = [];
+      for (const f of datos.fotosCategoria || []) {
+        const recorte = fuentes.has(f.imagen) ? await recortar(fuentes.get(f.imagen), f.caja) : "";
+        if (recorte) secciones.push({ categoria: f.categoria, datos: recorte });
+      }
       const dudosos = datos.productos.filter((x) => x.aviso || x.precio === null).length;
-      estado("Encontramos " + datos.productos.length + (datos.productos.length === 1 ? " producto" : " productos") + ". "
-        + (datos.simple ? "" : "La lectura automática puede equivocarse: revisa cada nombre y precio antes de guardar. ")
+      const nFotos = conFoto + secciones.length;
+      estado("Encontramos " + datos.productos.length + (datos.productos.length === 1 ? " producto" : " productos")
+        + (nFotos ? " y " + nFotos + (nFotos === 1 ? " foto" : " fotos") + " de tus platos" : "") + ". "
+        + (datos.simple ? "" : "La lectura automática puede equivocarse: revisa cada nombre, precio y foto antes de guardar. ")
         + (dudosos ? dudosos + (dudosos === 1 ? " quedó marcado" : " quedaron marcados") + " para que los revises. " : "")
         + (datos.recortado ? "El menú era muy largo: sube el resto después de guardar. " : "")
         + (datos.problema ? datos.problema : ""), "bien");
-      mostrarLista(datos.productos);
+      mostrarLista(datos.productos, secciones);
     } catch (_) {
       estado("No hay conexión. Inténtalo de nuevo cuando tengas internet.", "mal");
     } finally {
       $("imp-archivos").disabled = false;
+      $("imp-leer-enlace").disabled = false;
     }
-  };
+  }
+  const cargarImagen = (src) => new Promise((ok, mal) => {
+    const i = new Image();
+    i.onload = () => ok(i);
+    i.onerror = () => mal(new Error("foto"));
+    i.src = src;
+  });
+  // Recorta la foto del plato (caja en milésimas) y la deja en JPEG de máximo 900 px.
+  async function recortar(src, caja) {
+    try {
+      const img = await cargarImagen(src);
+      const W = img.naturalWidth, H = img.naturalHeight;
+      const [x0, y0, x1, y1] = caja;
+      const sx = Math.round((x0 / 1000) * W), sy = Math.round((y0 / 1000) * H);
+      const sw = Math.round(((x1 - x0) / 1000) * W), sh = Math.round(((y1 - y0) / 1000) * H);
+      if (sw < 120 || sh < 90) return "";
+      const escala = Math.min(1, 900 / Math.max(sw, sh));
+      const lienzo = document.createElement("canvas");
+      lienzo.width = Math.round(sw * escala);
+      lienzo.height = Math.round(sh * escala);
+      const ctx = lienzo.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, lienzo.width, lienzo.height);
+      for (const calidad of [0.82, 0.7, 0.55]) {
+        const b64 = lienzo.toDataURL("image/jpeg", calidad).split(",")[1];
+        if (b64.length * 0.75 < 580 * 1024) return b64;
+      }
+    } catch (_) { /* foto que no se pudo recortar: el producto queda sin foto */ }
+    return "";
+  }
   $("imp-guardar").onclick = async () => {
     $("imp-guardar").disabled = true;
     try {
@@ -4431,7 +4661,26 @@ function clientePanel(D) {
         body: JSON.stringify({ productos: filas.map(({ p }) => ({ categoria: p.categoria, nombre: p.nombre, descripcion: p.descripcion, precio: p.precio })) }),
       });
       if (r.ok) {
+        const resp = await r.json().catch(() => ({}));
+        const ids = Array.isArray(resp.ids) ? resp.ids : [];
+        // Después de guardar la lista, se suben las fotos que venían en el menú.
+        const tareas = [];
+        filas.forEach(({ p }, i) => { if (p.fotoDatos && ids[i]) tareas.push([D.fotoProducto.replace("__ID__", encodeURIComponent(ids[i])), { datos: p.fotoDatos }]); });
+        const categoriasGuardadas = new Set(filas.map(({ p }) => p.categoria));
+        for (const f of fotosSeccion) if (categoriasGuardadas.has(f.categoria)) tareas.push([D.fotoCategoria, { categoria: f.categoria, datos: f.datos }]);
+        let fallas = 0;
+        for (const [k, [destino, cuerpo]] of tareas.entries()) {
+          estado("Menú guardado. Guardando fotos: " + (k + 1) + " de " + tareas.length + "…", "leyendo");
+          try {
+            const rf = await fetch(destino, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
+            if (!rf.ok) fallas++;
+          } catch (_) { fallas++; }
+        }
         history.replaceState(null, "", "#menu");
+        if (fallas) {
+          estado("Menú guardado, pero " + fallas + (fallas === 1 ? " foto no se pudo" : " fotos no se pudieron") + " guardar. Puedes agregarlas desde cada producto.", "mal");
+          return setTimeout(() => location.reload(), 4000);
+        }
         return location.reload();
       }
       const tipo = r.headers.get("content-type") || "";
@@ -4478,7 +4727,7 @@ function clientePanel(D) {
       entrada.disabled = true;
       try {
         const datos = await fotoDePlato(archivo);
-        const r = await fetch(entrada.dataset.subirFoto, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datos }) });
+        const r = await fetch(entrada.dataset.subirFoto, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datos, categoria: entrada.dataset.categoria }) });
         const tipo = r.headers.get("content-type") || "";
         const resp = tipo.includes("json") ? await r.json() : {};
         if (!r.ok) throw new Error(resp.error || "servidor");

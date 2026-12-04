@@ -37,8 +37,9 @@ function tipoDe(buf) {
   return "texto";
 }
 
-// ---------- Texto de un Word (.docx): es un ZIP con word/document.xml ----------
-function textoDeDocx(buf) {
+// ---------- ZIP mínimo (un .docx es un ZIP) ----------
+// Devuelve [{ nombre, leer() }] o null si no es un ZIP válido.
+function entradasZip(buf) {
   let fin = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { fin = i; break; }
@@ -46,6 +47,7 @@ function textoDeDocx(buf) {
   if (fin < 0) return null;
   const total = buf.readUInt16LE(fin + 10);
   let p = buf.readUInt32LE(fin + 16);
+  const lista = [];
   for (let n = 0; n < total && p + 46 <= buf.length; n++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) return null;
     const metodo = buf.readUInt16LE(p + 10);
@@ -55,19 +57,193 @@ function textoDeDocx(buf) {
     const comentario = buf.readUInt16LE(p + 32);
     const local = buf.readUInt32LE(p + 42);
     const nombre = buf.toString("utf8", p + 46, p + 46 + largoNombre);
-    if (nombre === "word/document.xml") {
-      if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) return null;
-      const desde = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const datos = buf.subarray(desde, desde + comprimido);
-      let xml;
-      if (metodo === 8) xml = zlib.inflateRawSync(datos, { maxOutputLength: 30 * 1024 * 1024 });
-      else if (metodo === 0) xml = datos;
-      else return null;
-      return xmlATexto(xml.toString("utf8"));
-    }
+    lista.push({
+      nombre,
+      leer() {
+        if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) return null;
+        const desde = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+        const datos = buf.subarray(desde, desde + comprimido);
+        if (metodo === 8) return zlib.inflateRawSync(datos, { maxOutputLength: 30 * 1024 * 1024 });
+        if (metodo === 0) return datos;
+        return null;
+      },
+    });
     p += 46 + largoNombre + extra + comentario;
   }
-  return null;
+  return lista;
+}
+
+// ---------- Texto de un Word (.docx): word/document.xml ----------
+function textoDeDocx(buf) {
+  const lista = entradasZip(buf);
+  const doc = lista && lista.find((x) => x.nombre === "word/document.xml");
+  if (!doc) return null;
+  try {
+    const xml = doc.leer();
+    return xml ? xmlATexto(xml.toString("utf8")) : null;
+  } catch (_) {
+    return null;
+  }
+}
+// Fotos pegadas en el Word (word/media/*.jpg|png).
+function fotosDeDocx(buf) {
+  const lista = entradasZip(buf) || [];
+  const fotos = [];
+  for (const x of lista) {
+    if (!/^word\/media\/[^/]+\.(jpe?g|png)$/i.test(x.nombre)) continue;
+    try {
+      const datos = x.leer();
+      const tipo = datos && tipoDe(datos);
+      // Íconos diminutos y fotos enormes (la IA no las acepta) se dejan por fuera.
+      if ((tipo === "image/jpeg" || tipo === "image/png") && datos.length >= 8000 && datos.length <= 3.7 * 1024 * 1024) fotos.push({ tipo, buf: datos });
+    } catch (_) { /* foto dañada: se ignora */ }
+  }
+  return fotos;
+}
+
+// ---------- Fotos dentro de un PDF ----------
+// Lector mínimo, sin dependencias: busca los objetos de imagen. Toma las JPEG tal
+// cual (DCTDecode) y convierte a PNG las comprimidas con Flate en RGB o gris de 8 bits.
+// Lo demás (CMYK, paletas, máscaras, PDF cifrados) se ignora: el menú se lee igual.
+const CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function png(ancho, alto, tipoColor, idat) {
+  const trozo = (tipo, datos) => {
+    const largo = Buffer.alloc(4); largo.writeUInt32BE(datos.length);
+    const cuerpo = Buffer.concat([Buffer.from(tipo, "ascii"), datos]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(cuerpo));
+    return Buffer.concat([largo, cuerpo, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(ancho, 0); ihdr.writeUInt32BE(alto, 4);
+  ihdr[8] = 8; ihdr[9] = tipoColor; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), trozo("IHDR", ihdr), trozo("IDAT", idat), trozo("IEND", Buffer.alloc(0))]);
+}
+const MAX_FOTOS_LEIDAS = 20;
+function fotosDePdf(buf) {
+  const s = buf.toString("latin1");
+  if (/\/Encrypt\s/.test(s.slice(-4096)) || /\/Encrypt\s*\d+\s+\d+\s+R/.test(s)) return [];
+  let indice = null; // dónde empieza cada objeto; se arma una sola vez y solo si hace falta
+  const objeto = (n) => {
+    if (!indice) {
+      indice = new Map();
+      const re = /(?:^|[\r\n\s])(\d+)\s+0\s+obj\b/g;
+      let o;
+      while ((o = re.exec(s))) if (!indice.has(o[1])) indice.set(o[1], o.index);
+    }
+    const ini = indice.get(String(n));
+    if (ini === undefined) return "";
+    const fin = s.indexOf("endobj", ini);
+    return fin < 0 ? "" : s.slice(ini, Math.min(fin, ini + 4000));
+  };
+  const numero = (dict, clave) => {
+    const m = new RegExp(`/${clave}\\s+(\\d+)(\\s+0\\s+R)?`).exec(dict);
+    if (!m) return null;
+    if (!m[2]) return Number(m[1]);
+    const ref = /obj\s*(\d+)\s*endobj/.exec(objeto(m[1]) + "endobj");
+    return ref ? Number(ref[1]) : null;
+  };
+  const fotos = [];
+  const vistas = new Set();
+  const crudasVistas = new Set();
+  // Las máscaras de transparencia (SMask) también son "imágenes", pero no son fotos.
+  const mascaras = new Set();
+  for (const x of s.matchAll(/\/(?:SMask|Mask)\s+(\d+)\s+0\s+R/g)) mascaras.add(x[1]);
+  const marcador = /\/Subtype\s*\/Image\b/g;
+  let m;
+  while ((m = marcador.exec(s)) && fotos.length < MAX_FOTOS_LEIDAS * 2) {
+    const inicioObj = s.lastIndexOf(" obj", m.index);
+    const inicioStream = s.indexOf("stream", m.index);
+    if (inicioObj < 0 || inicioStream < 0 || inicioStream - inicioObj > 6000) continue;
+    const dict = s.slice(inicioObj, inicioStream);
+    if (/\/ImageMask\s*true/.test(dict)) continue;
+    const num = /(\d+)\s+0$/.exec(s.slice(Math.max(0, inicioObj - 24), inicioObj));
+    if (num && mascaras.has(num[1])) continue;
+    const ancho = numero(dict, "Width"), alto = numero(dict, "Height");
+    if (!ancho || !alto || ancho < 200 || alto < 150 || ancho / alto > 4 || alto / ancho > 4) continue;
+    const f = /\/Filter\s*(?:\[\s*\/(\w+)\s*(\/\w+)?[^\]]*\]|\/(\w+))/.exec(dict) || [];
+    if (f[2]) continue; // dos filtros seguidos: no vale la pena
+    const filtro = [null, f[1] || f[3]];
+    let desde = inicioStream + 6;
+    if (s[desde] === "\r") desde++;
+    if (s[desde] === "\n") desde++;
+    const largo = numero(dict, "Length");
+    let hasta = largo && desde + largo <= buf.length && /^\s*endstream/.test(s.slice(desde + largo, desde + largo + 16)) ? desde + largo : -1;
+    if (hasta < 0) {
+      hasta = s.indexOf("endstream", desde);
+      if (hasta < 0) continue;
+      if (s[hasta - 1] === "\n") hasta--;
+      if (s[hasta - 1] === "\r") hasta--;
+    }
+    const datos = buf.subarray(desde, hasta);
+    if (datos.length < 2000 || datos.length > 24 * 1024 * 1024) continue;
+    // La misma imagen repetida (fondos de diapositiva, logos) se procesa una sola vez.
+    const huellaCruda = require("crypto").createHash("sha1").update(datos).digest("hex");
+    if (crudasVistas.has(huellaCruda)) continue;
+    crudasVistas.add(huellaCruda);
+    // Espacio de color: RGB (3) o gris (1). ICCBased dice cuántos canales tiene.
+    let canales = 0;
+    const cs = /\/ColorSpace\s*(\/\w+|\[\s*\/ICCBased\s+(\d+)\s+0\s+R\s*\]|(\d+)\s+0\s+R)/.exec(dict);
+    if (cs) {
+      if (cs[1] === "/DeviceRGB") canales = 3;
+      else if (cs[1] === "/DeviceGray") canales = 1;
+      else if (cs[2]) canales = numero(objeto(cs[2]), "N") || 0;
+      else if (cs[3]) {
+        const ref = objeto(cs[3]);
+        const icc = /\/ICCBased\s+(\d+)\s+0\s+R/.exec(ref);
+        canales = /\/DeviceRGB/.test(ref) ? 3 : /\/DeviceGray/.test(ref) ? 1 : icc ? numero(objeto(icc[1]), "N") || 0 : 0;
+      }
+    }
+    let foto = null;
+    try {
+      if (filtro[1] === "DCTDecode" && tipoDe(datos) === "image/jpeg" && canales !== 4) {
+        if (datos.length <= 3.7 * 1024 * 1024) foto = { tipo: "image/jpeg", buf: Buffer.from(datos) };
+      } else if (filtro[1] === "FlateDecode" && (canales === 3 || canales === 1) && (numero(dict, "BitsPerComponent") || 8) === 8) {
+        const predictor = numero(dict, "Predictor") || 1;
+        const tipoColor = canales === 3 ? 2 : 0;
+        const fila = ancho * canales;
+        if (predictor >= 10) {
+          if (datos.length <= 3.7 * 1024 * 1024) foto = { tipo: "image/png", buf: png(ancho, alto, tipoColor, Buffer.from(datos)) };
+        } else if (predictor === 1) {
+          const crudo = zlib.inflateSync(datos, { maxOutputLength: 96 * 1024 * 1024 });
+          if (crudo.length >= fila * alto) {
+            // Fotos muy grandes se achican (tomando 1 de cada k píxeles): la IA no necesita más de ~1600 px.
+            const k = Math.max(1, Math.ceil(Math.max(ancho, alto) / 1600));
+            const an = Math.floor(ancho / k), al = Math.floor(alto / k);
+            const filaNueva = an * canales;
+            const filas = Buffer.alloc((filaNueva + 1) * al);
+            for (let y = 0; y < al; y++) {
+              const origen = y * k * fila, destino = y * (filaNueva + 1) + 1;
+              if (k === 1) crudo.copy(filas, destino, origen, origen + fila);
+              else for (let x = 0; x < an; x++) for (let c = 0; c < canales; c++) filas[destino + x * canales + c] = crudo[origen + x * k * canales + c];
+            }
+            const comprimido = zlib.deflateSync(filas, { level: 6 });
+            if (comprimido.length <= 3.7 * 1024 * 1024) foto = { tipo: "image/png", buf: png(an, al, tipoColor, comprimido) };
+          }
+        }
+      }
+    } catch (_) {
+      foto = null; // imagen rara: se ignora
+    }
+    if (!foto || foto.buf.length < 8000) continue; // casi vacía: color plano, no es foto
+    const huella = require("crypto").createHash("sha1").update(foto.buf).digest("hex");
+    if (vistas.has(huella)) continue;
+    vistas.add(huella);
+    fotos.push(foto);
+  }
+  return fotos.slice(0, MAX_FOTOS_LEIDAS);
 }
 function xmlATexto(xml) {
   return xml
@@ -87,24 +263,37 @@ function xmlATexto(xml) {
 // Convierte lo que subió el dueño en partes listas para leer.
 // archivos: [{ nombre, datos (base64) }]. Devuelve { partes, error }.
 function prepararArchivos(archivos) {
+  return prepararBuffers(archivos.map((a, indice) => {
+    let buf;
+    try { buf = Buffer.from(String(a.datos || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
+    return { nombre: a.nombre, buf, indice };
+  }));
+}
+// Igual, pero con los archivos ya en memoria (por ejemplo, bajados de un enlace).
+// indice: el número del archivo que subió el dueño (para recortar sus fotos en el celular).
+function prepararBuffers(archivos) {
   const partes = [];
   for (const a of archivos) {
     const nombre = String(a.nombre || "archivo").slice(0, 80);
-    let buf;
-    try { buf = Buffer.from(String(a.datos || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
+    const buf = a.buf || Buffer.alloc(0);
+    const indice = a.indice === undefined ? -1 : a.indice;
     if (!buf.length) return { error: `No pudimos abrir “${nombre}”. Vuelve a elegirlo.` };
     const tipo = tipoDe(buf);
     if (tipo.startsWith("image/")) {
       if (buf.length > 5 * 1024 * 1024) return { error: `La foto “${nombre}” es muy pesada. Tómala de nuevo o súbela más pequeña.` };
-      partes.push({ clase: "imagen", tipo, buf, nombre });
+      partes.push({ clase: "imagen", tipo, buf, nombre, indice });
     } else if (tipo === "application/pdf") {
       if (buf.length > 20 * 1024 * 1024) return { error: `El PDF “${nombre}” es muy pesado (máximo 20 MB).` };
-      partes.push({ clase: "pdf", buf, nombre });
+      let fotos = [];
+      try { fotos = fotosDePdf(buf); } catch (_) { fotos = []; }
+      partes.push({ clase: "pdf", buf, nombre, fotos });
     } else if (tipo === "zip") {
       const texto = textoDeDocx(buf);
       if (texto === null) return { error: `“${nombre}” no parece un documento de Word (.docx). Súbelo como PDF o toma fotos del menú.` };
       if (!texto.trim()) return { error: `“${nombre}” no tiene texto. Si el menú es una imagen dentro del Word, súbelo como PDF o toma fotos.` };
-      partes.push({ clase: "texto", texto: texto.slice(0, 60000), nombre });
+      let fotos = [];
+      try { fotos = fotosDeDocx(buf).slice(0, MAX_FOTOS_LEIDAS); } catch (_) { fotos = []; }
+      partes.push({ clase: "texto", texto: texto.slice(0, 60000), nombre, fotos });
     } else if (tipo === "doc-viejo") {
       return { error: `“${nombre}” es un Word antiguo (.doc). Ábrelo y guárdalo como .docx o PDF, y vuelve a subirlo.` };
     } else {
@@ -122,10 +311,24 @@ function prepararArchivos(archivos) {
 const ESQUEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["legible", "problema", "productos"],
+  required: ["legible", "problema", "productos", "fotos"],
   properties: {
     legible: { type: "boolean" },
     problema: { type: "string" },
+    fotos: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["imagen", "caja", "producto", "categoria"],
+        properties: {
+          imagen: { type: "integer" },
+          caja: { type: "array", items: { type: "integer" } },
+          producto: { type: "string" },
+          categoria: { type: "string" },
+        },
+      },
+    },
     productos: {
       type: "array",
       items: {
@@ -157,18 +360,50 @@ Cómo leer:
 
 Cuándo no se puede leer:
 - legible es false si no se alcanza a leer la mayor parte del menú (foto borrosa, muy oscura, con reflejos, muy lejos, cortada) o si no es un menú. Entonces en problema explica al dueño, en una frase corta y amable en español, qué hacer para tomar una mejor foto, por ejemplo: "La foto está borrosa: tómala de nuevo con buena luz, de frente y sin moverte."
-- Si se lee casi todo pero una parte no (por ejemplo, el borde derecho está cortado), legible es true, devuelve lo que sí se lee y en problema di qué parte falta. Si todo se lee bien, problema es "".`;
+- Si se lee casi todo pero una parte no (por ejemplo, el borde derecho está cortado), legible es true, devuelve lo que sí se lee y en problema di qué parte falta. Si todo se lee bien, problema es "".
+
+Fotos de los platos (lista fotos):
+- Cada imagen viene antes con su número: "Imagen 3 (...)". Algunas son fotos del menú completo que tomó el dueño; otras son fotos que venían dentro del PDF, del Word o de la página web.
+- Si el menú trae fotografías reales de comida o bebida, agrega una entrada por cada una. imagen es el número de la imagen donde está. caja es el recuadro de esa fotografía dentro de la imagen, en milésimas del ancho y del alto: [izquierda, arriba, derecha, abajo], de 0 a 1000. Si toda la imagen es la fotografía del plato, caja es [0, 0, 1000, 1000]. El recuadro debe tener solo la fotografía, sin títulos, precios ni bordes del papel.
+- producto es el nombre del plato que muestra, escrito exactamente igual que en productos, solo si es claro cuál es (tiene su nombre al lado, o el plato se reconoce sin duda y aparece en esa sección). Si la foto ilustra una sección en general (por ejemplo, una foto de pasta al final de "Pastas"), deja producto vacío y pon en categoria el nombre de esa categoría, igual que en productos. Si no sabes a qué corresponde, no la incluyas.
+- Nunca pongas la misma foto en dos productos ni dos fotos en el mismo producto.
+- No incluyas logos, fondos, texturas, marcos, íconos, fotos del local, de personas o de paisajes, ni dibujos decorativos. Si no hay fotos de platos, fotos es [].`;
 
 // Devuelve { productos, problema } o { error } (mensaje para el dueño).
 async function leerConIA(partes) {
   const contenido = [];
+  // Cada imagen lleva un número para que Claude diga en cuál está cada foto de plato.
+  // imagenes[n] = { archivo: i } (foto que subió el dueño: la recorta su celular)
+  //            o { tipo, buf } (foto sacada del PDF, Word o página web).
+  const imagenes = [null];
+  let extra = 0;
+  // Con más de 20 imágenes la IA exige fotos pequeñas, y el pedido entero tiene un tope:
+  // las fotos sacadas de los archivos solo llenan el espacio que queda.
+  const subidas = partes.filter((p) => p.clase === "imagen").length;
+  const maxExtra = Math.max(0, Math.min(MAX_FOTOS_LEIDAS, 20 - subidas));
+  let bytes = partes.reduce((t, p) => t + (p.buf ? p.buf.length : 0) + (p.texto ? Buffer.byteLength(p.texto) : 0), 0);
+  const agregarFotos = (fotos, deDonde) => {
+    for (const f of fotos || []) {
+      if (extra >= maxExtra) break;
+      if (bytes + f.buf.length > 20 * 1024 * 1024) continue;
+      bytes += f.buf.length;
+      extra++;
+      imagenes.push({ tipo: f.tipo, buf: f.buf });
+      contenido.push({ type: "text", text: `Imagen ${imagenes.length - 1} (foto que venía dentro ${deDonde}):` });
+      contenido.push({ type: "image", source: { type: "base64", media_type: f.tipo, data: f.buf.toString("base64") } });
+    }
+  };
   for (const p of partes) {
     if (p.clase === "imagen") {
+      imagenes.push({ archivo: p.indice, tipo: p.tipo, buf: p.buf });
+      contenido.push({ type: "text", text: `Imagen ${imagenes.length - 1} (${p.indice >= 0 ? "foto del menú que tomó o subió el dueño" : `imagen "${p.nombre}"`}):` });
       contenido.push({ type: "image", source: { type: "base64", media_type: p.tipo, data: p.buf.toString("base64") } });
     } else if (p.clase === "pdf") {
       contenido.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: p.buf.toString("base64") } });
+      agregarFotos(p.fotos, `del PDF "${p.nombre}"`);
     } else {
-      contenido.push({ type: "text", text: `Texto del archivo "${p.nombre}":\n\n${p.texto}` });
+      contenido.push({ type: "text", text: `Texto ${p.web ? "de la página web" : "del archivo"} "${p.nombre}":\n\n${p.texto}` });
+      agregarFotos(p.fotos, p.web ? "de la página web" : `del archivo "${p.nombre}"`);
     }
   }
   contenido.push({ type: "text", text: partes.length > 1 ? `Lee este menú (${partes.length} archivos o páginas del mismo menú).` : "Lee este menú." });
@@ -203,13 +438,52 @@ async function leerConIA(partes) {
     console.error("[lector-menu] la respuesta no era JSON válido");
     return { error: "No pudimos entender la lectura. Inténtalo de nuevo." };
   }
-  return normalizar(datos);
+  return normalizar(datos, imagenes);
+}
+
+// Valida las fotos que señaló Claude y las une a sus productos o categorías.
+// Devuelve { porProducto: Map(índice -> ref), categorias: [...], imagenes: [...] }.
+function unirFotos(datos, productos, imagenes) {
+  const lista = Array.isArray(datos && datos.fotos) ? datos.fotos : [];
+  const clave = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const porNombre = new Map();
+  productos.forEach((p, i) => { if (!porNombre.has(clave(p.nombre))) porNombre.set(clave(p.nombre), i); });
+  const categoriasValidas = new Map(productos.map((p) => [clave(p.categoria), p.categoria]));
+  const usadas = new Set();
+  const usadasCat = new Set();
+  const porProducto = new Map();
+  const categorias = [];
+  const referidas = new Set();
+  for (const f of lista.slice(0, 60)) {
+    const n = f && f.imagen;
+    if (!Number.isInteger(n) || n < 1 || n >= imagenes.length || !imagenes[n]) continue;
+    const c = Array.isArray(f.caja) && f.caja.length === 4 && f.caja.every((v) => Number.isInteger(v)) ? f.caja.map((v) => Math.max(0, Math.min(1000, v))) : null;
+    if (!c || c[2] - c[0] < 60 || c[3] - c[1] < 60) continue; // recuadro roto o diminuto
+    const huella = `${n}:${c.join(",")}`;
+    if (usadas.has(huella)) continue;
+    const ref = { imagen: n, caja: c };
+    const i = f.producto ? porNombre.get(clave(f.producto)) : undefined;
+    if (i !== undefined && !porProducto.has(i)) {
+      porProducto.set(i, ref);
+    } else if (!f.producto && categoriasValidas.has(clave(f.categoria)) && !usadasCat.has(clave(f.categoria))) {
+      usadasCat.add(clave(f.categoria));
+      categorias.push({ categoria: categoriasValidas.get(clave(f.categoria)), ...ref });
+    } else continue;
+    usadas.add(huella);
+    referidas.add(n);
+  }
+  // Solo se devuelven las imágenes que se usan. Las del dueño ya están en su celular.
+  const salida = [...referidas].sort((a, b) => a - b).map((n) => {
+    const x = imagenes[n];
+    return x.archivo !== undefined && x.archivo >= 0 ? { imagen: n, archivo: x.archivo } : { imagen: n, tipo: x.tipo, datos: x.buf.toString("base64") };
+  });
+  return { porProducto, categorias, imagenes: salida };
 }
 
 const AYUDA_FOTO = "Toma la foto de frente, con buena luz, sin reflejos y que se vea todo el texto. También puedes subir el PDF o el Word del menú.";
 
 // Lo que devuelve la IA nunca se usa tal cual: se limpia y se valida aquí.
-function normalizar(datos) {
+function normalizar(datos, imagenes = [null]) {
   const lista = Array.isArray(datos && datos.productos) ? datos.productos : [];
   const limpio = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
   const problema = limpio(datos && datos.problema, 300);
@@ -232,7 +506,9 @@ function normalizar(datos) {
     });
   }
   if (!productos.length) return { error: `${problema || "No encontramos productos en el archivo."} ${AYUDA_FOTO}`, mejorarFoto: true };
-  return { productos, problema, recortado: lista.length > MAX_PRODUCTOS_LEIDOS };
+  const fotos = unirFotos(datos, productos, imagenes);
+  for (const [i, ref] of fotos.porProducto) productos[i].foto = ref;
+  return { productos, problema, recortado: lista.length > MAX_PRODUCTOS_LEIDOS, fotosCategoria: fotos.categorias, imagenes: fotos.imagenes };
 }
 
-module.exports = { disponible, prepararArchivos, leerConIA, textoDeDocx, normalizar, AYUDA_FOTO };
+module.exports = { disponible, prepararArchivos, prepararBuffers, leerConIA, textoDeDocx, fotosDePdf, fotosDeDocx, normalizar, AYUDA_FOTO, tipoDe, xmlATexto };
