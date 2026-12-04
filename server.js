@@ -7469,6 +7469,24 @@ app.get("/", (req, res) => {
           .acceso p{font-size:.86rem;line-height:1.5;margin:0;opacity:.85;}
           .acceso-flecha{margin-top:auto;padding-top:20px;font-weight:800;font-size:.88rem;}
 
+          /* ¿Quién eres?: una puerta por perfil */
+          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;}
+          .empezar{margin-bottom:110px;scroll-margin-top:90px;}
+          .perfiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;}
+          .perfil{border-radius:24px;padding:30px 26px;display:flex;flex-direction:column;box-shadow:0 14px 28px rgba(9,49,30,.08);}
+          .perfil-1{background:linear-gradient(135deg,#0a3e29,#146542);color:#fff;}
+          .perfil-2{background:linear-gradient(145deg,#fffef8,#fbf1d8);border:2px solid var(--gold);color:var(--ink);}
+          .perfil-3{background:var(--paper);border:1px solid var(--line);color:var(--ink);}
+          .perfil-icono{font-size:1.4rem;margin-bottom:16px;}
+          .perfil h3{font-family:'Playfair Display',Georgia,serif;font-size:1.45rem;margin:0 0 8px;}
+          .perfil p{font-size:.88rem;line-height:1.55;margin:0 0 18px;opacity:.88;}
+          .perfil-botones{display:flex;flex-direction:column;gap:10px;margin-top:auto;}
+          .perfil-btn{display:block;text-align:center;text-decoration:none;font-weight:700;font-size:.88rem;padding:13px 16px;border-radius:999px;border:1.5px solid currentColor;color:inherit;}
+          .perfil-btn.principal{background:var(--gold);border-color:var(--gold);color:var(--ink);}
+          .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
+          .perfil-btn:hover{transform:translateY(-2px);}
+          @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
+
           .planes{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:44px;}
           .plan{flex:1;min-width:280px;border:1px solid var(--line);border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);background:var(--paper);position:relative;}
           .plan.pro{background:linear-gradient(135deg,#fff 40%,#f9f1dd);border:2px solid var(--gold);}
@@ -7517,8 +7535,11 @@ app.get("/", (req, res) => {
 
           @media(max-width:760px){
             .site-header{height:64px;}
-            .site-nav a:not(.site-order){display:none;}
-            .site-order{padding:10px 15px;}
+            .site-nav{gap:10px;}
+            .site-nav a:not(.site-order):not(.site-entrar){display:none;}
+            .site-order,.site-entrar{padding:10px 15px;}
+            .perfiles{grid-template-columns:1fr;}
+            .empezar{margin-bottom:60px;}
             .hero h1{font-size:2.4rem;}
             .tarjeta-wrap{gap:14px;}
             .tarjeta-nfc{width:150px;height:190px;padding:14px;}
@@ -7545,12 +7566,11 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#como-funciona">Reseñas</a>
-            <a href="#menus">Menús y pedidos</a>
-            <a href="#accesos">Accesos</a>
+            <a href="#servicios">Servicios</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
-            <a class="site-order" href="/pedido">Pedir tarjeta</a>
+            <a class="site-entrar" href="/entrar">Entrar</a>
+            <a class="site-order" href="#empezar">Quiero Tapin</a>
           </nav>
         </header>
 
@@ -7559,8 +7579,8 @@ app.get("/", (req, res) => {
           <h1>Un toque. Más para tu negocio.</h1>
           <p>Consigue más reseñas en Google y, si tienes un restaurante o cafetería, muestra tu menú y recibe pedidos desde la mesa. Tus clientes solo usan su celular.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="#servicios">Ver los dos servicios</a>
-            <a class="hero-cta-alt" href="/demo-menu">Probar el menú</a>
+            <a class="hero-cta-main" href="#empezar">Quiero Tapin para mi negocio</a>
+            <a class="hero-cta-alt" href="/entrar">Ya tengo Tapin · Entrar</a>
           </div>
           <div class="tarjeta-wrap">
             <div class="tarjeta-nfc">
@@ -7595,6 +7615,42 @@ app.get("/", (req, res) => {
             <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
             <div><strong>Desde el celular</strong><span>Para dejar una reseña o abrir el menú</span></div>
             <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
+          </div>
+
+          <div class="empezar" id="empezar">
+            <div class="seccion-titulo">¿Quién eres?</div>
+            <div class="seccion-sub">Elige tu caso y te llevamos directo a donde necesitas.</div>
+            <div class="perfiles">
+              <div class="perfil perfil-1">
+                <div class="perfil-icono" aria-hidden="true">✦</div>
+                <h3>Quiero Tapin para mi negocio</h3>
+                <p>Compra tu tarjeta de reseñas o cotiza los menús y pedidos para tu restaurante o cafetería.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta de reseñas · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
+                  <a class="perfil-btn" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
+                  <a class="perfil-btn" href="/demo-menu">Probar la demo del menú</a>
+                </div>
+              </div>
+              <div class="perfil perfil-2">
+                <div class="perfil-icono" aria-hidden="true">▣</div>
+                <h3>Ya uso Tapin</h3>
+                <p>Entra con tu perfil. Cada persona ve solo lo que necesita.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn principal" href="/mis-negocios">Soy el dueño · Mi panel</a>
+                  <a class="perfil-btn" href="/entrar#cocina">Trabajo en la cocina o caja</a>
+                  <a class="perfil-btn" href="/entrar#mesero">Soy mesero</a>
+                </div>
+              </div>
+              <div class="perfil perfil-3">
+                <div class="perfil-icono" aria-hidden="true">☺</div>
+                <h3>Soy cliente</h3>
+                <p>No necesitas entrar ni registrarte: escanea el código de tu mesa con la cámara del celular, o toca la tarjeta Tapin para dejar tu reseña.</p>
+                <div class="perfil-botones">
+                  <a class="perfil-btn" href="/descubre">Descubrir negocios con Tapin</a>
+                  <a class="perfil-btn" href="/cliente">Mi cuenta (opcional)</a>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="servicios" id="servicios">
@@ -7652,17 +7708,6 @@ app.get("/", (req, res) => {
             <div class="hero-cta-row">
               <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
               <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
-            </div>
-          </div>
-
-          <div id="accesos">
-            <div class="seccion-titulo">Elige cómo continuar</div>
-            <div class="seccion-sub">Encuentra el acceso que necesitas.</div>
-            <div class="accesos">
-              <a class="acceso acceso-1" href="/pedido"><div class="acceso-icono">✦</div><h3>Tarjeta de reseñas</h3><p>Pide tu tarjeta y actívala con los datos de tu negocio.</p><span class="acceso-flecha">Pedir mi tarjeta →</span></a>
-              <a class="acceso acceso-2" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener"><div class="acceso-icono">☰</div><h3>Menús y pedidos</h3><p>Cuéntanos sobre tu restaurante o cafetería y cotiza el servicio.</p><span class="acceso-flecha">Cotizar por WhatsApp →</span></a>
-              <a class="acceso acceso-3" href="/mis-negocios"><div class="acceso-icono">▣</div><h3>Tengo un negocio</h3><p>Activa tu tarjeta o entra al panel de tu negocio.</p><span class="acceso-flecha">Entrar a mi negocio →</span></a>
-              <a class="acceso acceso-4" href="/descubre"><div class="acceso-icono">⌖</div><h3>Descubrir negocios</h3><p>Explora el mapa de negocios que ya usan Tapin.</p><span class="acceso-flecha">Ver el mapa →</span></a>
             </div>
           </div>
 

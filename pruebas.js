@@ -22,6 +22,9 @@ const PERMITIDAS = [
   /^\/menu\/pruebas$/,
   /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/pagar)?))?$/,
   /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/mesero\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/entrar$/,
+  /^\/equipo(\/pruebas(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
   /^\/conectar\/mercadopago\/volver$/,
   /^\/webhook\/wompi\/restaurante\/pruebas$/,
@@ -109,7 +112,7 @@ ${error ? `<p class="error" role="alert">${error}</p>` : ""}
 <input id="clave" name="clave" type="password" required maxlength="200" autocomplete="off">
 <button type="submit">Entrar al panel de pruebas</button></form>
 <p>Es el valor de <b>PRUEBAS_CLAVE</b>, en Render → tapin-pruebas → Environment. No la compartas.</p>
-<p><a href="/demo-menu">Ver la demo del menú</a></p></main></body></html>`;
+<p><a href="/demo-menu">Ver la demo del menú</a> · <a href="/portada">Ver la portada</a> · <a href="/entrar">Entrar como equipo</a> (código del negocio: <b>PRUEBAS</b>)</p></main></body></html>`;
 }
 
 module.exports = function prepararPruebas(app) {
@@ -136,6 +139,8 @@ module.exports = function prepararPruebas(app) {
     const ruta = req.path.toLowerCase().replace(/(.)\/$/, "$1");
     if (ruta === "/robots.txt") return res.type("text/plain").send("User-agent: *\nDisallow: /\n");
     if (ruta === "/") return res.redirect(303, "/entrar-pruebas");
+    // La portada real vive en "/", que aquí lleva a la entrada de pruebas.
+    if (ruta === "/portada" && req.method === "GET") { req.url = "/"; return next(); }
     if (ruta === "/mi-panel/pruebas") return res.redirect(303, "/entrar-pruebas"); // "Volver al panel"
     if (!PERMITIDAS.some((x) => x.test(ruta))) {
       return res.status(404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No disponible</title></head><body style="margin:0;font:16px/1.5 system-ui,sans-serif;"><main style="max-width:430px;margin:36px auto;padding:0 18px;"><h1>No disponible en las pruebas</h1><p><a href="/entrar-pruebas">Ir al inicio de las pruebas</a></p></main></body></html>`);

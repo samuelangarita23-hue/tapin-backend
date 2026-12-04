@@ -1,8 +1,11 @@
 // restaurante.js
-// Pedidos desde la mesa, sin mesero:
-//   - Cliente: toca la tarjeta de su mesa -> /mesa/:slug/:codigo -> ve el menú y pide.
+// Pedidos desde la mesa. Cada persona tiene su perfil:
+//   - Cliente: escanea el código de su mesa -> /mesa/:slug/:codigo -> ve el menú y pide.
 //   - Cocina/caja: /cocina/:slug?k=CLAVE_DE_COCINA -> recibe y avanza los pedidos.
-//   - Dueño: /mi-panel/:slug/restaurante -> menú, mesas y configuración.
+//   - Mesero: /mesero/:slug?k=CLAVE_DE_MESERO -> lleva lo listo, atiende avisos y cobra.
+//   - Equipo: /equipo/:slug -> cocina o mesero entran con el PIN que crea el dueño.
+//   - Dueño: /mi-panel/:slug/restaurante -> menú, mesas, equipo y configuración.
+//   - /entrar: elige el perfil (dueño, cocina, mesero o cliente).
 //
 // OJO: "pedidos.json" y "/pedido" son de la venta de tarjetas Tapin. Los pedidos
 // de comida se llaman "comandas" y viven en sus propios archivos.
@@ -79,7 +82,10 @@ module.exports = function montarRestaurante(app, deps) {
       moneda: "COP", // por ahora es la única
       entrega: "recoger", // "recoger" en la barra o llevar a la "mesa"
       cobro: "antes", // pagar "antes" de preparar o "despues"
-      claveCocina: "",
+      claveCocina: "", // enlace directo de la cocina (el dueño lo puede apagar)
+      pinActivacion: null, // { huella, sal, creado }: solo la huella, nunca el PIN
+      dispositivos: [], // celulares y tablets del equipo activados con ese PIN
+      actividad: [], // quién hizo qué: activaciones, cobros, cancelaciones, alertas
       mesas: [],
       productos: [],
       contador: { dia: "", n: 0 },
@@ -610,6 +616,12 @@ module.exports = function montarRestaurante(app, deps) {
     html.tapin-dark .r-btn.rojo{color:#ffb4a9;border-color:#ffb4a9;}
     .r-campo{width:100%;padding:11px 13px;border:1px solid var(--r-borde);border-radius:10px;font:inherit;font-size:1rem;margin:4px 0 12px;background:var(--r-caja);color:var(--r-texto);}
     .r-error{background:#fdecea;color:#8a1c10;border-radius:10px;padding:12px;margin:10px 0;font-weight:600;}
+    .eq-pin-ver{font-size:2rem;font-weight:800;letter-spacing:.25em;background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:12px;padding:10px 16px;display:inline-block;margin:8px 0;}
+    .eq-fila{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--r-borde);padding:10px 0;}
+    .eq-fila span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;}
+    .eq-fila small,.eq-actividad small{color:var(--r-suave);}
+    .eq-actividad{list-style:none;padding:0;margin:8px 0 0;max-height:360px;overflow:auto;}
+    .eq-actividad li{border-top:1px solid var(--r-borde);padding:7px 0;overflow-wrap:anywhere;}
   `;
 
   function pagina(titulo, estilos, cuerpo) {
@@ -631,7 +643,7 @@ module.exports = function montarRestaurante(app, deps) {
 
   // Nada de esto debe quedar en caché, y las claves de los enlaces no deben
   // salir en el encabezado Referer.
-  app.use(["/menu", "/mesa", "/cocina", "/mi-panel/:slug/restaurante"], (req, res, next) => {
+  app.use(["/menu", "/mesa", "/cocina", "/mesero", "/equipo", "/mi-panel/:slug/restaurante"], (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     next();
@@ -1111,26 +1123,337 @@ module.exports = function montarRestaurante(app, deps) {
     res.json({ ok: true });
   });
 
-  // ==================== COCINA / CAJA ====================
-  // Usa una clave propia: el personal no necesita la clave del dueño. Sigue
-  // funcionando si se deshabilita el servicio, para terminar lo abierto.
-  function cocinaAutorizada(req) {
-    if (!obtenerNegocio(req.params.slug)) return false;
-    const clave = req.get("x-cocina-clave") || (typeof req.query.k === "string" ? req.query.k : "");
-    return iguales(clave, leerRestaurante(req.params.slug).claveCocina);
+  // ==================== EQUIPO: COCINA / CAJA Y MESEROS ====================
+  // Nadie del equipo tiene una clave propia. El dueño (o su encargado) guarda
+  // un PIN de activación de 8 cifras y lo escribe ÉL MISMO en el celular o la
+  // tablet de cada persona. Ese equipo recibe un pase propio (cookie HttpOnly,
+  // nunca en un enlace) que el dueño ve en su panel y puede quitar.
+  //  - Del PIN solo se guarda una huella (scrypt); se muestra una sola vez.
+  //  - Tras 5 PIN malos, la activación del negocio se bloquea 15 minutos y
+  //    el dueño ve la alerta en su panel (además del límite por IP).
+  //  - Cada pase vence a los 30 días, o a los 14 sin uso; se guarda solo su huella.
+  //  - Cobros, cancelaciones y devoluciones quedan anotados con el nombre del equipo.
+  // Siguen funcionando si se deshabilita el servicio, para terminar lo abierto.
+  const PERFILES = {
+    cocina: { nombre: "Cocina y caja" },
+    mesero: { nombre: "Meseros" },
+  };
+  const esPerfil = (r) => typeof r === "string" && Object.prototype.hasOwnProperty.call(PERFILES, r);
+  const DIA = 24 * 60 * 60 * 1000;
+  const VIGENCIA_EQUIPO = 30 * DIA, SIN_USO_MAX = 14 * DIA, MAX_EQUIPOS = 30, MAX_ACTIVIDAD = 200;
+  const MAX_FALLOS_PIN = 5, BLOQUEO_PIN = 15 * 60 * 1000;
+  const nuevoPin = () => String(crypto.randomInt(0, 100000000)).padStart(8, "0");
+  const huellaPin = (pin, sal) => crypto.scryptSync(String(pin), sal, 32).toString("hex");
+  const huellaPase = (t) => crypto.createHash("sha256").update(t).digest("hex");
+  const cookieEquipo = (slug) => `tapin_eq_${slug}`;
+  const ahoraIso = () => new Date().toISOString();
+
+  function leerCookie(req, nombre) {
+    for (const parte of String(req.headers.cookie || "").split(";")) {
+      const i = parte.indexOf("=");
+      if (i > 0 && parte.slice(0, i).trim() === nombre) return parte.slice(i + 1).trim();
+    }
+    return "";
   }
-  function exigirCocina(req, res, next) {
-    if (!cocinaAutorizada(req)) return res.status(401).json({ error: "Este enlace de cocina ya no es válido." });
+  const vigente = (d, ahora) =>
+    ahora - Date.parse(d.creado) < VIGENCIA_EQUIPO && ahora - Date.parse(d.usado || d.creado) < SIN_USO_MAX;
+  // Quita los pases vencidos. Devuelve true si cambió algo.
+  function limpiarEquipos(rest) {
+    const antes = (rest.dispositivos || []).length;
+    const ahora = Date.now();
+    rest.dispositivos = (rest.dispositivos || []).filter((d) => vigente(d, ahora));
+    return rest.dispositivos.length !== antes;
+  }
+  function anotar(rest, quien, que) {
+    rest.actividad = [{ cuando: ahoraIso(), quien: String(quien).slice(0, 60), que: String(que).slice(0, 200) }, ...(rest.actividad || [])]
+      .slice(0, MAX_ACTIVIDAD);
+  }
+  // "Android · Chrome": ayuda al dueño a reconocer un equipo que no es suyo.
+  function aparatoDe(ua) {
+    const s = String(ua || "");
+    const so = /iPhone|iPad/.test(s) ? "iPhone/iPad" : /Android/.test(s) ? "Android" : /Windows/.test(s) ? "Windows"
+      : /Mac OS/.test(s) ? "Mac" : /Linux/.test(s) ? "Linux" : "Otro";
+    const nav = /Edg\//.test(s) ? "Edge" : /SamsungBrowser/.test(s) ? "Samsung Internet" : /Firefox\//.test(s) ? "Firefox"
+      : /Chrome\//.test(s) ? "Chrome" : /Safari\//.test(s) ? "Safari" : "navegador";
+    return `${so} · ${nav}`;
+  }
+  // El equipo activado en este navegador para ese negocio, o null.
+  function equipoDe(req, slug) {
+    const m = /^([a-f0-9]{16})\.([A-Za-z0-9_-]{43})$/.exec(leerCookie(req, cookieEquipo(slug)));
+    if (!m) return null;
+    const rest = leerRestaurante(slug);
+    const d = (rest.dispositivos || []).find((x) => x.id === m[1]);
+    if (!d || !iguales(huellaPase(m[2]), d.pase) || !vigente(d, Date.now())) return null;
+    return { rest, d };
+  }
+  const negocioValido = (slug) => typeof slug === "string" && !(slug in Object.prototype) && obtenerNegocio(slug);
+
+  // Quién está pidiendo: { nombre, id } o null. El enlace directo de la cocina
+  // (clave en el enlace) sigue sirviendo mientras el dueño no lo apague.
+  function personalAutorizado(req, rol) {
+    const slug = req.params.slug;
+    if (!negocioValido(slug)) return null;
+    const eq = equipoDe(req, slug);
+    if (eq && eq.d.rol === rol) {
+      // Marca el uso, sin escribir el archivo en cada consulta.
+      if (Date.now() - Date.parse(eq.d.usado || 0) > 5 * 60 * 1000) {
+        eq.d.usado = ahoraIso();
+        guardarRestaurante(slug, eq.rest);
+      }
+      return { nombre: eq.d.nombre, id: eq.d.id };
+    }
+    if (rol === "cocina") {
+      const rest = eq ? eq.rest : leerRestaurante(slug);
+      const clave = req.get("x-cocina-clave") || (typeof req.query.k === "string" ? req.query.k : "");
+      if (!rest.enlaceCocinaApagado && iguales(clave, rest.claveCocina)) return { nombre: "Enlace directo de la cocina", id: "" };
+    }
+    return null;
+  }
+  const exigirPersonal = (rol) => (req, res, next) => {
+    const quien = personalAutorizado(req, rol);
+    if (!quien) return res.status(401).json({ error: "Este equipo ya no tiene acceso. Pídele al dueño o encargado que lo active de nuevo." });
+    req.quien = quien;
     next();
+  };
+  const exigirCocina = exigirPersonal("cocina");
+  const exigirMesero = exigirPersonal("mesero");
+
+  // ---------- Activar un equipo con el PIN ----------
+  // Además del límite por IP, cada negocio se bloquea tras varios fallos
+  // seguidos, vengan de donde vengan.
+  const fallosPin = new Map(); // slug -> { n, hasta }
+  // Acepta el código del negocio (como sale en el panel), su enlace de Tapin
+  // o el del equipo. Los códigos distinguen mayúsculas: prueba tal cual y en mayúsculas.
+  function buscarCodigoNegocio(v) {
+    const limpio = String(v || "").trim()
+      .replace(/^https?:\/\/[^/]+\//i, "").replace(/^(equipo|mi-panel|r|menu|mesa|cocina|mesero)\//i, "").replace(/[/?#].*$/, "");
+    for (const slug of [limpio, limpio.toUpperCase()]) {
+      if (/^[A-Za-z0-9_-]{2,60}$/.test(slug) && !(slug in Object.prototype) && obtenerNegocio(slug)) return slug;
+    }
+    return limpio ? null : "";
   }
 
-  app.get("/cocina/:slug", (req, res) => {
-    if (!cocinaAutorizada(req)) {
-      return paginaMensaje(res, 401, "Enlace no válido", "Pídele al dueño el enlace de cocina actualizado.");
+  app.get("/equipo", (req, res) => {
+    const slug = buscarCodigoNegocio(req.query.negocio);
+    const rol = esPerfil(req.query.rol) ? req.query.rol : "";
+    if (slug === "") return res.redirect(303, "/entrar");
+    if (!slug) {
+      return paginaMensaje(res, 404, "No encontramos ese negocio", "Revisa el código del negocio. El dueño lo ve en su panel, en la sección Equipo.");
+    }
+    res.redirect(303, `/equipo/${encodeURIComponent(slug)}${rol ? `?rol=${rol}` : ""}`);
+  });
+
+  function paginaEquipo(res, negocio, slug, rol, error, previo = {}, activo = null) {
+    const e = escaparHtml;
+    const s = e(encodeURIComponent(slug));
+    const opcion = (r, titulo, detalle) => `
+      <label class="eq-rol"><input type="radio" name="rol" value="${r}" required${rol === r ? " checked" : ""}>
+        <span><b>${titulo}</b><small>${detalle}</small></span></label>`;
+    const cuerpo = activo ? `
+        <div class="r-caja">
+          <p><b>Este equipo ya está activado</b></p>
+          <p>${e(activo.nombre)} · ${e(PERFILES[activo.rol].nombre)}</p>
+          <a class="r-btn" style="display:block;text-align:center;text-decoration:none;" href="/${activo.rol}/${s}">Abrir mi pantalla</a>
+        </div>
+        <form method="POST" action="/equipo/${s}/salir" data-confirmar="Para volver a usar este equipo, el dueño o encargado tendrá que activarlo otra vez. ¿Salir?">
+          <button type="submit" class="r-btn claro" style="width:100%;">Salir y desactivar este equipo</button>
+        </form>` : `
+        <p class="r-suave">Activa este celular o tablet una sola vez. <b>El dueño o el encargado escribe el PIN de activación aquí mismo</b>; nadie más debe conocerlo.</p>
+        ${error ? `<div class="r-error" role="alert">${e(error)}</div>` : ""}
+        <form method="POST" action="/equipo/${s}" autocomplete="off">
+          ${opcion("cocina", "Cocina y caja", "Preparar pedidos y marcar pagos")}
+          ${opcion("mesero", "Mesero", "Llevar lo listo, atender mesas y cobrar")}
+          <label>¿Quién usará este equipo?<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Carlos o Tablet de la cocina" value="${e(previo.nombre || "")}"></label>
+          <label>PIN de activación (lo escribe el dueño o encargado)<input class="r-campo eq-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required placeholder="••••••••"></label>
+          <button type="submit" class="r-btn" style="width:100%;">Activar este equipo</button>
+        </form>`;
+    res.status(error ? 401 : 200).send(pagina(`Equipo — ${negocio.nombre}`, `
+      .content{max-width:460px;}
+      .eq-rol{display:flex;gap:12px;align-items:center;border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin-bottom:10px;cursor:pointer;background:var(--r-caja);}
+      .eq-rol:has(input:checked){border-color:${MARCA.verdeOscuro};box-shadow:0 0 0 2px ${MARCA.verdeOscuro} inset;}
+      .eq-rol input{width:20px;height:20px;accent-color:${MARCA.verdeOscuro};}
+      .eq-rol span{display:flex;flex-direction:column;}
+      .eq-rol small{color:var(--r-suave);}
+      .eq-pin{font-size:1.6rem;letter-spacing:.4em;text-align:center;}
+    `, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
+      <div class="content">
+        <h1 class="titulo-pagina">${e(negocio.nombre)}</h1>
+        ${cuerpo}
+        <p class="r-suave" style="margin-top:18px;">¿Eres el dueño? <a href="/mis-negocios">Entra a tu panel</a>.</p>
+      </div>
+      <script>document.querySelectorAll("form[data-confirmar]").forEach(function (f) {
+        f.addEventListener("submit", function (ev) { if (!confirm(f.dataset.confirmar)) ev.preventDefault(); });
+      });</script>`));
+  }
+
+  app.get("/equipo/:slug", (req, res) => {
+    const { slug } = req.params;
+    const negocio = negocioValido(slug);
+    if (!negocio) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const eq = equipoDe(req, slug);
+    paginaEquipo(res, negocio, slug, esPerfil(req.query.rol) ? req.query.rol : "", "", {}, eq && eq.d);
+  });
+
+  app.post("/equipo/:slug", limitarIntentos(10, 15), (req, res) => {
+    const { slug } = req.params;
+    const negocio = negocioValido(slug);
+    if (!negocio) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const body = req.body || {};
+    const rol = esPerfil(body.rol) ? body.rol : "";
+    const nombre = texto(body.nombre, 40).replace(/[\u0000-\u001f\u007f]/g, "");
+    const fallar = (msg) => paginaEquipo(res, negocio, slug, rol, msg, { nombre });
+    if (!rol) return fallar("Elige si este equipo es de cocina o de mesero.");
+    if (!nombre) return fallar("Escribe quién usará este equipo.");
+    const ahora = Date.now();
+    const bloqueo = fallosPin.get(slug);
+    if (bloqueo && bloqueo.hasta > ahora && bloqueo.n >= MAX_FALLOS_PIN) {
+      return fallar("La activación quedó bloqueada 15 minutos por varios PIN incorrectos. El dueño ya puede verlo en su panel.");
+    }
+    const rest = leerRestaurante(slug);
+    const p = rest.pinActivacion;
+    if (!p || !p.huella) {
+      return fallar("El dueño todavía no ha creado el PIN de activación. Lo hace en su panel, en la sección Cocina y equipo.");
+    }
+    const pin = texto(body.pin, 8);
+    if (!/^[0-9]{8}$/.test(pin) || !iguales(huellaPin(pin, p.sal), p.huella)) {
+      const n = (bloqueo && bloqueo.hasta > ahora ? bloqueo.n : 0) + 1;
+      fallosPin.set(slug, { n, hasta: ahora + BLOQUEO_PIN });
+      if (n === MAX_FALLOS_PIN) {
+        anotar(rest, "Alerta", `${MAX_FALLOS_PIN} PIN de activación incorrectos seguidos (${aparatoDe(req.get("user-agent"))}). La activación se bloqueó 15 minutos.`);
+        rest.alertaEquipo = ahoraIso();
+        guardarRestaurante(slug, rest);
+      }
+      return fallar("PIN de activación incorrecto.");
+    }
+    fallosPin.delete(slug);
+    limpiarEquipos(rest);
+    if (rest.dispositivos.length >= MAX_EQUIPOS) {
+      return fallar(`Ya hay ${MAX_EQUIPOS} equipos activados. El dueño debe quitar alguno en su panel.`);
+    }
+    // Si este navegador ya tenía un pase de este negocio, se reemplaza.
+    const anterior = equipoDe(req, slug);
+    if (anterior) rest.dispositivos = rest.dispositivos.filter((d) => d.id !== anterior.d.id);
+    const id = aleatorio(8);
+    const pase = crypto.randomBytes(32).toString("base64url");
+    const creado = ahoraIso();
+    rest.dispositivos.push({ id, pase: huellaPase(pase), nombre, rol, creado, usado: creado, aparato: aparatoDe(req.get("user-agent")) });
+    anotar(rest, nombre, `Equipo activado como ${PERFILES[rol].nombre} (${aparatoDe(req.get("user-agent"))})`);
+    guardarRestaurante(slug, rest);
+    res.setHeader("Set-Cookie", `${cookieEquipo(slug)}=${id}.${pase}; Max-Age=${VIGENCIA_EQUIPO / 1000}; Path=/; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, `/${rol}/${encodeURIComponent(slug)}`);
+  });
+
+  // La persona cierra su sesión: el pase se borra y deja de servir.
+  app.post("/equipo/:slug/salir", (req, res) => {
+    const { slug } = req.params;
+    if (!negocioValido(slug)) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace o el código del negocio.");
+    const eq = equipoDe(req, slug);
+    if (eq) {
+      eq.rest.dispositivos = eq.rest.dispositivos.filter((d) => d.id !== eq.d.id);
+      anotar(eq.rest, eq.d.nombre, "Salió y desactivó su equipo");
+      guardarRestaurante(slug, eq.rest);
+    }
+    res.setHeader("Set-Cookie", `${cookieEquipo(slug)}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`);
+    res.redirect(303, `/equipo/${encodeURIComponent(slug)}`);
+  });
+
+  // ---------- /entrar: cada quien elige su perfil ----------
+  app.get("/entrar", (req, res) => {
+    const formEquipo = (rol, boton) => `
+      <form method="GET" action="/equipo" class="en-form">
+        <input type="hidden" name="rol" value="${rol}">
+        <input class="r-campo" name="negocio" required maxlength="200" autocomplete="off" placeholder="Código del negocio" aria-label="Código del negocio">
+        <button type="submit" class="r-btn">${boton}</button>
+      </form>`;
+    res.send(pagina("Entrar — Tapin", `
+      .content{max-width:760px;}
+      .en-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+      @media(max-width:640px){.en-grid{grid-template-columns:1fr;}}
+      .en-card{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:8px;scroll-margin-top:20px;}
+      .en-card h2{font-size:1.15rem;margin:0;}
+      .en-icono{width:44px;height:44px;border-radius:12px;background:${MARCA.verdeOscuro};color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.3rem;}
+      .en-card .r-btn{display:inline-block;text-align:center;text-decoration:none;}
+      .en-form{display:flex;flex-direction:column;}
+      .en-form .r-campo{margin:4px 0 8px;}
+      .en-comprar{margin-top:22px;text-align:center;}
+      .en-comprar a{margin:4px;}
+    `, `
+      <div class="topbar"><a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 26)}</a></div>
+      <div class="content">
+        <h1 class="titulo-pagina">¿Cómo quieres entrar?</h1>
+        <p class="r-suave">Elige tu perfil. Cada uno ve solo lo que necesita.</p>
+        <div class="en-grid">
+          <div class="en-card" id="dueno">
+            <div class="en-icono" aria-hidden="true">▣</div>
+            <h2>Dueño del negocio</h2>
+            <p class="r-suave">Tu panel completo: reseñas, menú, mesas, equipo, cobros y ventas.</p>
+            <a class="r-btn" href="/mis-negocios">Entrar a mi negocio</a>
+          </div>
+          <div class="en-card" id="cocina">
+            <div class="en-icono" aria-hidden="true">♨</div>
+            <h2>Cocina y caja</h2>
+            <p class="r-suave">Ve los pedidos que llegan, prepáralos y marca los pagos. La primera vez, el dueño o encargado activa tu equipo con su PIN.</p>
+            ${formEquipo("cocina", "Seguir")}
+          </div>
+          <div class="en-card" id="mesero">
+            <div class="en-icono" aria-hidden="true">☰</div>
+            <h2>Mesero</h2>
+            <p class="r-suave">Lleva los pedidos listos a cada mesa, atiende cuando piden la cuenta o ayuda, y cobra. La primera vez, el dueño o encargado activa tu equipo.</p>
+            ${formEquipo("mesero", "Seguir")}
+          </div>
+          <div class="en-card" id="cliente">
+            <div class="en-icono" aria-hidden="true">☺</div>
+            <h2>Soy cliente</h2>
+            <p class="r-suave">Para pedir o dejar una reseña <b>no necesitas entrar ni registrarte</b>: escanea el código de tu mesa con la cámara del celular.</p>
+            <a class="r-btn claro" href="/descubre">Descubrir negocios</a>
+            <a class="r-btn claro" href="/cliente">Mi cuenta (opcional)</a>
+          </div>
+        </div>
+        <div class="en-comprar r-caja">
+          <p><b>¿Todavía no tienes Tapin?</b></p>
+          <a class="r-btn" href="/pedido">Comprar tarjeta de reseñas</a>
+          <a class="r-btn claro" href="https://wa.me/573003489609?text=${encodeURIComponent("Hola, quiero información sobre los menús y pedidos de Tapin para mi negocio")}" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
+        </div>
+      </div>`));
+  });
+
+  // ---------- Pantallas del equipo ----------
+  // Cocina: todo el flujo. Mesero: lo listo para llevar, los avisos de las
+  // mesas y lo que falta por cobrar; lo que está en cocina solo lo ve.
+  const COLUMNAS = {
+    cocina: [
+      [["nuevo"], "Nuevos", "Empezar a preparar"],
+      [["preparando"], "Preparando", "Marcar listo"],
+      [["listo"], "Listos", "Marcar entregado"],
+      [["entregado"], "Entregados por cobrar", null],
+    ],
+    mesero: [
+      [["listo"], "Listos para llevar", "Marcar entregado"],
+      [["entregado"], "Entregados por cobrar", null],
+      [["nuevo", "preparando"], "En la cocina", null, true],
+    ],
+  };
+
+  app.get("/mesero/:slug", (req, res) => pantallaEquipo(req, res, "mesero"));
+  app.get("/cocina/:slug", (req, res) => pantallaEquipo(req, res, "cocina"));
+
+  function pantallaEquipo(req, res, rol) {
+    const quien = personalAutorizado(req, rol);
+    if (!quien) {
+      if (!negocioValido(req.params.slug)) return paginaMensaje(res, 404, "Negocio no encontrado", "Revisa el enlace.");
+      return paginaMensaje(res, 401, "Este equipo no está activado",
+        `El dueño o encargado debe activarlo con su PIN en ${req.protocol}://${req.get("host")}/equipo/${req.params.slug}`);
     }
     const negocio = obtenerNegocio(req.params.slug);
-    const datos = { base: `/cocina/${encodeURIComponent(req.params.slug)}`, clave: String(req.query.k || "") };
-    res.send(pagina(`Cocina — ${negocio.nombre}`, `
+    const datos = {
+      base: `/${rol}/${encodeURIComponent(req.params.slug)}`,
+      // Solo el enlace directo de la cocina lleva clave; los equipos activados usan su pase.
+      clave: quien.id ? "" : String(req.query.k || ""),
+      columnas: COLUMNAS[rol], rol,
+      invalido: `Este equipo ya no tiene acceso. Pídele al dueño o encargado que lo active de nuevo en /equipo/${req.params.slug}`,
+    };
+    res.send(pagina(`${rol === "mesero" ? "Meseros" : "Cocina"} — ${negocio.nombre}`, `
       .content{max-width:1500px;padding:20px 16px 60px;}
       .r-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start;}
       @media(max-width:1000px){.r-cols{grid-template-columns:repeat(2,minmax(0,1fr));}}
@@ -1143,12 +1466,16 @@ module.exports = function montarRestaurante(app, deps) {
       .r-aviso{border:2px solid ${MARCA.oro};}
       .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
       .r-devolver b{overflow-wrap:anywhere;}
+      .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
+      ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
     `, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
       <div class="content">
         <div class="r-fila" style="flex-wrap:wrap;margin-bottom:14px;">
-          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}</h1>
+          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}<span class="r-perfil">${PERFILES[rol].nombre}</span></h1>
+          <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
+          ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
         <div id="avisos" aria-live="polite"></div>
@@ -1156,9 +1483,9 @@ module.exports = function montarRestaurante(app, deps) {
       </div>
       <script>(${clienteCocina.toString()})(${jsonScript(datos)});</script>
     `));
-  });
+  }
 
-  app.get("/cocina/:slug/datos", exigirCocina, (req, res) => {
+  function datosEquipo(req, res) {
     const { ordenes, avisos } = leerComandas(req.params.slug);
     revisarPendientes(req.params.slug, ordenes);
     res.json({
@@ -1166,9 +1493,20 @@ module.exports = function montarRestaurante(app, deps) {
         ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) })),
       avisos: avisos.map(({ mesaCodigo, ...a }) => a),
     });
-  });
+  }
+  app.get("/cocina/:slug/datos", exigirCocina, datosEquipo);
+  app.get("/mesero/:slug/datos", exigirMesero, datosEquipo);
 
-  app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => {
+  // El mesero solo entrega lo que ya está listo y marca pagos. Cancelar y
+  // registrar devoluciones queda para la cocina/caja.
+  app.post("/mesero/:slug/orden/:id", exigirMesero, (req, res, next) => {
+    const { accion, desde } = req.body || {};
+    if (accion === "pagar" || (accion === "avanzar" && desde === "listo")) return accionOrden(req, res);
+    res.status(403).json({ error: "Eso lo hace la cocina o la caja." });
+  });
+  app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => accionOrden(req, res));
+
+  function accionOrden(req, res) {
     const { slug, id } = req.params;
     const { accion, desde } = req.body || {};
     const comandas = leerComandas(slug);
@@ -1200,16 +1538,30 @@ module.exports = function montarRestaurante(app, deps) {
       return res.status(400).json({ error: "Acción no válida." });
     }
     orden.actualizadaEl = new Date().toISOString();
+    // Quién lo hizo, en el pedido y, si toca dinero, también en la actividad del panel.
+    const quien = (req.quien && req.quien.nombre) || "Equipo";
+    const hecho = { pagar: "Marcó pagado", devuelto: "Registró la devolución", cancelar: "Canceló" }[accion]
+      || `Pasó a "${orden.estado}"`;
+    orden.historial = [...(orden.historial || []), { cuando: orden.actualizadaEl, quien, que: hecho }].slice(-20);
     guardarComandas(slug, comandas);
+    if (accion !== "avanzar") {
+      const rest = leerRestaurante(slug);
+      anotar(rest, quien, `${hecho} el pedido #${orden.numero} (${orden.mesa || "sin mesa"}, ${pesos(orden.total)})`);
+      guardarRestaurante(slug, rest);
+    }
     res.json({ ok: true });
-  });
+  }
 
-  app.post("/cocina/:slug/aviso/:id", exigirCocina, (req, res) => {
+  // Los avisos de las mesas ("pide la cuenta", "necesita ayuda") los ven la
+  // cocina y los meseros; cualquiera de los dos puede marcarlos atendidos.
+  function atenderAviso(req, res) {
     const comandas = leerComandas(req.params.slug);
     comandas.avisos = comandas.avisos.filter((a) => a.id !== req.params.id);
     guardarComandas(req.params.slug, comandas);
     res.json({ ok: true });
-  });
+  }
+  app.post("/cocina/:slug/aviso/:id", exigirCocina, atenderAviso);
+  app.post("/mesero/:slug/aviso/:id", exigirMesero, atenderAviso);
 
   // ==================== DUEÑO ====================
   // Solo cuenta los intentos fallidos, para no bloquear a quien edita su menú.
@@ -1241,20 +1593,31 @@ module.exports = function montarRestaurante(app, deps) {
     next();
   }
   const rutaPanel = "/mi-panel/:slug/restaurante";
+  const quienPanel = (req) => (req.esAdmin ? "Administrador de Tapin" : "Dueño");
   const urlPanel = (req, sub = "") =>
     `/mi-panel/${encodeURIComponent(req.params.slug)}/restaurante${sub}?key=${encodeURIComponent(req.claveDueno)}`;
 
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
     const rest = leerRestaurante(slug);
-    if (!rest.claveCocina) {
-      rest.claveCocina = aleatorio(16);
+    // Pases vencidos fuera, y el enlace directo solo si el dueño no lo apagó.
+    const limpio = limpiarEquipos(rest);
+    if (limpio || (!rest.claveCocina && !rest.enlaceCocinaApagado)) {
+      if (!rest.claveCocina) rest.claveCocina = aleatorio(16);
       guardarRestaurante(slug, rest);
     }
     const origen = `${req.protocol}://${req.get("host")}`;
     const s = encodeURIComponent(slug);
     const e = escaparHtml;
     const url = (sub) => e(urlPanel(req, sub));
+    const fecha = (iso) => {
+      const d = new Date(iso);
+      return isNaN(d) ? "—" : d.toLocaleString("es-CO", { timeZone: zonaDe(req.negocio), dateStyle: "medium", timeStyle: "short" });
+    };
+    const pinAct = rest.pinActivacion && rest.pinActivacion.huella ? rest.pinActivacion : null;
+    const equipos = [...(rest.dispositivos || [])].sort((a, b) => String(b.usado).localeCompare(String(a.usado)));
+    const actividad = (rest.actividad || []).slice(0, 30);
+    const alertaReciente = rest.alertaEquipo && Date.now() - Date.parse(rest.alertaEquipo) < 7 * DIA;
     const enlace = (u) => `
       <div class="r-fila"><input class="r-campo" readonly value="${e(u)}" aria-label="Enlace">
       <button type="button" class="r-btn claro" data-copiar="${e(u)}">Copiar</button></div>`;
@@ -1369,7 +1732,7 @@ module.exports = function montarRestaurante(app, deps) {
       [rest.productos.length > 0, "Sube tu menú", "#menu"],
       [rest.mesas.length > 0, "Crea tus mesas y sus QR", "#mesas"],
       [rest.activo || rest.soloMenu, "Abre la atención", "#atencion"],
-      [!!rest.claveCocina, "Abre la pantalla de cocina", "#cocina"],
+      [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
     ];
     const listo = pasos.every((p) => p[0]);
     const seccionResumen = `
@@ -1377,7 +1740,7 @@ module.exports = function montarRestaurante(app, deps) {
         <h2>Resumen</h2>
         <p class="r-suave">Así te va con los pedidos desde la mesa. Se actualiza cada vez que abres esta página.</p>
         ${n.enCurso || n.porCobrar ? `
-        <a class="r-caja n-alerta" href="${e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}" target="_blank" rel="noopener">
+        <a class="r-caja n-alerta" href="${rest.enlaceCocinaApagado ? "#cocina" : e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}"${rest.enlaceCocinaApagado ? "" : ` target="_blank" rel="noopener"`}>
           <span><b>${n.enCurso} ${n.enCurso === 1 ? "pedido en curso" : "pedidos en curso"}</b>${n.porCobrar ? `<small>${n.porCobrar} sin pagar todavía</small>` : ""}</span>
           <span class="cobro-estado">Ir a cocina</span></a>` : ""}
         ${!listo ? `
@@ -1696,15 +2059,61 @@ ${seccionResumen}
         </section>
 
         <section class="p-seccion" id="cocina" data-seccion>
-        <h2>Cocina y caja</h2>
-        <p class="r-suave">Aquí llegan los pedidos y se marcan los pagos.</p>
+        <h2>Cocina y equipo</h2>
+        <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
+        ${alertaReciente ? `
+        <div class="r-error" role="alert"><b>Alerta de seguridad.</b> El ${e(fecha(rest.alertaEquipo))} alguien escribió varias veces un PIN de activación incorrecto. Si no fue tu equipo, cambia el PIN y revisa la lista de equipos.</div>` : ""}
         <div class="r-caja">
-          <p class="r-suave">Ábrela en una tablet o computador y déjala encendida. Quien tenga este enlace puede ver y cambiar los pedidos.</p>
-          ${enlace(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}
-          <form method="POST" action="${url("/clave-cocina")}" data-confirmar="El enlace actual dejará de funcionar en todas las pantallas. ¿Continuar?">
-            <button type="submit" class="r-btn claro">Cambiar enlace</button>
+          <div class="r-fila"><b>PIN de activación</b>
+            ${pinAct ? `<span class="r-suave">Creado el ${e(fecha(pinAct.creado))}</span>` : `<span class="r-suave">Sin crear</span>`}</div>
+          <p class="r-suave">Solo lo tienen tú y tu encargado. <b>No se lo des a los empleados:</b> escríbelo tú en su celular o tablet para activarlo. Por seguridad, Tapin lo muestra una sola vez.</p>
+          <form method="POST" action="${url("/pin-activacion")}"${pinAct ? ` data-confirmar="El PIN actual dejará de servir para activar equipos nuevos. Los equipos ya activados siguen funcionando. ¿Crear uno nuevo?"` : ""}>
+            <button type="submit" class="r-btn${pinAct ? " claro" : ""}">${pinAct ? "Cambiar PIN" : "Crear PIN de activación"}</button>
           </form>
         </div>
+        <div class="r-caja">
+          <p><b>Cómo activar un equipo</b></p>
+          <p class="r-suave">En el celular o tablet de la persona abre este enlace (o <b>tapincol.com/entrar</b> con el código <b>${e(slug)}</b>), elige su perfil, escribe su nombre y tú escribes el PIN.</p>
+          ${enlace(`${origen}/equipo/${s}`)}
+        </div>
+        <div class="r-caja">
+          <div class="r-fila"><b>Equipos activados (${equipos.length})</b>
+            ${equipos.length ? `<form method="POST" action="${url("/equipos/quitar")}" data-confirmar="Todos los celulares y tablets del equipo quedarán por fuera hasta que los actives de nuevo. ¿Continuar?">
+              <button type="submit" class="r-btn claro">Quitar todos</button></form>` : ""}</div>
+          ${equipos.length ? equipos.map((d) => `
+          <div class="eq-fila">
+            <span><b>${e(d.nombre)}</b> · ${e(PERFILES[d.rol] ? PERFILES[d.rol].nombre : d.rol)}<small>${e(d.aparato || "")} · activado el ${e(fecha(d.creado))} · último uso ${e(fecha(d.usado || d.creado))}</small></span>
+            <form method="POST" action="${url(`/equipo/${encodeURIComponent(d.id)}/quitar`)}" data-confirmar="${e(d.nombre)} ya no podrá ver ni cambiar pedidos desde ese equipo. ¿Quitarlo?">
+              <button type="submit" class="r-btn claro">Quitar</button></form>
+          </div>`).join("") : `<p class="r-suave">Todavía no hay equipos activados.</p>`}
+          <p class="r-suave">Si alguien deja de trabajar contigo o pierde su celular, quítalo aquí. Cada equipo se desactiva solo a los 30 días, o a los 14 si no se usa.</p>
+        </div>
+        <details class="r-caja"${actividad.length ? " open" : ""}>
+          <summary><b>Actividad del equipo</b></summary>
+          ${actividad.length ? `<ul class="eq-actividad">${actividad.map((a) => `
+            <li><small>${e(fecha(a.cuando))}</small> <b>${e(a.quien)}</b>: ${e(a.que)}</li>`).join("")}</ul>`
+            : `<p class="r-suave">Aquí verás quién activa equipos, marca pagos, cancela pedidos o registra devoluciones.</p>`}
+        </details>
+        <details class="r-caja">
+          <summary><b>Enlace directo de la cocina</b> · ${rest.enlaceCocinaApagado ? "apagado" : "encendido"}</summary>
+          ${rest.enlaceCocinaApagado ? `
+          <p class="r-suave">Apagado: la cocina solo entra con equipos activados. Es lo más seguro.</p>
+          <form method="POST" action="${url("/enlace-cocina")}" data-confirmar="Quien tenga el nuevo enlace podrá ver y cambiar pedidos sin activar su equipo. ¿Encenderlo?">
+            <input type="hidden" name="accion" value="encender">
+            <button type="submit" class="r-btn claro">Encender enlace directo</button>
+          </form>` : `
+          <p class="r-suave">Quien tenga este enlace puede ver y cambiar los pedidos <b>sin activar su equipo</b>, y no queda registrado quién fue. Recomendamos activar los equipos y apagarlo.</p>
+          ${enlace(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}
+          <div class="r-fila">
+            <form method="POST" action="${url("/clave-cocina")}" data-confirmar="El enlace actual dejará de funcionar en todas las pantallas. ¿Continuar?">
+              <button type="submit" class="r-btn claro">Cambiar enlace</button>
+            </form>
+            <form method="POST" action="${url("/enlace-cocina")}" data-confirmar="Las pantallas que usan este enlace dejarán de funcionar. ¿Apagarlo?">
+              <input type="hidden" name="accion" value="apagar">
+              <button type="submit" class="r-btn">Apagar enlace directo</button>
+            </form>
+          </div>`}
+        </details>
         </section>
       </div>
       <script>${leerPrecioCOP.toString()}
@@ -2062,6 +2471,65 @@ ${leerMenuPegado.toString()}
   app.post(`${rutaPanel}/clave-cocina`, exigirDueno, (req, res) => {
     const rest = leerRestaurante(req.params.slug);
     rest.claveCocina = aleatorio(16);
+    anotar(rest, quienPanel(req), "Cambió el enlace directo de la cocina");
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  app.post(`${rutaPanel}/enlace-cocina`, exigirDueno, (req, res) => {
+    const accion = (req.body || {}).accion;
+    if (accion !== "apagar" && accion !== "encender") return paginaMensaje(res, 400, "Acción no válida", "Vuelve al panel e inténtalo de nuevo.");
+    const rest = leerRestaurante(req.params.slug);
+    rest.enlaceCocinaApagado = accion === "apagar";
+    // Siempre con clave nueva: un enlace viejo no revive al encenderlo otra vez.
+    rest.claveCocina = aleatorio(16);
+    anotar(rest, quienPanel(req), accion === "apagar" ? "Apagó el enlace directo de la cocina" : "Encendió el enlace directo de la cocina");
+    guardarRestaurante(req.params.slug, rest);
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  // Crear o cambiar el PIN de activación. Se muestra UNA vez en esta respuesta
+  // (nunca en un enlace ni en el panel) y solo se guarda su huella.
+  app.post(`${rutaPanel}/pin-activacion`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const habia = !!(rest.pinActivacion && rest.pinActivacion.huella);
+    const pin = nuevoPin();
+    const sal = crypto.randomBytes(16).toString("hex");
+    rest.pinActivacion = { huella: huellaPin(pin, sal), sal, creado: ahoraIso() };
+    delete rest.alertaEquipo;
+    anotar(rest, quienPanel(req), habia ? "Cambió el PIN de activación" : "Creó el PIN de activación");
+    guardarRestaurante(req.params.slug, rest);
+    fallosPin.delete(req.params.slug);
+    res.send(pagina("PIN de activación", `.content{max-width:460px;}`, `
+      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
+      <div class="content">
+        <h1 class="titulo-pagina">Tu PIN de activación</h1>
+        <p class="eq-pin-ver" aria-label="PIN ${pin.split("").join(" ")}">${pin.slice(0, 4)} ${pin.slice(4)}</p>
+        <div class="r-caja">
+          <p><b>Anótalo ahora: no lo volveremos a mostrar.</b></p>
+          <p class="r-suave">Solo para ti y tu encargado. No lo envíes por chat ni se lo des a los empleados: escríbelo tú en su celular o tablet para activarlo. Si lo olvidas o crees que alguien más lo sabe, crea uno nuevo.</p>
+          ${habia ? `<p class="r-suave">El PIN anterior ya no sirve. Los equipos que ya estaban activados siguen funcionando; si quieres sacarlos, quítalos en el panel.</p>` : ""}
+        </div>
+        <a class="r-btn" style="display:block;text-align:center;text-decoration:none;" href="${escaparHtml(urlPanel(req))}#cocina">Ya lo anoté, volver al panel</a>
+      </div>`));
+  });
+
+  app.post(`${rutaPanel}/equipo/:id/quitar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const d = (rest.dispositivos || []).find((x) => x.id === req.params.id);
+    if (d) {
+      rest.dispositivos = rest.dispositivos.filter((x) => x !== d);
+      anotar(rest, quienPanel(req), `Quitó el equipo de ${d.nombre}`);
+      guardarRestaurante(req.params.slug, rest);
+    }
+    res.redirect(303, urlPanel(req) + "#cocina");
+  });
+
+  app.post(`${rutaPanel}/equipos/quitar`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    const n = (rest.dispositivos || []).length;
+    rest.dispositivos = [];
+    anotar(rest, quienPanel(req), `Quitó todos los equipos (${n})`);
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + "#cocina");
   });
@@ -2501,12 +2969,9 @@ function clienteCocina(D) {
   };
   const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
   const cabeceras = { "Content-Type": "application/json", "x-cocina-clave": D.clave };
-  const columnas = [
-    ["nuevo", "Nuevos", "Empezar a preparar"],
-    ["preparando", "Preparando", "Marcar listo"],
-    ["listo", "Listos", "Marcar entregado"],
-    ["entregado", "Entregados por cobrar", null],
-  ];
+  // [estados, título, botón para avanzar, solo para ver]
+  const columnas = D.columnas;
+  const esCocina = D.rol === "cocina";
   let vistos = null; // null = primera carga, para no sonar por lo que ya estaba
   let audio = null;
   let ultimo = "";
@@ -2547,7 +3012,7 @@ function clienteCocina(D) {
     b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
     return b;
   }
-  function tarjeta(o, textoAvanzar) {
+  function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
     fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")));
@@ -2564,6 +3029,10 @@ function clienteCocina(D) {
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (soloVer) {
+      caja.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
+      return caja;
+    }
     const acciones = crear("div", "r-acciones");
     const ruta = "/orden/" + o.id;
     const faltaPago = o.cobro === "antes" && !o.pagado;
@@ -2577,7 +3046,7 @@ function clienteCocina(D) {
         await enviar(ruta, { accion: "pagar" });
       }));
     }
-    if (textoAvanzar) {
+    if (textoAvanzar && esCocina) {
       acciones.append(boton("Cancelar", "rojo", async () => {
         const pregunta = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : o.pagoEstado === "iniciado" ? " El cliente empezó un pago en línea. Si se aprueba, te avisaremos para que lo devuelvas." : "");
         if (confirm(pregunta)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
@@ -2587,7 +3056,7 @@ function clienteCocina(D) {
     return caja;
   }
   function pintar(datos) {
-    const devoluciones = datos.ordenes.filter((o) => o.devolver).map((o) => {
+    const devoluciones = datos.ordenes.filter((o) => o.devolver && esCocina).map((o) => {
       const caja = crear("div", "r-caja r-devolver r-fila");
       caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de " + (o.devolverEn || "pagos") + ". Transacción: " + (o.devolverTx || o.pagoTx || "búscala en tu cuenta").replace(/^(mercadopago|bold|placetopay)-/, "")),
         boton("Ya lo devolví", "claro", async () => {
@@ -2601,19 +3070,19 @@ function clienteCocina(D) {
         boton("Atendido", "claro", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
-    $("columnas").replaceChildren(...columnas.map(([estado, titulo, avanzar]) => {
+    $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
       const col = crear("section");
-      const lista = datos.ordenes.filter((o) => o.estado === estado && !(estado === "entregado" && o.pagado));
+      const lista = datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
       col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
       if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
-      col.append(...lista.map((o) => tarjeta(o, avanzar)));
+      col.append(...lista.map((o) => tarjeta(o, avanzar, soloVer)));
       return col;
     }));
   }
   async function cargar() {
     try {
       const r = await fetch(D.base + "/datos", { headers: cabeceras });
-      if (r.status === 401) errorRed = "Este enlace de cocina ya no es válido. Pídele el nuevo al dueño.";
+      if (r.status === 401) errorRed = D.invalido;
       else if (!r.ok) errorRed = "El servidor tuvo un problema. Puede que falten pedidos en esta pantalla.";
       else {
         const datos = await r.json();
