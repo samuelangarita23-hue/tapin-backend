@@ -26,6 +26,7 @@ const PERMITIDAS = [
   /^\/entrar$/,
   /^\/equipo(\/pruebas(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
+  /^\/foto-menu\/pruebas\/[a-z0-9_-]+\.jpg$/,
   /^\/conectar\/mercadopago\/volver$/,
   /^\/webhook\/wompi\/restaurante\/pruebas$/,
 ];

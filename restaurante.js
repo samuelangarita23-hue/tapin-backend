@@ -144,6 +144,21 @@ module.exports = function montarRestaurante(app, deps) {
     }
   })();
   const comandasDe = (slug) => leerConCache(archivoComandas(slug))?.datos || null;
+
+  // ---------- Fotos de los platos ----------
+  // Una carpeta por negocio (nombre por huella: nunca sale del DATA_DIR) y un JPEG
+  // por producto. La versión va en el nombre, así el navegador las guarda un año.
+  const FOTOS_DIR = path.join(DATA_DIR, "fotos-menu");
+  const MAX_FOTO = 600 * 1024;
+  const carpetaFotos = (slug) => path.join(FOTOS_DIR, crypto.createHash("sha256").update(String(slug)).digest("hex").slice(0, 24));
+  const archivoFoto = (slug, id, v) => path.join(carpetaFotos(slug), `${id}-${v}.jpg`);
+  const urlFoto = (slug, p) => (p.foto ? `/foto-menu/${encodeURIComponent(slug)}/${p.id}-${p.foto}.jpg` : "");
+  const borrarFoto = (slug, p) => {
+    if (p && p.foto) { try { fs.unlinkSync(archivoFoto(slug, p.id, p.foto)); } catch (_) { /* ya no estaba */ } }
+  };
+  // Lo que ve el cliente de cada producto.
+  const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
+    ({ id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
@@ -837,8 +852,7 @@ module.exports = function montarRestaurante(app, deps) {
       proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
       medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
       pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
-      productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
-        ({ id, categoria, nombre, descripcion, precio, disponible })),
+      productos: paraCliente(req.params.slug, rest),
     }));
   });
 
@@ -877,7 +891,11 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
-      .m-producto>div:first-child{min-width:0;overflow-wrap:anywhere;}
+      .m-producto>div:first-child,.m-producto.con-foto>div:nth-child(2){min-width:0;overflow-wrap:anywhere;}
+      .m-producto.con-foto>div:nth-child(2){flex:1;}
+      .m-foto{width:84px;height:84px;object-fit:cover;border-radius:12px;flex:none;align-self:flex-start;background:rgba(0,0,0,.05);}
+      .r-agotado .m-foto{filter:grayscale(1);opacity:.6;}
+      @media(max-width:380px){.m-foto{width:68px;height:68px;}}
       .m-producto h3,.m-linea h3{font-family:inherit;font-size:1.05rem;margin:0 0 3px;}
       .m-producto .r-suave{margin:0 0 8px;line-height:1.4;}
       .r-precio{font-weight:800;white-space:nowrap;font-size:1.03rem;}
@@ -1800,7 +1818,15 @@ module.exports = function montarRestaurante(app, deps) {
     const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
     const producto = (p) => `
       <details class="r-caja">
-        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <div class="p-foto">
+          ${p.foto ? `<img class="p-foto-img" src="${e(urlFoto(slug, p))}" alt="Foto de ${e(p.nombre)}" width="96" height="96">` : `<div class="p-foto-img p-foto-vacia" aria-hidden="true">🍽️</div>`}
+          <div>
+            <label class="r-btn claro p-foto-btn">📷 ${p.foto ? "Cambiar foto" : "Agregar foto"}<input type="file" accept="image/*" class="imp-oculto" data-subir-foto="${url(`/producto/${p.id}/foto`)}"></label>
+            ${p.foto ? `<form method="POST" action="${url(`/producto/${p.id}/foto/quitar`)}" style="display:inline;"><button type="submit" class="r-btn claro">Quitar foto</button></form>` : ""}
+            <p class="r-suave p-foto-estado" role="status">${p.foto ? "" : "Con foto, el plato se antoja más."}</p>
+          </div>
+        </div>
         <form method="POST" action="${url("/producto")}" style="margin-top:14px;">
           <input type="hidden" name="id" value="${e(p.id)}">${campos(p)}
           <button type="submit" class="r-btn">Guardar cambios</button>
@@ -2038,6 +2064,13 @@ module.exports = function montarRestaurante(app, deps) {
       .imp-fila.revisar{border:2px solid ${MARCA.oro};}
       .r-nota-imp{font-weight:700;}
       .imp-fila .r-fila .r-btn{margin-left:6px;white-space:nowrap;flex:none;}
+      .p-foto{display:flex;gap:14px;align-items:center;margin-top:14px;}
+      .p-foto-img{width:96px;height:96px;object-fit:cover;border-radius:12px;flex:none;background:var(--r-tenue);}
+      .p-foto-vacia{display:flex;align-items:center;justify-content:center;font-size:2rem;}
+      .p-foto-btn{cursor:pointer;margin:0 6px 6px 0;}
+      .p-foto-btn:focus-within{outline:2px solid ${MARCA.verde};outline-offset:2px;}
+      .p-foto-estado{margin:4px 0 0;font-size:.84rem;}
+      .p-foto-estado.mal{color:#b3261e;font-weight:700;}
       .imp-archivo{border:2px dashed var(--r-borde);border-radius:14px;padding:16px;margin:14px 0 6px;}
       .imp-archivo p{margin:0 0 8px;}
       .imp-elegir{display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin:4px 0 8px;}
@@ -2817,9 +2850,62 @@ ${leerMenuPegado.toString()}
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
       abierto: true, entrega: rest.entrega, cobro: rest.cobro, enLinea: EN_LINEA, pagos: PAGOS,
-      productos: rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible }) =>
-        ({ id, categoria, nombre, descripcion, precio, disponible })),
+      productos: paraCliente(req.params.slug, rest),
     }));
+  });
+
+  // Foto de un plato. Solo se sirve si el producto todavía la tiene.
+  app.get("/foto-menu/:slug/:archivo", (req, res) => {
+    const m = /^([A-Za-z0-9_-]{1,40})-([a-f0-9]{16})\.jpg$/.exec(req.params.archivo);
+    const rest = m && propio(todosRestaurantes(), req.params.slug);
+    const p = rest && rest.productos.find((x) => x.id === m[1] && x.foto === m[2]);
+    if (!p) return res.status(404).type("text/plain").send("No encontrada");
+    res.set({ "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Type": "image/jpeg" });
+    res.sendFile(archivoFoto(req.params.slug, p.id, p.foto), (err) => {
+      if (err && !res.headersSent) res.status(404).type("text/plain").send("No encontrada");
+    });
+  });
+
+  // El celular del dueño achica la foto a JPEG antes de enviarla; aquí se revisa otra vez.
+  app.post(`${rutaPanel}/producto/:id/foto`, exigirDueno, express.json({ limit: "1mb" }), (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const p = rest.productos.find((x) => x.id === req.params.id);
+    if (!p) return res.status(404).json({ error: "Ese producto ya no existe. Recarga la página." });
+    let buf;
+    try { buf = Buffer.from(String((req.body && req.body.datos) || ""), "base64"); } catch (_) { buf = Buffer.alloc(0); }
+    if (buf.length < 500 || !(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) {
+      return res.status(400).json({ error: "Esa foto no se pudo abrir. Tómala de nuevo." });
+    }
+    if (buf.length > MAX_FOTO) return res.status(400).json({ error: "La foto es muy pesada. Tómala de nuevo." });
+    const v = aleatorio(8);
+    try {
+      fs.mkdirSync(carpetaFotos(slug), { recursive: true });
+      const tmp = archivoFoto(slug, p.id, v) + ".tmp";
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, archivoFoto(slug, p.id, v));
+    } catch (err) {
+      console.error(`[fotos] no se pudo guardar la foto de ${slug}: ${err.message}`);
+      return res.status(500).json({ error: "No se pudo guardar la foto. Inténtalo de nuevo." });
+    }
+    const vieja = { id: p.id, foto: p.foto };
+    p.foto = v;
+    guardarRestaurante(slug, rest);
+    borrarFoto(slug, vieja);
+    res.json({ foto: urlFoto(slug, p) });
+  });
+
+  app.post(`${rutaPanel}/producto/:id/foto/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const p = rest.productos.find((x) => x.id === req.params.id);
+    if (p && p.foto) {
+      const vieja = { id: p.id, foto: p.foto };
+      delete p.foto;
+      guardarRestaurante(slug, rest);
+      borrarFoto(slug, vieja);
+    }
+    res.redirect(303, urlPanel(req) + "#menu");
   });
 
   app.post(`${rutaPanel}/producto`, exigirDueno, (req, res) => {
@@ -2852,8 +2938,10 @@ ${leerMenuPegado.toString()}
 
   app.post(`${rutaPanel}/producto/:id/borrar`, exigirDueno, (req, res) => {
     const rest = leerRestaurante(req.params.slug);
+    const borrado = rest.productos.find((p) => p.id === req.params.id);
     rest.productos = rest.productos.filter((p) => p.id !== req.params.id);
     guardarRestaurante(req.params.slug, rest);
+    borrarFoto(req.params.slug, borrado);
     res.redirect(303, urlPanel(req) + "#menu");
   });
 
@@ -3204,7 +3292,18 @@ function clienteMesa(D) {
       titulo.id = "cat-" + i;
       vista.append(titulo);
       for (const p of D.productos.filter((x) => x.categoria === cat)) {
-        const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado"));
+        const caja = crear("article", "r-caja m-producto" + (p.disponible ? "" : " r-agotado") + (p.foto ? " con-foto" : ""));
+        if (p.foto) {
+          const img = crear("img", "m-foto");
+          img.src = p.foto;
+          img.alt = "Foto de " + p.nombre;
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.width = 84;
+          img.height = 84;
+          img.onerror = () => img.remove(); // si falla, el plato se ve igual que sin foto
+          caja.append(img);
+        }
         const info = crear("div");
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
@@ -4342,6 +4441,61 @@ function clientePanel(D) {
     }
     $("imp-guardar").disabled = false;
   };
+
+  // ---- Foto de cada plato: se achica a JPEG de 900 px en el celular ----
+  async function fotoDePlato(archivo) {
+    const datos = await leerComo(archivo, "url");
+    const img = await new Promise((ok, mal) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => mal(new Error("foto"));
+      i.src = datos;
+    });
+    const lado = Math.max(img.naturalWidth, img.naturalHeight);
+    if (lado < 300) throw new Error("pequena");
+    const escala = Math.min(1, 900 / lado);
+    const lienzo = document.createElement("canvas");
+    lienzo.width = Math.round(img.naturalWidth * escala);
+    lienzo.height = Math.round(img.naturalHeight * escala);
+    const ctx = lienzo.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+    ctx.drawImage(img, 0, 0, lienzo.width, lienzo.height);
+    for (const calidad of [0.82, 0.7, 0.55]) {
+      const b64 = lienzo.toDataURL("image/jpeg", calidad).split(",")[1];
+      if (b64.length * 0.75 < 580 * 1024) return b64;
+    }
+    throw new Error("pesada");
+  }
+  for (const entrada of document.querySelectorAll("[data-subir-foto]")) {
+    entrada.onchange = async () => {
+      const archivo = entrada.files[0];
+      entrada.value = "";
+      if (!archivo) return;
+      const aviso = entrada.closest(".p-foto").querySelector(".p-foto-estado");
+      const decir = (msg, malo) => { aviso.textContent = msg; aviso.classList.toggle("mal", !!malo); };
+      decir("Subiendo la foto…");
+      entrada.disabled = true;
+      try {
+        const datos = await fotoDePlato(archivo);
+        const r = await fetch(entrada.dataset.subirFoto, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datos }) });
+        const tipo = r.headers.get("content-type") || "";
+        const resp = tipo.includes("json") ? await r.json() : {};
+        if (!r.ok) throw new Error(resp.error || "servidor");
+        decir("Foto guardada.");
+        history.replaceState(null, "", "#menu");
+        location.reload();
+      } catch (err) {
+        const m = err && err.message;
+        decir(m === "pequena" ? "La foto es muy pequeña. Tómala más de cerca."
+          : m === "foto" ? "No pudimos abrir esa foto. Prueba con otra."
+            : m === "pesada" ? "La foto es muy pesada. Prueba con otra."
+              : m === "Failed to fetch" ? "No hay conexión. Inténtalo de nuevo."
+                : m && m !== "servidor" ? m : "No se pudo guardar la foto. Inténtalo de nuevo.", true);
+        entrada.disabled = false;
+      }
+    };
+  }
 
   for (const f of document.querySelectorAll("[data-confirmar]")) {
     f.addEventListener("submit", (ev) => { if (!confirm(f.dataset.confirmar)) ev.preventDefault(); });
