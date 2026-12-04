@@ -85,7 +85,11 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.urlencoded({ extended: true }));
-app.use(express.json()); // necesario para recibir el webhook de Wompi (manda JSON)
+// Necesario para recibir el webhook de Wompi (manda JSON). Leer el menú desde
+// fotos o PDF y guardar un menú grande necesitan más espacio: esas dos rutas
+// usan su propio límite en restaurante.js (solo para el dueño ya autenticado).
+const jsonNormal = express.json();
+app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|importar)$/.test(req.path) ? next() : jsonNormal(req, res, next)));
 
 // Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
 // existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
@@ -3579,6 +3583,97 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             </div>
           </div>` : "";
 
+  // Quien ya paga el servicio de menú tiene su panel grande en Pedidos (ventas,
+  // horas pico, días más concurridos). Aquí, de las tarjetas de reseñas, solo
+  // ve lo esencial. Con ?ver=completo se ve todo, como antes.
+  const compacto = pedidosRestaurante.habilitado(slug) && req.query.vista !== "completa";
+  const bloqueActividad = `          <div class="dash-charts" id="actividad">
+            <div class="dash-panel">
+              <div class="dash-panel-top">
+                <div>
+                  <div class="dash-panel-titulo">Actividad</div>
+                  <div class="dash-panel-sub">Últimos 7 días</div>
+                </div>
+                <div>
+                  <div class="dash-panel-num">${r.semana}</div>
+                  <div class="dash-panel-numlbl">interacciones</div>
+                </div>
+              </div>
+              <div class="actividad-visual">
+                <div class="dash-actividad-bars">${barraSemana(r.dias7)}</div>
+                <div class="actividad-leyenda"><i></i><span>La barra dorada indica tu día con más actividad</span></div>
+              </div>
+              <div class="actividad-resumen">
+                <div class="actividad-metrica"><b>${r.semana}</b><span>Total semanal</span></div>
+                <div class="actividad-metrica"><b>${Math.round((r.semana / 7) * 10) / 10}</b><span>Promedio diario</span></div>
+                <div class="actividad-metrica"><b>${Math.max(0, ...r.dias7)}</b><span>Mejor día</span></div>
+              </div>
+              <div class="ultimo-toque" style="margin-top:12px;">Total histórico: <b>${r.total}</b> · Último toque: <b>${ultimoTexto}</b></div>
+            </div>
+
+            <div class="dash-panel proyeccion-panel ${esPro(negocio) ? "" : "tarjeta-bloqueada"}">
+              <div class="dash-panel-top">
+                <div>
+                  <div class="dash-panel-titulo">Proyección</div>
+                  <div class="dash-panel-sub">Estimación para ${proyeccion.etiqueta}</div>
+                </div>
+                <div>
+                  <div class="dash-panel-num">${proyeccion.suficiente ? proyeccion.proyectado : "—"}</div>
+                  ${comparativoMes.disponible
+                    ? `<div class="dash-panel-numlbl" style="color:${comparativoMes.cambioPct >= 0 ? MARCA.verde : MARCA.rojo};font-weight:700;">${comparativoMes.cambioPct >= 0 ? "+" : ""}${comparativoMes.cambioPct}% vs. mes anterior</div>`
+                    : `<div class="dash-panel-numlbl">interacciones</div>`}
+                </div>
+              </div>
+              <div class="proyeccion-grafica">
+                ${calendario.dias.some((v) => v > 0)
+                  ? graficaLinea(calendario.dias, { alto: 112, color: MARCA.verde })
+                  : `<div style="text-align:center;color:${MARCA.textoSuave};font-size:0.8rem;padding:35px 0;">Todavía no hay suficientes datos este mes.</div>`}
+                <div class="proyeccion-eje"><span>Inicio del mes</span><span>Hoy</span><span>Fin del mes</span></div>
+              </div>
+              <div class="proyeccion-periodos">
+                ${[["dia","1 día"],["semana","1 semana"],["mes","1 mes"],["semestre","6 meses"],["anio","1 año"]].map(([valor, texto]) => `<a class="proyeccion-periodo ${periodoProyeccion === valor ? "activo" : ""}" href="/mi-panel/${slug}?key=${encodeURIComponent(req.query.key)}&proyeccion=${valor}#actividad">${texto}</a>`).join("")}
+              </div>
+              ${proyeccion.suficiente
+                ? `<div class="proyeccion-metricas"><div class="proyeccion-metrica"><b>${proyeccion.minimo}–${proyeccion.maximo}</b><span>Rango</span></div><div class="proyeccion-metrica"><b>${proyeccion.promedio}/día</b><span>Promedio</span></div><div class="proyeccion-metrica"><b>${proyeccion.restantes}</b><span>Días restantes</span></div></div>`
+                : `<div class="ultimo-toque" style="margin-top:12px;">Estamos reuniendo datos — necesitas al menos 3 días y 3 toques para calcular la estimación.</div>`}
+            </div>
+          </div>`;
+  const claveUrl = encodeURIComponent(req.query.key || "");
+  const vistaCompacta = `
+          <div class="reco" style="border-left-color:${MARCA.verde};margin-bottom:18px;">
+            Tus ventas, horas pico y días más concurridos están en <a href="${enlacePedidos}" style="color:${MARCA.verdeOscuro};font-weight:700;">tu panel de pedidos</a>. Aquí ves solo tus tarjetas de reseñas.
+          </div>
+          ${bloqueActividad}
+          <div class="seccion">
+            <div class="card-titulo">Meta de toques del mes</div>
+            <div class="chart-card" style="margin-top:0;">
+              ${meta ? `
+              <div style="display:flex;justify-content:space-between;font-size:0.82rem;margin-bottom:6px;">
+                <span>${meta.toquesMes} de ${meta.metaMensual} toques en tus tarjetas</span><b>${meta.pct}%</b>
+              </div>
+              <div style="height:10px;border-radius:100px;background:${MARCA.borde};overflow:hidden;">
+                <div style="height:100%;border-radius:100px;background:${meta.pct >= 100 ? MARCA.oro : MARCA.verde};width:${meta.pct}%;"></div>
+              </div>` : `<div class="suave" style="font-size:0.84rem;margin-bottom:10px;">Ponte una meta de toques al mes y aquí verás cuánto llevas.</div>`}
+              ${soloLectura ? "" : `
+              <form method="POST" action="/mi-panel/${slug}/configuracion/meta?key=${claveUrl}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;">
+                <label for="meta-toques" class="suave" style="font-size:0.78rem;">Meta del mes</label>
+                <input id="meta-toques" type="number" name="metaMensual" min="1" value="${negocio.metaMensual || ""}" placeholder="Ej: 150"
+                       style="width:120px;padding:9px 12px;border:1px solid ${MARCA.borde};border-radius:9px;font-size:0.86rem;font-family:inherit;">
+                <button type="submit" style="background:${MARCA.verdeOscuro};color:#fff;border:none;border-radius:9px;padding:9px 16px;font-size:0.82rem;font-weight:700;cursor:pointer;">Guardar meta</button>
+              </form>`}
+            </div>
+          </div>
+          <div class="seccion seccion-actividad">
+            <div class="card-titulo">Registro de actividad <span class="suave">últimos toques</span></div>
+            <div class="chart-card" style="margin-top:0;">
+              <table class="tabla-actividad">
+                <tr><th>Fecha</th><th>Dispositivo</th></tr>
+                ${actividadReciente || `<tr><td colspan="2" style="text-align:center;color:${MARCA.textoSuave};">Sin toques todavía</td></tr>`}
+              </table>
+            </div>
+          </div>
+          <p class="suave" style="font-size:0.74rem;margin-top:14px;"><a href="/mi-panel/${slug}?key=${claveUrl}&ver=resenas&vista=completa" style="color:${MARCA.textoSuave};">Ver el panel de reseñas completo</a></p>`;
+
   res.send(`
     <html>
       <head>
@@ -3644,6 +3739,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
           </div>
           ` : ""}
 
+          ${compacto ? vistaCompacta : `
           ${tarjetaPedidos}
           ${verPedidos ? `<div class="servicio-titulo">Tarjetas de reseñas</div>` : ""}
 
@@ -3723,57 +3819,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             </div>
           </div>
 
-          <div class="dash-charts" id="actividad">
-            <div class="dash-panel">
-              <div class="dash-panel-top">
-                <div>
-                  <div class="dash-panel-titulo">Actividad</div>
-                  <div class="dash-panel-sub">Últimos 7 días</div>
-                </div>
-                <div>
-                  <div class="dash-panel-num">${r.semana}</div>
-                  <div class="dash-panel-numlbl">interacciones</div>
-                </div>
-              </div>
-              <div class="actividad-visual">
-                <div class="dash-actividad-bars">${barraSemana(r.dias7)}</div>
-                <div class="actividad-leyenda"><i></i><span>La barra dorada indica tu día con más actividad</span></div>
-              </div>
-              <div class="actividad-resumen">
-                <div class="actividad-metrica"><b>${r.semana}</b><span>Total semanal</span></div>
-                <div class="actividad-metrica"><b>${Math.round((r.semana / 7) * 10) / 10}</b><span>Promedio diario</span></div>
-                <div class="actividad-metrica"><b>${Math.max(0, ...r.dias7)}</b><span>Mejor día</span></div>
-              </div>
-              <div class="ultimo-toque" style="margin-top:12px;">Total histórico: <b>${r.total}</b> · Último toque: <b>${ultimoTexto}</b></div>
-            </div>
-
-            <div class="dash-panel proyeccion-panel ${esPro(negocio) ? "" : "tarjeta-bloqueada"}">
-              <div class="dash-panel-top">
-                <div>
-                  <div class="dash-panel-titulo">Proyección</div>
-                  <div class="dash-panel-sub">Estimación para ${proyeccion.etiqueta}</div>
-                </div>
-                <div>
-                  <div class="dash-panel-num">${proyeccion.suficiente ? proyeccion.proyectado : "—"}</div>
-                  ${comparativoMes.disponible
-                    ? `<div class="dash-panel-numlbl" style="color:${comparativoMes.cambioPct >= 0 ? MARCA.verde : MARCA.rojo};font-weight:700;">${comparativoMes.cambioPct >= 0 ? "+" : ""}${comparativoMes.cambioPct}% vs. mes anterior</div>`
-                    : `<div class="dash-panel-numlbl">interacciones</div>`}
-                </div>
-              </div>
-              <div class="proyeccion-grafica">
-                ${calendario.dias.some((v) => v > 0)
-                  ? graficaLinea(calendario.dias, { alto: 112, color: MARCA.verde })
-                  : `<div style="text-align:center;color:${MARCA.textoSuave};font-size:0.8rem;padding:35px 0;">Todavía no hay suficientes datos este mes.</div>`}
-                <div class="proyeccion-eje"><span>Inicio del mes</span><span>Hoy</span><span>Fin del mes</span></div>
-              </div>
-              <div class="proyeccion-periodos">
-                ${[["dia","1 día"],["semana","1 semana"],["mes","1 mes"],["semestre","6 meses"],["anio","1 año"]].map(([valor, texto]) => `<a class="proyeccion-periodo ${periodoProyeccion === valor ? "activo" : ""}" href="/mi-panel/${slug}?key=${encodeURIComponent(req.query.key)}&proyeccion=${valor}#actividad">${texto}</a>`).join("")}
-              </div>
-              ${proyeccion.suficiente
-                ? `<div class="proyeccion-metricas"><div class="proyeccion-metrica"><b>${proyeccion.minimo}–${proyeccion.maximo}</b><span>Rango</span></div><div class="proyeccion-metrica"><b>${proyeccion.promedio}/día</b><span>Promedio</span></div><div class="proyeccion-metrica"><b>${proyeccion.restantes}</b><span>Días restantes</span></div></div>`
-                : `<div class="ultimo-toque" style="margin-top:12px;">Estamos reuniendo datos — necesitas al menos 3 días y 3 toques para calcular la estimación.</div>`}
-            </div>
-          </div>
+          ${bloqueActividad}
 
           ${tarjetasVinculadas.length > 0 ? `
           <div class="seccion">
@@ -4081,6 +4127,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
               </div>
             </div>
           </div>
+          `}
           `}
 
         </div>
