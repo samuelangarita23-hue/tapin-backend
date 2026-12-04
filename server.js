@@ -89,7 +89,7 @@ app.use(express.urlencoded({ extended: true }));
 // fotos o PDF y guardar un menú grande necesitan más espacio: esas dos rutas
 // usan su propio límite en restaurante.js (solo para el dueño ya autenticado).
 const jsonNormal = express.json();
-app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|importar|producto\/[^/]+\/foto)$/.test(req.path) ? next() : jsonNormal(req, res, next)));
+app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|importar|categoria-foto|producto\/[^/]+\/foto)$/.test(req.path) ? next() : jsonNormal(req, res, next)));
 
 // Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
 // existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
