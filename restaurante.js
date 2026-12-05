@@ -31,6 +31,7 @@ const path = require("path");
 const crypto = require("crypto");
 const lectorMenu = require("./lector-menu");
 const enlaceMenu = require("./enlace-menu");
+const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el navegador
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -2538,8 +2539,11 @@ ${seccionResumen}
       ${htmlSidebarNegocio ? `</main></div>` : ""}
       <script>${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
+${lectorLocal.textoDePaginaPdf.toString()}
+${lectorLocal.prepararTextoLeido.toString()}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), leerEnlace: urlPanel(req, "/leer-enlace"),
+        ia: lectorMenu.disponible(), local: "/lector-local/", leePdf: lectorLocal.leePdf, leeFotos: lectorLocal.leeFotos,
         fotoProducto: urlPanel(req, "/producto/__ID__/foto"), fotoCategoria: urlPanel(req, "/categoria-foto"), maximo: MAX_IMPORTAR,
         inicial: "en-vivo",
         actuales: rest.productos.map((p) => ({ categoria: p.categoria, nombre: p.nombre, precio: p.precio })),
@@ -2859,6 +2863,8 @@ ${leerMenuPegado.toString()}
   // y la guarde con /importar. Cada lectura con IA cuesta, así que hay un tope
   // diario por negocio (en memoria; se reinicia con el servidor, lo cual está bien).
   const lecturasHoy = new Map(); // slug -> { dia, n }
+  // Librerías para leer PDF y fotos sin IA en el navegador del dueño (pdf.js y Tesseract).
+  lectorLocal.montar(app);
   app.post(`${rutaPanel}/leer-menu`, exigirDueno, express.json({ limit: "30mb" }), async (req, res) => {
     const { slug } = req.params;
     const archivos = req.body && Array.isArray(req.body.archivos) ? req.body.archivos : null;
@@ -2891,17 +2897,29 @@ ${leerMenuPegado.toString()}
     } else {
       partes = [{ clase: "texto", web: true, nombre: r.web.nombre, texto: r.web.texto, fotos: r.web.fotos }];
     }
-    await responderLectura(req, res, partes);
+    await responderLectura(req, res, partes, true);
   });
 
-  async function responderLectura(req, res, partes) {
+  async function responderLectura(req, res, partes, desdeEnlace = false) {
     const { slug } = req.params;
-    // Sin la IA configurada: Word, texto y páginas web con el lector simple; fotos y PDF no.
+    // Sin la IA configurada: Word, texto y páginas web con el lector simple. Las fotos
+    // y los PDF los lee el navegador del dueño, sin IA (lector-local.js).
     if (!lectorMenu.disponible()) {
-      if (partes.some((p) => p.clase !== "texto")) {
-        return res.status(503).json({ error: "Leer fotos y PDF todavía no está activo. Mientras tanto, copia el texto del menú y pégalo en el cuadro de arriba, o sube el Word (.docx)." });
+      const locales = partes.filter((p) => p.clase !== "texto");
+      const textos = partes.filter((p) => p.clase === "texto");
+      const productos = textos.length ? leerMenuPegado(textos.map((p) => p.texto).join("\n\n")) : [];
+      if (locales.length) {
+        // Si llegaron desde un enlace, se devuelven al navegador para que él los lea.
+        const pesan = locales.reduce((t, p) => t + p.buf.length, 0);
+        if (!desdeEnlace || pesan > 15 * 1024 * 1024) {
+          return res.status(422).json({ error: desdeEnlace
+            ? "El archivo del enlace es muy pesado para leerlo aquí. Descárgalo y súbelo con el botón de arriba."
+            : "Vuelve a cargar esta página y sube otra vez el archivo." });
+        }
+        return res.json({ productos, problema: "", simple: true, local: locales.map((p) => ({
+          nombre: p.nombre, tipo: p.clase === "pdf" ? "application/pdf" : p.tipo, datos: p.buf.toString("base64"),
+        })) });
       }
-      const productos = leerMenuPegado(partes.map((p) => p.texto).join("\n\n"));
       if (!productos.length) return res.status(422).json({ error: "No encontramos productos con precio. Revisa que cada producto tenga su precio en la misma línea." });
       return res.json({ productos, problema: "", simple: true });
     }
@@ -4503,6 +4521,9 @@ function clientePanel(D) {
   });
   // Las fotos del celular pesan mucho: se achican a JPEG (lado mayor 2000 px) antes de enviarlas.
   async function prepararFoto(archivo) {
+    return (await lienzoDeFoto(archivo)).toDataURL("image/jpeg", 0.85).split(",")[1];
+  }
+  async function lienzoDeFoto(archivo) {
     const datos = await leerComo(archivo, "url");
     const img = await new Promise((ok, mal) => {
       const i = new Image();
@@ -4532,7 +4553,174 @@ function clientePanel(D) {
     const contraste = n ? Math.sqrt(Math.max(0, suma2 / n - brillo * brillo)) : 50;
     if (brillo < 30 && contraste < 20) throw new Error("oscura");
     if (contraste < 6) throw new Error("blanca");
-    return lienzo.toDataURL("image/jpeg", 0.85).split(",")[1];
+    return lienzo;
+  }
+
+  // ---- Lectura SIN IA, aquí mismo en el navegador ----
+  // PDF con texto: pdf.js saca el texto. Fotos y PDF escaneados: Tesseract lee las
+  // letras (OCR). El texto pasa por el lector simple y el dueño lo revisa.
+  const esPdf = (a) => a.type === "application/pdf" || /\.pdf$/i.test(a.name || "");
+  const esFoto = (a) => (a.type || "").startsWith("image/");
+  const cargarScript = (src) => new Promise((ok, mal) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = () => mal(new Error("libreria"));
+    document.head.append(s);
+  });
+  let motorOcr = null, avisoOcr = () => {};
+  async function leerLetras(lienzo, aviso) {
+    if (!D.leeFotos) throw new Error("sin-ocr");
+    avisoOcr = aviso;
+    if (!motorOcr) {
+      if (!window.Tesseract) await cargarScript(D.local + "tesseract.min.js");
+      const base = location.origin + D.local;
+      motorOcr = await window.Tesseract.createWorker("spa", 1, {
+        workerPath: base + "worker.min.js", corePath: base + "core", langPath: base + "idioma",
+        logger: (m) => { if (m && m.status === "recognizing text") avisoOcr(Math.round((m.progress || 0) * 100)); },
+      });
+    }
+    // Blanco y negro con umbral local (método de Bradley): quita sombras y fondos de color.
+    const limpio = document.createElement("canvas");
+    limpio.width = lienzo.width; limpio.height = lienzo.height;
+    const cx = limpio.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(lienzo, 0, 0);
+    const W = limpio.width, H = limpio.height;
+    const img = cx.getImageData(0, 0, W, H), px = img.data;
+    const gris = new Float64Array(W * H);
+    for (let i = 0, j = 0; j < gris.length; i += 4, j++) gris[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    const suma = new Float64Array((W + 1) * (H + 1)); // imagen integral
+    for (let y = 1; y <= H; y++) {
+      let fila = 0;
+      for (let x = 1; x <= W; x++) { fila += gris[(y - 1) * W + x - 1]; suma[y * (W + 1) + x] = suma[(y - 1) * (W + 1) + x] + fila; }
+    }
+    const r2 = Math.max(8, Math.round(Math.max(W, H) / 24));
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - r2), y1 = Math.min(H, y + r2 + 1);
+      for (let x = 0; x < W; x++) {
+        const x0 = Math.max(0, x - r2), x1 = Math.min(W, x + r2 + 1);
+        const area = (x1 - x0) * (y1 - y0);
+        const media = (suma[y1 * (W + 1) + x1] - suma[y0 * (W + 1) + x1] - suma[y1 * (W + 1) + x0] + suma[y0 * (W + 1) + x0]) / area;
+        const v = gris[y * W + x] < media * 0.85 ? 0 : 255;
+        const i = (y * W + x) * 4;
+        px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
+      }
+    }
+    cx.putImageData(img, 0, 0);
+    // rotateAuto endereza la foto si quedó un poco torcida.
+    const r = await motorOcr.recognize(limpio, { rotateAuto: true }, { text: true, blocks: true });
+    // Cada palabra con su posición: así el nombre y el precio de una misma fila
+    // quedan juntos aunque el OCR los haya leído en bloques distintos.
+    const items = [];
+    const alto = lienzo.height;
+    for (const b of r.data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
+      const lb = l.bbox || {};
+      const base = l.baseline && l.baseline.y0 ? l.baseline.y0 : lb.y1;
+      const h = Math.max(4, (lb.y1 || 0) - (lb.y0 || 0));
+      for (const w of l.words || []) {
+        if (!w.text || !w.text.trim() || (w.confidence || 0) < 25) continue;
+        const wb = w.bbox;
+        // El espacio al final separa siempre las palabras que leyó el OCR.
+        items.push({ str: w.text + " ", transform: [1, 0, 0, 1, wb.x0, alto - base], width: wb.x1 - wb.x0, height: h });
+      }
+    }
+    return { texto: items.length ? textoDePaginaPdf(items, lienzo.width) : (r.data.text || ""), confianza: r.data.confidence || 0 };
+  }
+  async function leerPdfLocal(buffer, nombre, aviso) {
+    if (!D.leePdf) throw new Error("sin-pdf");
+    const pdfjs = await import(D.local + "pdf.min.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = D.local + "pdf.worker.min.mjs";
+    const tarea = pdfjs.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false, wasmUrl: D.local + "pdfwasm/" });
+    const doc = await tarea.promise;
+    const total = Math.min(doc.numPages, 15);
+    const partes = [];
+    let escaneadas = 0, confianza = 100;
+    for (let n = 1; n <= total; n++) {
+      const pagina = await doc.getPage(n);
+      const vista = pagina.getViewport({ scale: 1 });
+      aviso("Leyendo “" + nombre + "”, página " + n + " de " + total + "…");
+      const contenido = await pagina.getTextContent();
+      let texto = textoDePaginaPdf(contenido.items, vista.width);
+      // Sin texto (escaneado, o letras convertidas en dibujo como en Canva): se lee como foto.
+      if (texto.replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ0-9]/g, "").length < 25) {
+        const escala = Math.min(4, 2200 / Math.max(vista.width, vista.height));
+        const v2 = pagina.getViewport({ scale: escala });
+        const lienzo = document.createElement("canvas");
+        lienzo.width = Math.round(v2.width); lienzo.height = Math.round(v2.height);
+        const ctx = lienzo.getContext("2d");
+        ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+        await pagina.render({ canvasContext: ctx, canvas: lienzo, viewport: v2 }).promise;
+        const r = await leerLetras(lienzo, (pct) => aviso("Leyendo las letras de “" + nombre + "”, página " + n + " de " + total + "… " + pct + "%"));
+        texto = r.texto;
+        escaneadas++;
+        confianza = Math.min(confianza, r.confianza);
+      }
+      partes.push(texto);
+      pagina.cleanup();
+    }
+    const recortado = doc.numPages > total;
+    try { await tarea.destroy(); } catch (_) { /* ya se leyó: no importa */ }
+    return { texto: partes.join("\n\n"), ocr: escaneadas > 0, confianza, recortado };
+  }
+  // archivos: File o Blob con nombre. Devuelve los productos, o lanza un error con mensaje.
+  async function leerSinIA(archivos, otros) {
+    const textos = [];
+    let usoOcr = false, confianza = 100, recortado = false;
+    for (let i = 0; i < archivos.length; i++) {
+      const a = archivos[i];
+      const cual = archivos.length > 1 ? " (" + (i + 1) + " de " + archivos.length + ")" : "";
+      if (esPdf(a)) {
+        if (a.size > 20 * 1024 * 1024) throw new Error("“" + a.name + "” es muy pesado (máximo 20 MB).");
+        const r = await leerPdfLocal(await leerComo(a), a.name || "el PDF", (m) => estado(m + cual, "leyendo"));
+        textos.push(r.texto);
+        usoOcr = usoOcr || r.ocr; confianza = Math.min(confianza, r.confianza); recortado = recortado || r.recortado;
+      } else {
+        estado("Preparando la foto “" + a.name + "”" + cual + "…", "leyendo");
+        const lienzo = await lienzoDeFoto(a);
+        const r = await leerLetras(lienzo, (pct) => estado("Leyendo las letras de “" + a.name + "”" + cual + "… " + pct + "%. La primera vez tarda un poco más.", "leyendo"));
+        textos.push(r.texto);
+        usoOcr = true; confianza = Math.min(confianza, r.confianza);
+      }
+    }
+    const texto = prepararTextoLeido(textos.join("\n\n"));
+    const productos = leerMenuPegado(texto).concat(otros || []);
+    return { texto, productos, usoOcr, confianza, recortado };
+  }
+  function mostrarLecturaSinIA(r) {
+    // El texto leído queda en el cuadro de abajo: el dueño puede corregirlo y volver a revisar.
+    if (r.texto) $("imp-texto").value = r.texto.slice(0, 40000);
+    if (!r.productos.length) {
+      return estado("No encontramos productos con precio en lo que leímos. "
+        + (r.usoOcr ? CONSEJO + " Si tienes el menú en PDF o Word, súbelo: se lee mejor que una foto. " : "")
+        + "Lo que alcanzamos a leer quedó en el cuadro “Tu menú”: corrígelo ahí y toca Revisar menú.", "mal");
+    }
+    const dudosos = r.productos.filter((x) => x.aviso || x.precio === null).length;
+    estado("Encontramos " + r.productos.length + (r.productos.length === 1 ? " producto" : " productos") + ". "
+      + "Lo leímos sin IA, así que puede haber errores: revisa cada nombre y precio antes de guardar. "
+      + (dudosos ? dudosos + (dudosos === 1 ? " quedó marcado" : " quedaron marcados") + " para que los revises. " : "")
+      + (r.usoOcr && r.confianza < 60 ? "La foto no se leyó del todo bien: si faltan productos, toma otra foto más de cerca y con buena luz. " : "")
+      + (r.recortado ? "Solo leímos las primeras 15 páginas. " : "")
+      + "El texto leído quedó en el cuadro “Tu menú”: si algo salió mal, corrígelo ahí y toca Revisar menú. Las fotos de los platos ponlas después en cada producto.", "bien");
+    mostrarLista(r.productos);
+  }
+  async function procesarSinIA(archivos, otros) {
+    $("imp-archivos").disabled = true;
+    $("imp-leer-enlace").disabled = true;
+    try {
+      mostrarLecturaSinIA(await leerSinIA(archivos, otros));
+    } catch (err) {
+      const m = err && err.message;
+      if (window.console) console.error("[lector sin IA]", err);
+      estado(m === "pequena" ? "La foto es muy pequeña para leer los precios. Tómala más de cerca. " + CONSEJO
+        : m === "oscura" ? "La foto está muy oscura. Tómala con más luz. " + CONSEJO
+          : m === "blanca" ? "La foto no deja ver ningún texto (salió en blanco, tapada o con reflejo). " + CONSEJO
+            : m === "sin-ocr" || m === "sin-pdf" ? "Leer este tipo de archivo todavía no está activo. Copia el texto del menú y pégalo abajo, o sube el Word (.docx)."
+              : m === "libreria" ? "No pudimos cargar el lector. Revisa tu conexión y vuelve a intentarlo."
+                : /PasswordException|password/i.test(String(err && err.name) + m) ? "Ese PDF tiene contraseña. Ábrelo, guárdalo sin contraseña y súbelo otra vez."
+                  : m && /^“/.test(m) ? m
+                    : "No pudimos leer ese archivo. Si es una foto, tómala de nuevo; también puedes pegar el texto del menú abajo.", "mal");
+    } finally {
+      $("imp-archivos").disabled = false;
+      $("imp-leer-enlace").disabled = false;
+    }
   }
   const aBase64 = (buffer) => {
     const bytes = new Uint8Array(buffer);
@@ -4547,6 +4735,30 @@ function clientePanel(D) {
     if (!elegidos.length) return;
     error("");
     if (elegidos.length > 10) return estado("Sube máximo 10 archivos a la vez.", "mal");
+    // Sin IA: las fotos y los PDF se leen aquí; el Word y el texto, en el servidor.
+    if (!D.ia) {
+      const locales = elegidos.filter((a) => esPdf(a) || esFoto(a));
+      let otros = [];
+      const resto = elegidos.filter((a) => !locales.includes(a));
+      if (resto.length) {
+        estado("Leyendo " + (resto.length === 1 ? "“" + resto[0].name + "”" : resto.length + " archivos") + "…", "leyendo");
+        try {
+          const subir = [];
+          for (const a of resto) subir.push({ nombre: a.name, datos: aBase64(await leerComo(a)) });
+          const r = await fetch(D.leer, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archivos: subir }) });
+          const datos = (r.headers.get("content-type") || "").includes("json") ? await r.json() : {};
+          if (!r.ok || !Array.isArray(datos.productos)) return estado(datos.error || "No pudimos leer el archivo. Inténtalo de nuevo.", "mal");
+          otros = datos.productos;
+        } catch (_) {
+          return estado("No hay conexión. Inténtalo de nuevo cuando tengas internet.", "mal");
+        }
+        if (!locales.length) {
+          estado("Encontramos " + otros.length + (otros.length === 1 ? " producto" : " productos") + ". Revisa cada nombre y precio antes de guardar.", "bien");
+          return mostrarLista(otros);
+        }
+      }
+      return procesarSinIA(locales, otros);
+    }
     const archivos = [];
     estado("Preparando " + (elegidos.length === 1 ? "el archivo" : elegidos.length + " archivos") + "…");
     for (const a of elegidos) {
@@ -4587,6 +4799,16 @@ function clientePanel(D) {
       const datos = tipo.includes("json") ? await r.json() : {};
       if (!r.ok || !Array.isArray(datos.productos)) {
         return estado(datos.error || "No pudimos leer el menú. Vuelve a entrar a tu panel e inténtalo de nuevo.", "mal");
+      }
+      // Sin IA, el PDF o la foto del enlace vuelve aquí y se lee en este navegador.
+      if (Array.isArray(datos.local) && datos.local.length) {
+        const archivos = datos.local.map((x) => {
+          const bin = atob(x.datos);
+          const bytes = new Uint8Array(bin.length);
+          for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+          return new File([bytes], x.nombre || "menu", { type: x.tipo });
+        });
+        return await procesarSinIA(archivos, datos.productos);
       }
       // Fuentes de las fotos: las que subió el dueño ya están aquí; las del PDF, Word o web llegan del servidor.
       const fuentes = new Map();
