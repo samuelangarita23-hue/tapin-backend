@@ -27,6 +27,8 @@ const PERMITIDAS = [
   /^\/equipo(\/pruebas(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
   /^\/foto-menu\/pruebas\/[a-z0-9_-]+\.jpg$/,
+  // Librerías del lector de menús sin IA (lista cerrada dentro de lector-local.js).
+  /^\/lector-local\/[a-z0-9_./-]+$/,
   /^\/conectar\/mercadopago\/volver$/,
   /^\/webhook\/wompi\/restaurante\/pruebas$/,
 ];
