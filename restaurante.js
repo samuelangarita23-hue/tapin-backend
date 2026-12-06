@@ -1035,6 +1035,23 @@ module.exports = function montarRestaurante(app, deps) {
     };
   }
 
+  // Formas de pago que ve el cliente. La vista previa del dueño usa las mismas,
+  // para que vea lo que de verdad le aparecerá al cliente.
+  function opcionesDePago(slug, rest) {
+    const activo = sistemaActivo(slug, rest);
+    return {
+      entrega: rest.entrega,
+      cobro: rest.cobro,
+      enLinea: EN_LINEA,
+      sistema: SISTEMAS[activo] || "",
+      pruebaPago: (rest[activo] || {}).ambiente === "test",
+      enlacePago: ENLACE,
+      proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
+      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
+      pagos: [...(activo ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
+    };
+  }
+
   app.get("/mesa/:slug/:codigo", (req, res) => {
     const ctx = buscarMesa(req);
     if (!ctx || ctx.general === "no") {
@@ -1047,15 +1064,7 @@ module.exports = function montarRestaurante(app, deps) {
       abierto: recibePedidos(ctx),
       soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
       mesas: ctx.general && recibePedidos(ctx) ? [...new Set(rest.mesas.map((x) => x.nombre))] : null,
-      entrega: rest.entrega,
-      cobro: rest.cobro,
-      enLinea: EN_LINEA,
-      sistema: SISTEMAS[sistemaActivo(req.params.slug, rest)] || "",
-      pruebaPago: (rest[sistemaActivo(req.params.slug, rest)] || {}).ambiente === "test",
-      enlacePago: ENLACE,
-      proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
-      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
-      pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
+      ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
@@ -1916,14 +1925,35 @@ module.exports = function montarRestaurante(app, deps) {
       @media(max-width:600px){.r-cols{grid-template-columns:1fr;}}
       .r-cols h2{font-size:1.1rem;margin:6px 0 10px;}
       .r-num{font-size:1.35rem;font-weight:800;}
-      .r-item{font-size:1.02rem;margin:6px 0;overflow-wrap:anywhere;}
+      .r-item{font-size:1.15rem;font-weight:600;margin:6px 0;overflow-wrap:anywhere;}
       .r-nota{background:#fff3cd;color:#5c4400;border-radius:8px;padding:5px 9px;font-weight:700;overflow-wrap:anywhere;}
       .r-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
       .r-aviso{border:2px solid ${MARCA.oro};}
       .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
       .r-devolver b{overflow-wrap:anywhere;}
+      .r-activar{display:block;width:100%;text-align:left;font:inherit;font-size:1.15rem;font-weight:800;cursor:pointer;border:0;border-radius:16px;padding:18px 20px;margin:0 0 14px;background:#f2b632;color:#062e1e;animation:r-latido 1.6s ease-in-out infinite;}
+      .r-activar small{display:block;font-size:.88rem;font-weight:600;margin-top:4px;}
+      .r-activar[hidden]{display:none;}
+      @keyframes r-latido{50%{box-shadow:0 0 0 7px rgba(242,182,50,.35);}}
+      .r-aviso{font-size:1.1rem;}
+      .r-tiempo{font-weight:800;font-size:.9rem;border-radius:99px;padding:2px 10px;background:rgba(6,46,30,.08);white-space:nowrap;}
+      .r-tarde{border:3px solid ${MARCA.rojo}!important;}
+      .r-tarde .r-tiempo{background:${MARCA.rojo};color:#fff;}
+      .r-nueva{animation:r-entra 1s ease-in-out 3;}
+      @keyframes r-entra{50%{box-shadow:0 0 0 6px rgba(242,182,50,.6);}}
+      @media(prefers-reduced-motion:reduce){.r-activar,.r-nueva{animation:none;}}
       .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
       ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
+      .r-cifras{display:grid;grid-template-columns:repeat(${COLUMNAS[rol].length + 1},minmax(0,1fr));gap:10px;margin:0 0 14px;}
+      .r-cifras:empty{display:none;}
+      .r-cifra{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;}
+      .r-cifra b{font-size:2rem;line-height:1.1;font-variant-numeric:tabular-nums;}
+      .r-cifra span{color:var(--r-suave);font-size:.86rem;font-weight:600;}
+      .r-cifra small{font-weight:800;font-size:.8rem;margin-top:2px;}
+      .r-cifra.toca{border:3px solid #f2b632;padding:10px 12px;}
+      .r-cifra.tarde{background:${MARCA.rojo};border-color:${MARCA.rojo};color:#fff;}
+      .r-cifra.tarde span{color:#fff;}
+      @media(max-width:700px){.r-cifras{grid-template-columns:repeat(${Math.ceil((COLUMNAS[rol].length + 1) / 2)},minmax(0,1fr));}.r-cifra b{font-size:1.5rem;}}
     `, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
       <div class="content">
@@ -1934,6 +1964,8 @@ module.exports = function montarRestaurante(app, deps) {
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
+        <button type="button" class="r-activar" id="activar">🔔 Toca aquí para activar los avisos con sonido<small>Así no se te pasa ningún pedido ni mesa que llame. La pantalla se queda encendida.</small></button>
+        <div class="r-cifras" id="cifras" role="group" aria-label="Resumen de pedidos"></div>
         <div id="avisos" aria-live="polite"></div>
         <div class="r-cols" id="columnas"></div>
       </div>
@@ -2123,7 +2155,8 @@ module.exports = function montarRestaurante(app, deps) {
       const fc = Object.prototype.hasOwnProperty.call(fotosCat, cat) ? fotosCat[cat] : "";
       return `
       <details class="r-caja p-grupo" data-recordar="${e(cat)}">
-        <summary><b>${e(cat)}</b>${fc ? " 🖼️" : ""}<span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span></summary>
+        <summary><b>${e(cat)}</b>${fc ? " 🖼️" : ""}<span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span>
+          <span class="m-resumen">${e(lista.slice(0, 6).map((x) => x.nombre + (x.disponible === false ? " (agotado)" : "")).join(" · ") + (lista.length > 6 ? " · y " + (lista.length - 6) + " más" : ""))}</span></summary>
         <div class="p-foto p-foto-seccion">
           ${fc ? `<img class="p-foto-img p-foto-ancha" src="${e(fc)}" alt="Foto de la sección ${e(cat)}" width="160" height="90">` : `<div class="p-foto-img p-foto-vacia p-foto-ancha" aria-hidden="true">🖼️</div>`}
           <div>
@@ -2230,6 +2263,39 @@ module.exports = function montarRestaurante(app, deps) {
       [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
     ];
     const listo = pasos.every((p) => p[0]);
+    // Fila de 4 cifras arriba de cada sección: el mismo tablero en todo el panel.
+    const tablero = (cifras, etiqueta) => `
+        <div class="v-cifras t-cifras" role="group" aria-label="${e(etiqueta)}">${cifras.map(([valor, texto, tono]) => `
+          <div class="v-cifra${tono ? " " + tono : ""}"><b>${e(String(valor))}</b><span>${e(texto)}</span></div>`).join("")}
+        </div>`;
+    const agotados = rest.productos.filter((p) => p.disponible === false).length;
+    const conFoto = rest.productos.filter((p) => p.foto).length;
+    const activoAhora = sistemaActivo(slug, rest);
+    const contarRol = (r) => equipos.filter((d) => d.rol === r).length;
+    const tableroMenu = tablero([
+      [rest.productos.length, rest.productos.length === 1 ? "producto" : "productos"],
+      [categorias.length, categorias.length === 1 ? "categoría" : "categorías"],
+      [agotados, agotados === 1 ? "agotado" : "agotados", agotados ? "t-aviso" : ""],
+      [rest.productos.length ? `${Math.round((conFoto / rest.productos.length) * 100)}%` : "0%", "con foto"],
+    ], "Cifras del menú");
+    const tableroMesas = tablero([
+      [rest.mesas.length, rest.mesas.length === 1 ? "mesa" : "mesas"],
+      [n.hoy.pedidos, "pedidos hoy"],
+      [n.enCurso, "en curso ahora", n.enCurso ? "t-aviso" : ""],
+      [n.mesas.length ? n.mesas[0].nombre : "—", "la que más pide (30 días)"],
+    ], "Cifras de las mesas");
+    const tableroCobros = tablero([
+      [activoAhora ? SISTEMAS[activoAhora] : "No", "pago en línea", activoAhora ? "t-bien" : ""],
+      [cuentas.length, cuentas.length === 1 ? "cuenta de transferencia" : "cuentas de transferencia"],
+      [enlaceCobro ? "Sí" : "No", "enlace de pago"],
+      [n.pagos.length ? n.pagos[0].nombre : "—", "cómo más pagan (30 días)"],
+    ], "Cifras de los cobros");
+    const tableroEquipo = tablero([
+      [equipos.length, equipos.length === 1 ? "equipo activado" : "equipos activados"],
+      [contarRol("cocina"), "en cocina"],
+      [contarRol("mesero"), contarRol("mesero") === 1 ? "mesero" : "meseros"],
+      [pinAct ? "Listo" : "Falta", "PIN de activación", pinAct ? "t-bien" : "t-aviso"],
+    ], "Cifras del equipo");
     const seccionResumen = `
         <section class="p-seccion" id="resumen" data-seccion>
         <h2>Resumen</h2>
@@ -2266,6 +2332,12 @@ module.exports = function montarRestaurante(app, deps) {
             ${n.mesas.length ? lista(n.mesas, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
           <div class="r-caja"><b>Cómo pagan</b><p class="r-suave n-nota">Últimos 30 días</p>
             ${n.pagos.length ? lista(n.pagos, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+          <div class="r-caja"><b>Estado de los pedidos</b><p class="r-suave n-nota">Ahora y últimos 30 días</p>
+            <div class="n-item"><div class="r-fila"><span>En curso ahora</span><b>${n.enCurso}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Sin pagar todavía</span><b>${n.porCobrar}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Atendidos en 30 días</span><b>${n.pedidos30}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Cancelados en 30 días</span><b>${n.cancelados30}</b></div>
+              <div class="n-pista"><i style="width:${n.pedidos30 + n.cancelados30 ? Math.round((n.cancelados30 / (n.pedidos30 + n.cancelados30)) * 100) : 0}%;background:${MARCA.rojo};"></i></div></div></div>
         </div>`}
         <p class="r-suave">Las ventas son el valor de los pedidos no cancelados. Comprueba siempre los pagos en tu cuenta o en la caja.</p>
         </section>`;
@@ -2326,12 +2398,28 @@ module.exports = function montarRestaurante(app, deps) {
       .p-grupo[open]>summary{margin-bottom:12px;}
       .p-grupo .r-caja{box-shadow:none;}
       .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
+      .p-grupo>summary{flex-wrap:wrap;}
+      .m-resumen{flex:1 1 100%;color:var(--r-suave);font-size:.86rem;font-weight:500;overflow-wrap:anywhere;margin-top:-4px;}
+      .p-grupo[open] .m-resumen{display:none;}
       @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
       ${ESTILO_SIDEBAR_NEGOCIO}
       .dashboard-main{padding:0;}
       .dashboard-main .content{max-width:1120px;padding:30px 28px 80px;}
-      .dashboard-main .p-seccion:not(#en-vivo),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      .dashboard-main .p-seccion:not(#en-vivo):not(#resumen),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      /* Tablero: en pantallas anchas las ventas se ven como un panel de cifras completo. */
+      @media(min-width:1000px){
+        .dashboard-main .n-tarjetas{grid-template-columns:repeat(4,minmax(0,1fr));}
+        .dashboard-main .n-dos{grid-template-columns:repeat(3,minmax(0,1fr));}
+        .dashboard-main .n-tarjeta b{font-size:1.45rem;}
+      }
+      .t-cifras .v-cifra{display:flex;flex-direction:column;justify-content:space-between;min-height:78px;}
+      .t-cifras .v-cifra b{font-size:1.3rem;overflow-wrap:anywhere;}
+      .v-cifra.t-aviso{border-left:5px solid #f2b632;}
+      .v-cifra.t-bien{border-left:5px solid ${MARCA.verde};}
+      .m-mesas{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;align-items:start;margin-bottom:14px;}
+      .m-mesas>.r-caja{margin:0;}
+      .m-mesas>details[open]{grid-column:1/-1;}
       /* Con barra lateral, las pestañas solo hacen falta en el celular: una fila que se desliza. */
       @media(min-width:901px){.dashboard-main .p-nav{display:none;}}
       @media(max-width:900px){
@@ -2414,6 +2502,11 @@ module.exports = function montarRestaurante(app, deps) {
       .v-alerta.cuenta{background:#f2b632;color:#062e1e;}
       .v-alerta.devolver{background:#fff;color:${MARCA.rojo};border:2px solid ${MARCA.rojo};}
       .v-alerta-t{flex:none;font-size:.84rem;font-weight:700;opacity:.9;}
+      .v-alerta-fila{display:flex;gap:8px;align-items:stretch;}
+      .v-alerta-fila .v-alerta{flex:1;min-width:0;}
+      .v-alerta-fila .v-atendido{flex:none;min-height:56px;border-radius:14px;padding:0 18px;}
+      .v-atencion{background:#f2b632!important;color:#062e1e!important;border-color:#f2b632!important;animation:v-latido 1.6s ease-in-out infinite;}
+      @keyframes v-latido{50%{box-shadow:0 0 0 6px rgba(242,182,50,.35);}}
       .v-alerta-t.tarde{text-decoration:underline;}
       .v-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;}
       .v-mesa{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:128px;text-align:left;font:inherit;color:var(--r-texto);background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:14px;cursor:pointer;transition:transform .12s,box-shadow .12s;}
@@ -2460,7 +2553,7 @@ module.exports = function montarRestaurante(app, deps) {
       .v-chip.cuenta{background:#f2b632;color:#062e1e;}
       .v-chip.listo{background:${MARCA.verde};color:#fff;}
       @media(max-width:700px){.v-cifras{grid-template-columns:repeat(2,minmax(0,1fr));}.v-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}
-      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}}
+      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}.v-atencion{animation:none;}}
     `, `
       ${htmlSidebarNegocio ? `<div class="dashboard-layout">
       ${htmlSidebarNegocio({ slug, clave: req.claveDueno, nombre: req.negocio.nombre, activo: "pedidos", pedidos: true, soloLectura: false })}
@@ -2510,6 +2603,12 @@ ${seccionResumen}
         <section class="p-seccion" id="atencion" data-seccion>
         <h2>Atención</h2>
         <p class="r-suave">Elige qué puede hacer el cliente y cómo recibe y paga su pedido.</p>
+        ${tablero([
+          [rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado", "atención", rest.activo ? "t-bien" : rest.soloMenu ? "" : "t-aviso"],
+          [rest.entrega === "mesa" ? "A la mesa" : "En la barra", "entrega"],
+          [rest.cobro === "despues" ? "Al final" : "Antes", "momento del pago"],
+          [general === "pedir" ? "Pedir" : general === "no" ? "Apagado" : "Ver menú", "QR general"],
+        ], "Cómo atiendes")}
         <form class="r-caja" method="POST" action="${url("/config")}">
           <label>¿Qué puede hacer el cliente?<select class="r-campo" name="activo">
             ${opcion("no", modo, "Nada todavía (cerrado)")}${opcion("menu", modo, "Solo ver el menú")}${opcion("si", modo, "Ver el menú y pedir desde la mesa")}</select></label>
@@ -2529,6 +2628,7 @@ ${seccionResumen}
         <section class="p-seccion" id="menu" data-seccion>
         <h2>Menú</h2>
         <p class="r-suave">Sube todo de una vez o agrega productos. Abre una categoría para editarla.</p>
+        ${tableroMenu}
         ${rest.menuPorRevisar && rest.productos.length ? `
         <div class="r-caja imp-revisar" role="status">
           <p><b>Revisa tu menú como lo verán tus clientes.</b></p>
@@ -2537,7 +2637,7 @@ ${seccionResumen}
             <a class="r-btn" href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú</a>
             <form method="POST" action="${url("/menu-revisado")}" style="margin:0;"><button type="submit" class="r-btn claro">Ya lo revisé, está bien</button></form>
           </div>
-        </div>` : rest.productos.length ? `<p class="r-suave"><a href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú como lo ven mis clientes →</a></p>` : ""}
+        </div>` : rest.productos.length ? `<p><a class="r-btn" style="text-decoration:none;" href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú como lo ven mis clientes</a></p>` : ""}
         <details class="r-caja" id="importar"${rest.productos.length ? "" : " open"}>
           <summary><b>Subir todo el menú</b></summary>
           <div class="imp-archivo">
@@ -2577,7 +2677,8 @@ ${seccionResumen}
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
         <p class="r-suave">Cada enlace identifica su mesa. Puedes usarlo en un QR o en una tarjeta NFC. También sirve para un punto como "Barra".</p>
-        ${mesas}
+        ${tableroMesas}
+        ${mesas ? `<div class="m-mesas">${mesas}</div>` : ""}
         <form class="r-caja" method="POST" action="${url("/mesa")}">
           <label>Nombre<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Mesa 1"></label>
           <button type="submit" class="r-btn">Agregar mesa</button>
@@ -2600,6 +2701,7 @@ ${seccionResumen}
         <section class="p-seccion" id="pagos" data-seccion>
         <h2>Cobros</h2>
         <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
+        ${tableroCobros}
         ${!CLAVE_PAGOS ? `<div class="r-caja cobro-aviso" role="status"><p><b>Los pagos en línea se activan muy pronto.</b></p><p class="r-suave">Tapin está terminando de activarlos. Mientras tanto, tus clientes pueden pagar en la caja o por transferencia (más abajo, en “Los confirma tu equipo”). No tienes que hacer nada: cuando estén listos, aquí podrás conectar tu cuenta.</p></div>` : ""}
         <h3 class="p-sub">Se confirman automáticamente</h3>
         <p class="r-suave">Conecta el sistema que ya usa tu negocio. Puedes conectar varios, pero solo uno cobra a la vez.</p>
@@ -2777,6 +2879,7 @@ ${seccionResumen}
         <section class="p-seccion" id="cocina" data-seccion>
         <h2>Cocina y equipo</h2>
         <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
+        ${tableroEquipo}
         ${alertaReciente ? `
         <div class="r-error" role="alert"><b>Alerta de seguridad.</b> El ${e(fecha(rest.alertaEquipo))} alguien escribió varias veces un PIN de activación incorrecto. Si no fue tu equipo, cambia el PIN y revisa la lista de equipos.</div>` : ""}
         <div class="r-caja">
@@ -3325,7 +3428,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       // base sin la clave: también se usa para guardar el carrito en el navegador.
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
-      abierto: true, entrega: rest.entrega, cobro: rest.cobro, enLinea: EN_LINEA, pagos: PAGOS,
+      abierto: true, ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
@@ -4157,6 +4260,25 @@ function clienteCocina(D) {
   let ultimo = "";
   let errorAccion = "";
   let errorRed = "";
+  let datosActuales = null;
+  let recien = new Set(); // pedidos que acaban de llegar a esta columna: se resaltan
+  let pantallaEncendida = null;
+
+  // Desde cuándo está el pedido en su estado actual (no cuenta "marcó pagado").
+  function desdeCuando(o) {
+    const pasos = (o.historial || []).filter((h) => /^Pasó a/.test(h.que));
+    return o.estado !== "nuevo" && pasos.length ? pasos[pasos.length - 1].cuando : o.creadaEl;
+  }
+  const minutos = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  const hace = (iso) => {
+    const m = minutos(iso);
+    return m < 1 ? "ahora" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+  };
+  // Minutos que puede esperar cada estado antes de marcarse en rojo.
+  const LIMITE = { nuevo: 5, preparando: 20, listo: 5, aviso: 3 };
+  const esTarde = (estado, desde) => LIMITE[estado] != null && minutos(desde) >= LIMITE[estado];
+  // Lo que le toca a esta pantalla: la cocina empieza los nuevos; el mesero lleva los listos.
+  const meToca = (o) => (esCocina ? o.estado === "nuevo" : o.estado === "listo");
 
   function pintarError() {
     const msg = errorRed || errorAccion;
@@ -4164,7 +4286,7 @@ function clienteCocina(D) {
     $("error").hidden = !msg;
   }
   function sonar() {
-    if (!audio) return;
+    if (!audio || audio.state !== "running") return;
     [0, 0.25, 0.5].forEach((t) => {
       const o = audio.createOscillator();
       const g = audio.createGain();
@@ -4175,6 +4297,14 @@ function clienteCocina(D) {
       o.start(audio.currentTime + t);
       o.stop(audio.currentTime + t + 0.15);
     });
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+  function notificar(texto) {
+    try {
+      if (window.Notification && Notification.permission === "granted" && document.hidden) {
+        new Notification(document.title.replace(/^\(\d+\) /, ""), { body: texto, tag: "tapin-equipo", renotify: true });
+      }
+    } catch (_) {}
   }
   async function enviar(ruta, cuerpo) {
     errorAccion = "";
@@ -4195,7 +4325,13 @@ function clienteCocina(D) {
   function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
-    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")));
+    const desde = desdeCuando(o);
+    const tiempo = crear("span", "r-tiempo", hace(desde));
+    tiempo.dataset.desde = desde;
+    if (!soloVer) tiempo.dataset.estado = o.estado;
+    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")), tiempo);
+    if (!soloVer && esTarde(o.estado, desde)) caja.classList.add("r-tarde");
+    if (recien.has(o.id + o.estado)) caja.classList.add("r-nueva");
     const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
     caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
     for (const i of o.items) {
@@ -4246,13 +4382,33 @@ function clienteCocina(D) {
     });
     $("avisos").replaceChildren(...devoluciones, ...datos.avisos.map((a) => {
       const caja = crear("div", "r-caja r-aviso r-fila");
-      caja.append(crear("b", "", a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
-        boton("Atendido", "claro", () => enviar("/aviso/" + a.id, {})));
+      const tiempo = crear("span", "r-tiempo", hace(a.creadoEl));
+      tiempo.dataset.desde = a.creadoEl;
+      tiempo.dataset.estado = "aviso";
+      if (esTarde("aviso", a.creadoEl)) caja.classList.add("r-tarde");
+      if (recien.has(a.id)) caja.classList.add("r-nueva");
+      caja.append(crear("b", "", (a.tipo === "cuenta" ? "🧾 " : "🙋 ") + a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
+        tiempo, boton("Atendido", "", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
+    // Tablero de cifras: cuántos hay en cada columna, cuántos van tarde y cuántas mesas llaman.
+    const deColumna = (estados) => datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
+    const cifra = (n, texto, tono, extra) => {
+      const c = crear("div", "r-cifra" + (tono ? " " + tono : ""));
+      c.append(crear("b", "", String(n)), crear("span", "", texto));
+      if (extra) c.append(crear("small", "", extra));
+      return c;
+    };
+    $("cifras").replaceChildren(
+      ...columnas.map(([estados, titulo, avanzar, soloVer], i) => {
+        const lista = deColumna(estados);
+        const tarde = soloVer ? 0 : lista.filter((o) => esTarde(o.estado, desdeCuando(o))).length;
+        return cifra(lista.length, titulo, tarde ? "tarde" : i === 0 && lista.length ? "toca" : "", tarde ? tarde + (tarde === 1 ? " atrasado" : " atrasados") : "");
+      }),
+      cifra(datos.avisos.length, "Mesas llamando", datos.avisos.length ? "tarde" : ""));
     $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
       const col = crear("section");
-      const lista = datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
+      const lista = deColumna(estados);
       col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
       if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
       col.append(...lista.map((o) => tarjeta(o, avanzar, soloVer)));
@@ -4267,10 +4423,21 @@ function clienteCocina(D) {
       else {
         const datos = await r.json();
         errorRed = "";
-        // También suena cuando se confirma un pago o aparece una devolución.
-        const ids = [...datos.ordenes, ...datos.avisos].map((x) => x.id + (x.pagoTx ? "-pago" : "") + (x.devolver ? "-devolver" : ""));
-        if (vistos && ids.some((id) => !vistos.has(id))) sonar();
+        // También suena cuando se confirma un pago o aparece una devolución, y
+        // cuando un pedido llega a lo que le toca a esta pantalla (ej. "listo" al mesero).
+        const clave = (x) => x.id + (x.estado && meToca(x) ? "-" + x.estado : "") + (x.pagoTx ? "-pago" : "") + (x.devolver ? "-devolver" : "");
+        const ids = [...datos.ordenes, ...datos.avisos].map(clave);
+        const nuevos = vistos ? [...datos.ordenes, ...datos.avisos].filter((x) => !vistos.has(clave(x))) : [];
+        if (nuevos.length) {
+          sonar();
+          notificar(nuevos.map((x) => x.tipo ? x.mesa + (x.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")
+            : (x.estado === "listo" ? "Listo para llevar: " : "Pedido nuevo: ") + x.mesa + " (#" + x.numero + ")").join(" · "));
+          recien = new Set(nuevos.map((x) => (x.tipo ? x.id : x.id + x.estado)));
+        } else recien = new Set();
         vistos = new Set(ids);
+        datosActuales = datos;
+        const pend = datos.avisos.length + datos.ordenes.filter(meToca).length;
+        document.title = (pend ? "(" + pend + ") " : "") + document.title.replace(/^\(\d+\) /, "");
         // Solo se repinta si algo cambió, para no mover botones bajo el dedo.
         const firma = JSON.stringify(datos);
         if (firma !== ultimo) { ultimo = firma; pintar(datos); }
@@ -4284,12 +4451,53 @@ function clienteCocina(D) {
     await cargar();
     setTimeout(ciclo, 4000);
   }
+  // Mantiene la pantalla encendida (tablets y celulares de la cocina).
+  async function encenderPantalla() {
+    try { if (navigator.wakeLock && !pantallaEncendida) pantallaEncendida = await navigator.wakeLock.request("screen"); } catch (_) {}
+    if (pantallaEncendida) pantallaEncendida.addEventListener("release", () => { pantallaEncendida = null; });
+  }
+  // El navegador solo deja sonar después de un toque.
+  async function activar(probar) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      await audio.resume();
+      if (probar) sonar();
+      $("sonido").textContent = "🔔 Sonido activado · tocar para silenciar";
+      $("activar").hidden = true;
+      try { localStorage.setItem("tapin-equipo-sonido", "si"); } catch (_) {}
+      if (probar && window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+    } catch (_) {}
+    encenderPantalla();
+  }
+  // El mismo botón activa y silencia. Silenciado no suena ni recuerda, hasta que lo activen de nuevo.
   $("sonido").onclick = async () => {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    await audio.resume();
-    sonar();
-    $("sonido").textContent = "Sonido activado";
+    if (audio && audio.state === "running") {
+      await audio.suspend().catch(() => {});
+      $("sonido").textContent = "🔇 Silenciado: tocar para activar";
+      try { localStorage.setItem("tapin-equipo-sonido", "no"); } catch (_) {}
+    } else activar(true);
   };
+  $("activar").onclick = () => activar(true);
+  // Si ya lo había activado en este equipo, cualquier toque lo vuelve a encender.
+  try {
+    if (localStorage.getItem("tapin-equipo-sonido") === "si") {
+      $("activar").firstChild.textContent = "🔔 Toca la pantalla para volver a activar los avisos con sonido";
+      const una = () => { activar(false); removeEventListener("pointerdown", una, true); removeEventListener("keydown", una, true); };
+      addEventListener("pointerdown", una, true);
+      addEventListener("keydown", una, true);
+    }
+  } catch (_) {}
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && audio) encenderPantalla(); });
+  // Cada 30 s: actualiza los minutos y, si algo lleva rato esperando, vuelve a sonar.
+  setInterval(() => {
+    for (const el of document.querySelectorAll("[data-desde]")) {
+      el.textContent = hace(el.dataset.desde);
+      const caja = el.closest(".r-caja");
+      if (caja && el.dataset.estado && esTarde(el.dataset.estado, el.dataset.desde)) caja.classList.add("r-tarde");
+    }
+    const d = datosActuales;
+    if (audio && d && (d.avisos.some((a) => minutos(a.creadoEl) >= 2) || d.ordenes.some((o) => meToca(o) && minutos(desdeCuando(o)) >= 2))) sonar();
+  }, 30000);
   ciclo();
 }
 
@@ -4431,7 +4639,7 @@ function clienteEnVivo(D) {
     return m < 1 ? "ahora" : m < 60 ? "hace " + m + " min" : "hace " + Math.floor(m / 60) + " h " + (m % 60) + " min";
   };
   function sonar() {
-    if (!audio) return;
+    if (!audio || audio.state !== "running") return;
     [0, 0.25].forEach((t) => {
       const o = audio.createOscillator(), g = audio.createGain();
       o.frequency.value = 880; g.gain.value = 0.25;
@@ -4441,9 +4649,33 @@ function clienteEnVivo(D) {
     if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   }
 
+  // Lo que está pasando ahora, con un texto corto para avisar.
+  function novedades(d) {
+    const lista = d.alertas.map((a) => ({ id: a.avisoId || a.ordenId, texto: a.tipo === "devolver" ? "Hay un pago por devolver"
+      : a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda") }));
+    for (const m of d.mesas) for (const o of m.ordenes) lista.push({ id: o.id, texto: "Pedido nuevo en " + m.nombre });
+    for (const o of d.sinMesa) lista.push({ id: o.id, texto: "Pedido nuevo #" + o.numero });
+    return lista;
+  }
+  // Avisa en el celular o computador aunque esté en otra pestaña (si el dueño lo permitió).
+  function notificar(texto) {
+    try {
+      if (window.Notification && Notification.permission === "granted" && (document.hidden || !D.visible())) {
+        new Notification(D.titulo, { body: texto, tag: "tapin-vivo", renotify: true });
+      }
+    } catch (_) {}
+  }
+  // Cuántas cosas esperan a alguien: avisos y pedidos que nadie ha empezado.
+  function pendientes(d) {
+    return d.alertas.length + d.mesas.reduce((n, m) => n + m.ordenes.filter((o) => o.estado === "nuevo").length, 0)
+      + d.sinMesa.filter((o) => o.estado === "nuevo").length;
+  }
+
   async function cargar() {
     clearTimeout(timer);
-    if (document.hidden || !D.visible()) return;
+    // Sigue revisando aunque esté en otra sección o pestaña: así el sonido y
+    // los avisos llegan igual. Solo revisa más despacio.
+    const atras = document.hidden || !D.visible();
     try {
       const r = await fetch(D.vivo, { headers: { Accept: "application/json" }, cache: "no-store" });
       if (r.status === 401) return aviso("Tu acceso venció. Vuelve a entrar desde tu panel de Tapin.");
@@ -4452,8 +4684,10 @@ function clienteEnVivo(D) {
       desfase = Date.parse(d.ahora) - Date.now();
       falloRed = false;
       // Suena si llegó un aviso o un pedido que no habíamos visto (nunca en la primera carga).
-      const ids = new Set([...d.alertas.map((a) => a.avisoId || a.ordenId), ...d.mesas.flatMap((m) => m.ordenes.map((o) => o.id)), ...d.sinMesa.map((o) => o.id)]);
-      if (vistos && [...ids].some((x) => x && !vistos.has(x))) sonar();
+      const lista = novedades(d);
+      const ids = new Set(lista.map((x) => x.id));
+      const nuevas = vistos ? lista.filter((x) => x.id && !vistos.has(x.id)) : [];
+      if (nuevas.length) { sonar(); notificar(nuevas.map((x) => x.texto).join(" · ")); }
       vistos = ids;
       const nueva = JSON.stringify(d, (k, v) => (k === "ahora" ? undefined : v));
       datos = d;
@@ -4461,12 +4695,19 @@ function clienteEnVivo(D) {
       else pintarTiempos();
       $("v-act").textContent = "Actualizado " + new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       $("v-red").hidden = true;
-      timer = setTimeout(cargar, 5000);
+      timer = setTimeout(cargar, atras ? 15000 : 5000);
     } catch (_) {
       falloRed = true;
       $("v-red").hidden = false;
       timer = setTimeout(cargar, 15000);
     }
+  }
+  // Recordatorio: si algo lleva rato sin atender, vuelve a sonar cada 30 s.
+  function recordar() {
+    if (!audio || !datos) return;
+    const tarde = datos.alertas.some((a) => a.tipo !== "devolver" && minutos(a.desde) >= 2)
+      || datos.mesas.some((m) => m.ordenes.some((o) => o.estado === "nuevo" && minutos(o.creadaEl) >= 3));
+    if (tarde) sonar();
   }
   function aviso(msg) {
     $("v-red").textContent = msg;
@@ -4495,6 +4736,7 @@ function clienteEnVivo(D) {
     }
     // Alertas
     const alertas = d.alertas.map((a) => {
+      const fila = crear("div", "v-alerta-fila");
       const b = crear("button", "v-alerta " + a.tipo);
       b.type = "button";
       const txt = a.tipo === "devolver" ? "Devuelve " + pesos(a.monto) + " a " + a.nombre + " (#" + a.numero + ")"
@@ -4504,10 +4746,14 @@ function clienteEnVivo(D) {
       if (minutos(a.desde) >= 3) t.classList.add("tarde");
       b.append(crear("b", "", txt), t);
       b.onclick = () => (a.codigo ? abrir(a.codigo) : null);
-      return b;
+      fila.append(b);
+      // Atender sin abrir la mesa: un toque y listo.
+      if (a.avisoId) fila.append(boton("Atendido", "v-atendido", () => enviar("/aviso/" + encodeURIComponent(a.avisoId), {})));
+      return fila;
     });
     $("v-alertas").replaceChildren(...alertas);
-    document.title = (d.alertas.length ? "(" + d.alertas.length + ") " : "") + D.titulo;
+    const n = pendientes(d);
+    document.title = (n ? "(" + n + ") " : "") + D.titulo;
     // Mesas
     const grid = $("v-grid");
     if (!d.mesas.length) {
@@ -4690,18 +4936,39 @@ function clienteEnVivo(D) {
   $("v-hoja-cerrar").onclick = cerrar;
   $("v-hoja").addEventListener("close", () => { abierta = null; });
   $("v-hoja").addEventListener("click", (ev) => { if (ev.target === $("v-hoja")) cerrar(); });
-  $("v-sonido").onclick = async () => {
+  // El navegador solo deja sonar después de un toque. Si ya lo había activado
+  // antes, cualquier toque en la página lo vuelve a encender.
+  async function activarSonido(probar) {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
       await audio.resume();
-      sonar();
-      $("v-sonido").textContent = "Sonido activado";
+      if (probar) sonar();
+      $("v-sonido").textContent = "🔔 Sonido activado · tocar para silenciar";
+      $("v-sonido").classList.remove("v-atencion");
       try { localStorage.setItem("tapin-vivo-sonido", "si"); } catch (_) {}
+      if (probar && window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     } catch (_) {}
+  }
+  // El mismo botón activa y silencia.
+  $("v-sonido").onclick = async () => {
+    if (audio && audio.state === "running") {
+      await audio.suspend().catch(() => {});
+      $("v-sonido").textContent = "🔇 Silenciado: tocar para activar";
+      try { localStorage.setItem("tapin-vivo-sonido", "no"); } catch (_) {}
+    } else activarSonido(true);
   };
-  try { if (localStorage.getItem("tapin-vivo-sonido") === "si") $("v-sonido").textContent = "Toca para activar el sonido"; } catch (_) {}
+  let recordado = false;
+  try { recordado = localStorage.getItem("tapin-vivo-sonido") === "si"; } catch (_) {}
+  $("v-sonido").textContent = recordado ? "Toca la pantalla para activar el sonido" : "Avisarme con sonido";
+  $("v-sonido").classList.add("v-atencion");
+  if (recordado) {
+    const una = () => { activarSonido(false); removeEventListener("pointerdown", una, true); removeEventListener("keydown", una, true); };
+    addEventListener("pointerdown", una, true);
+    addEventListener("keydown", una, true);
+  }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) cargar(); });
   setInterval(pintarTiempos, 30000);
+  setInterval(recordar, 30000);
   D.recargar = cargar;
   cargar();
 }
