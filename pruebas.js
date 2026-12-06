@@ -20,7 +20,7 @@ const PERMITIDAS = [
   /^\/demo-menu$/,
   /^\/favicon\.(ico|svg)$/,
   /^\/menu\/pruebas$/,
-  /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/pagar)?))?$/,
+  /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
   /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/mesero\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/entrar$/,
@@ -31,6 +31,7 @@ const PERMITIDAS = [
   /^\/lector-local\/[a-z0-9_./-]+$/,
   /^\/conectar\/mercadopago\/volver$/,
   /^\/webhook\/wompi\/restaurante\/pruebas$/,
+  /^\/webhook\/redeban\/restaurante\/pruebas$/,
 ];
 
 function comprobarEntorno(env) {

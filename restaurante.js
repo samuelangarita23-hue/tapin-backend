@@ -16,13 +16,14 @@
 //     dinero llegó. Solo muestra los datos; la caja lo comprueba y lo marca.
 //   - En línea: con la cuenta DEL RESTAURANTE (nunca la de Tapin). Volver a la
 //     página no prueba nada. Confirman el pago:
-//       Wompi: su aviso firmado.
-//       Mercado Pago, Bold y PlacetoPay: la respuesta de su API, que Tapin consulta desde el
-//       servidor. No se usan avisos (webhooks): no hay nada que falsificar.
+//       Wompi y Redeban (GlobalPay): su aviso firmado.
+//       Mercado Pago, Bold, PlacetoPay, PayU y Openpay: la respuesta de su API, que
+//       Tapin consulta desde el servidor. No se usan avisos: no hay nada que falsificar.
 //     Solo un sistema está activo a la vez, para evitar pagos dobles.
 //     Mercado Pago se conecta con OAuth: requiere MP_CLIENT_ID y MP_CLIENT_SECRET
 //     (de la aplicación de Tapin) y registrar TAPIN_URL + /conectar/mercadopago/volver.
-// No se pide la llave privada del restaurante. Sus secretos se guardan cifrados
+// Con Wompi y Bold no se pide la llave privada. PayU, Openpay, PlacetoPay y Redeban
+// no tienen otra forma: se pide la llave de su API (nunca la contraseña). Los secretos se guardan cifrados
 // con PAGOS_CLAVE (variable de entorno de 32 caracteres o más) o, si no existe,
 // con una clave que Tapin crea sola en DATA_DIR/clave-pagos.key.
 // Tapin no hace devoluciones: solo las recuerda.
@@ -37,7 +38,15 @@ const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
 const EN_LINEA = "En línea"; // se confirma solo
-const SISTEMAS = { wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay" };
+const SISTEMAS = {
+  wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay",
+  payu: "PayU", openpay: "Openpay", redeban: "Redeban",
+};
+// Estos solo avisan (webhook): Tapin no tiene cómo preguntarles por un cobro.
+const SOLO_AVISOS = ["wompi", "redeban"];
+// PayU y Openpay no ponen fecha límite a su página de pago: se sigue
+// consultando este tiempo antes de dar el cobro por terminado.
+const HORAS_SIN_VENCER = 3;
 const ENLACE = "Enlace de pago"; // de Bold, Mercado Pago u otro: lo confirma la caja
 // Solo son sugerencias: el dueño puede escribir el nombre de cualquier sistema.
 const PROVEEDORES = ["PayU", "ePayco", "Addi", "Sistecrédito", "Credibanco", "Redeban", "Bold", "Mercado Pago"];
@@ -429,6 +438,8 @@ module.exports = function montarRestaurante(app, deps) {
     try {
       if (sistema === "bold") return { ...x, llave: descifrar(slug, x.llave) };
       if (sistema === "placetopay") return servidorP2P(x.servidor) === x.servidor ? { ...x, secreto: descifrar(slug, x.secreto) } : null;
+      if (sistema === "payu") return { ...x, apiKey: descifrar(slug, x.apiKey) };
+      if (sistema === "openpay" || sistema === "redeban") return { ...x, llave: descifrar(slug, x.llave) };
       if (sistema === "mercadopago" && new Date(x.vence) > new Date()) {
         return { ...x, acceso: descifrar(slug, x.acceso), renovacion: x.renovacion ? descifrar(slug, x.renovacion) : "" };
       }
@@ -446,12 +457,13 @@ module.exports = function montarRestaurante(app, deps) {
 
   // Llama a una API de pagos. null = "no sabemos": nunca aprueba ni rechaza.
   // No registra cuerpos ni encabezados, porque pueden llevar secretos.
-  async function llamarApi(url, { metodo = "GET", autorizacion, cuerpo } = {}) {
+  async function llamarApi(url, { metodo = "GET", autorizacion, cuerpo, encabezados } = {}) {
     try {
       const r = await fetch(url, {
         method: metodo, redirect: "error", signal: AbortSignal.timeout(8000),
         headers: {
           Accept: "application/json",
+          ...(encabezados || {}),
           ...(autorizacion ? { Authorization: autorizacion } : {}),
           ...(cuerpo ? { "Content-Type": "application/json" } : {}),
         },
@@ -540,6 +552,74 @@ module.exports = function montarRestaurante(app, deps) {
 
   const BOLD_API = "https://integrations.api.bold.co/online/link/v1";
   const MP_API = "https://api.mercadopago.com";
+  const PAYU = {
+    test: { pagar: "https://sandbox.checkout.payulatam.com/ppp-web-gateway-payu/", consultas: "https://sandbox.api.payulatam.com/reports-api/4.0/service.cgi" },
+    prod: { pagar: "https://checkout.payulatam.com/ppp-web-gateway-payu/", consultas: "https://api.payulatam.com/reports-api/4.0/service.cgi" },
+  };
+  const OPENPAY = { test: "https://sandbox-api.openpay.co", prod: "https://api.openpay.co" };
+  const REDEBAN = { test: "https://noccapi-stg.globalpay.com.co", prod: "https://noccapi.globalpay.com.co" };
+
+  // Openpay: la llave privada va como usuario de la autenticación básica.
+  const authOpenpay = (con) => "Basic " + Buffer.from(con.llave + ":").toString("base64");
+  // GlobalPay: un token que dura segundos; la llave nunca viaja.
+  function tokenRedeban(con) {
+    const t = String(Math.floor(Date.now() / 1000));
+    return Buffer.from(`${con.codigo};${t};${sha256(con.llave + t)}`).toString("base64");
+  }
+  const consultaPayU = (con, comando, detalles) => llamarApi(PAYU[con.ambiente].consultas, {
+    metodo: "POST",
+    cuerpo: { test: con.ambiente === "test", language: "es", command: comando, merchant: { apiLogin: con.apiLogin, apiKey: con.apiKey }, ...(detalles ? { details: detalles } : {}) },
+  });
+
+  async function consultarPayU(con, intento, total, sinVencer) {
+    const r = await consultaPayU({ ...con, ambiente: intento.ambiente }, "ORDER_DETAIL_BY_REFERENCE_CODE", { referenceCode: intento.referencia });
+    if (!r || r.code !== "SUCCESS") return null;
+    const lista = r.result ? r.result.payload : null;
+    if (lista != null && !Array.isArray(lista)) return null;
+    const txs = [];
+    let pendiente = false;
+    for (const o of lista || []) {
+      // La misma cuenta de PayU puede tener otras tiendas: solo cuenta la conectada.
+      if (!o || o.referenceCode !== intento.referencia || (o.accountId != null && String(o.accountId) !== con.cuenta)) continue;
+      const lasTx = Array.isArray(o.transactions) ? o.transactions : [];
+      const devuelto = ["REFUNDED", "CHARGEBACK"].includes(o.status)
+        || lasTx.some((x) => x && /REFUND|VOID|CHARGEBACK/.test(String(x.type)) && x.transactionResponse && x.transactionResponse.state === "APPROVED");
+      for (const x of lasTx) {
+        if (!x || /REFUND|VOID|CHARGEBACK/.test(String(x.type))) continue;
+        const estado = x.transactionResponse && x.transactionResponse.state;
+        if (["DECLINED", "ERROR", "EXPIRED"].includes(estado)) continue;
+        const valor = x.additionalValues && x.additionalValues.TX_VALUE;
+        const coincide = valor && Number(valor.value) === total && valor.currency === "COP" && /^[\w-]{1,60}$/.test(String(x.id))
+          && !(intento.ambiente === "prod" && o.isTest === true);
+        if (estado === "APPROVED" && coincide) txs.push({ id: String(x.id), status: devuelto ? "VOIDED" : "APPROVED" });
+        else {
+          if (estado === "APPROVED") console.error("[pagos] un pago de PayU no coincide con el pedido: no se aplicó");
+          pendiente = true; // no está claro: no se aprueba ni se ofrece otro cobro
+        }
+      }
+    }
+    return { txs, pendiente, fin: !sinVencer && !pendiente };
+  }
+
+  async function consultarOpenpay(con, intento, total, sinVencer) {
+    const r = await llamarApi(`${OPENPAY[intento.ambiente]}/v1/${con.comercio}/charges?${new URLSearchParams({ order_id: intento.referencia })}`, { autorizacion: authOpenpay(con) });
+    if (!Array.isArray(r)) return null;
+    const txs = [];
+    let pendiente = false;
+    for (const x of r) {
+      if (!x || x.order_id !== intento.referencia) continue;
+      if (Number(x.amount) !== total || (x.currency && x.currency !== "COP") || !/^[A-Za-z0-9]{1,60}$/.test(String(x.id))) {
+        console.error("[pagos] un cobro de Openpay no coincide con el pedido: no se aplicó");
+        pendiente = true;
+        continue;
+      }
+      const devuelto = x.status === "refunded" || !!x.refund;
+      if (x.status === "completed" || x.status === "refunded") txs.push({ id: String(x.id), status: devuelto ? "VOIDED" : "APPROVED" });
+      else if (x.status === "in_progress") pendiente = true;
+      // charge_pending: aún no paga. failed / cancelled: no pasó.
+    }
+    return { txs, pendiente, fin: !sinVencer && !pendiente };
+  }
 
   // Guarda la respuesta de OAuth. Devuelve null si está incompleta.
   function datosMP(slug, r) {
@@ -586,11 +666,66 @@ module.exports = function montarRestaurante(app, deps) {
   function cuentaDe(sistema, con) {
     if (sistema === "bold") return sha256(con.llave).slice(0, 24);
     if (sistema === "placetopay") return sha256(con.servidor + "|" + con.login).slice(0, 24);
+    if (sistema === "payu") return sha256(`payu|${con.comercio}|${con.cuenta}|${con.apiLogin}`).slice(0, 24);
+    if (sistema === "openpay") return sha256(`openpay|${con.comercio}|${con.llave}`).slice(0, 24);
+    if (sistema === "redeban") return sha256(`redeban|${con.codigo}|${con.llave}`).slice(0, 24);
     return con.usuario;
   }
 
   // Crea el cobro en la cuenta del restaurante. Devuelve { cobro, url } o null.
   async function crearCobro(sistema, con, orden, referencia, vence, volver, cliente) {
+    if (sistema === "payu") {
+      // WebCheckout: el navegador envía un formulario firmado. El impuesto va en 0
+      // (si no se envía, PayU le suma el 19 %). La firma no deja ver la llave.
+      const valor = String(orden.total);
+      return {
+        cobro: referencia,
+        formulario: {
+          accion: PAYU[con.ambiente].pagar,
+          campos: {
+            merchantId: con.comercio, accountId: con.cuenta, description: `Pedido ${orden.numero}`, referenceCode: referencia,
+            amount: valor, tax: "0", taxReturnBase: "0", currency: "COP", algorithmSignature: "SHA256",
+            signature: sha256([con.apiKey, con.comercio, referencia, valor, "COP"].join("~")),
+            test: con.ambiente === "test" ? "1" : "0", responseUrl: volver,
+          },
+        },
+      };
+    }
+    if (sistema === "openpay") {
+      const r = await llamarApi(`${OPENPAY[con.ambiente]}/v1/${con.comercio}/charges`, {
+        metodo: "POST", autorizacion: authOpenpay(con),
+        cuerpo: {
+          method: "card", amount: orden.total, currency: "COP", description: `Pedido ${orden.numero}`, order_id: referencia,
+          confirm: "false", send_email: "false", redirect_url: volver,
+          customer: { name: String(orden.nombre || "Cliente").slice(0, 60) },
+        },
+      });
+      const cobro = r && typeof r.id === "string" ? r.id : "";
+      const url = paginaOficial(r && r.payment_method && r.payment_method.url, ["openpay.co"]);
+      if (!/^[A-Za-z0-9]{1,60}$/.test(cobro) || !url || r.order_id !== referencia || Number(r.amount) !== orden.total
+        || (r.currency && r.currency !== "COP")) return null;
+      return { cobro, url };
+    }
+    if (sistema === "redeban") {
+      const r = await llamarApi(`${REDEBAN[con.ambiente]}/linktopay/init_order/`, {
+        metodo: "POST", encabezados: { "Auth-Token": tokenRedeban(con) },
+        cuerpo: {
+          // El comprobante le llega al restaurante: Tapin no pide el correo del cliente.
+          user: { id: orden.id, email: con.correo, name: String(orden.nombre || "Cliente").slice(0, 100), last_name: "Cliente" },
+          order: { dev_reference: referencia, description: `Pedido ${orden.numero}`, amount: orden.total, installments_type: 0, vat: 0, currency: "COP" },
+          configuration: {
+            partial_payment: false, expiration_time: Math.max(60, Math.round((vence - Date.now()) / 1000)),
+            success_url: volver, failure_url: volver, pending_url: volver, review_url: volver,
+          },
+        },
+      });
+      const x = r && r.success === true && r.data;
+      const o = x && x.order;
+      const url = paginaOficial(x && x.payment && x.payment.payment_url, ["globalpay.com.co"]);
+      if (!o || !url || typeof o.id !== "string" || !/^[\w-]{1,60}$/.test(o.id) || o.dev_reference !== referencia
+        || Number(o.amount) !== orden.total || (o.currency && o.currency !== "COP")) return null;
+      return { cobro: o.id, url };
+    }
     if (sistema === "placetopay") {
       const r = await llamarApi(con.servidor + "/api/session", {
         metodo: "POST",
@@ -655,6 +790,10 @@ module.exports = function montarRestaurante(app, deps) {
   // fin = este cobro ya no se puede pagar, así que se puede crear otro.
   async function consultarCobro(con, intento, total) {
     const vencido = Date.now() > new Date(intento.vence).getTime() + 2 * 60 * 1000;
+    const sinVencer = Date.now() < new Date(intento.vence).getTime() + HORAS_SIN_VENCER * 36e5;
+    if (SOLO_AVISOS.includes(intento.sistema)) return null;
+    if (intento.sistema === "payu") return consultarPayU(con, intento, total, sinVencer);
+    if (intento.sistema === "openpay") return consultarOpenpay(con, intento, total, sinVencer);
     if (intento.sistema === "placetopay") return consultarP2P(con, intento, total, vencido);
     if (intento.sistema === "bold") {
       const x = await estadoBold(con, intento, total);
@@ -694,7 +833,7 @@ module.exports = function montarRestaurante(app, deps) {
 
   // Cuánto esperar entre consultas, o null si ya no hace falta consultar.
   function esperaConsulta(i) {
-    if (!i.sistema || i.sistema === "wompi" || i.estado === "EXPIRED") return null;
+    if (!i.sistema || SOLO_AVISOS.includes(i.sistema) || i.estado === "EXPIRED") return null;
     const edad = Date.now() - new Date(i.vence).getTime();
     if (edad > 24 * 36e5 || (["APPROVED", "VOIDED"].includes(i.estado) && edad > 36e5)) return null;
     if (["APPROVED", "VOIDED"].includes(i.estado)) return 60 * 1000; // por si pagan dos veces
@@ -1158,7 +1297,7 @@ module.exports = function montarRestaurante(app, deps) {
 
     let d = leerTodo();
     let intento = d && ultimoIntento(d.orden);
-    if (intento && !intento.estado && intento.sistema && intento.sistema !== "wompi") {
+    if (intento && !intento.estado && intento.sistema && !SOLO_AVISOS.includes(intento.sistema)) {
       if (!(await revisarIntento(slug, id, intento.referencia))) return enCurso();
       d = leerTodo();
       intento = d && ultimoIntento(d.orden);
@@ -1168,7 +1307,7 @@ module.exports = function montarRestaurante(app, deps) {
     // Ahora cobra con Wompi y el cobro anterior ya se cerró: sigue por su camino.
     if (sistema === "wompi" && !(intento && !intento.estado)) return res.redirect(303, `${base}/orden/${id}/pagar`);
     if (intento && !intento.estado) {
-      const abierto = intento.sistema === "wompi" || !intento.sistema ? new Date(intento.vence) > new Date() : true;
+      const abierto = SOLO_AVISOS.includes(intento.sistema) || !intento.sistema ? new Date(intento.vence) > new Date() : true;
       if (abierto) {
         if (intento.sistema !== sistema) return enCurso(); // empezó con otro sistema
         const con = await conexionActual(slug, sistema);
@@ -1189,6 +1328,8 @@ module.exports = function montarRestaurante(app, deps) {
       navegador: String(req.get("user-agent") || "navegador").slice(0, 255),
     });
     if (!creado) return noAbrio();
+    // PayU se abre con un formulario: Tapin muestra una página que lo envía.
+    if (creado.formulario) creado.url = `${base}/orden/${id}/ir-a-pagar`;
 
     // Pudo cambiar mientras se creaba (pagó en la caja, lo cancelaron, cambió la
     // cuenta). En ese caso no se entrega el enlace, y nadie puede pagarlo.
@@ -1202,6 +1343,7 @@ module.exports = function montarRestaurante(app, deps) {
     ahora.orden.intentosPago.push({
       sistema, referencia, ambiente: con.ambiente, cuenta: cuentaDe(sistema, con),
       cobro: creado.cobro, url: creado.url, estado: "", vence: new Date(vence).toISOString(),
+      ...(creado.formulario ? { formulario: creado.formulario } : {}),
     });
     guardarComandas(slug, ahora.comandas);
     res.redirect(303, creado.url);
@@ -1249,6 +1391,32 @@ module.exports = function montarRestaurante(app, deps) {
     });
     res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
   });
+  // PayU: envía el formulario firmado a su página oficial. Solo el cobro abierto.
+  app.get("/mesa/:slug/:codigo/orden/:id/ir-a-pagar", limitePorEnlace(40, 400), (req, res) => {
+    const { slug, id } = req.params;
+    const ctx = buscarMesa(req);
+    const orden = ctx && leerComandas(slug).ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
+    const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
+    const i = ultimoIntento(orden);
+    const con = conexion(slug, ctx.rest, "payu");
+    if (!i || i.sistema !== "payu" || i.estado || !i.formulario || orden.pagado || orden.devolver || orden.estado === "cancelado"
+      || sistemaActivo(slug, ctx.rest) !== "payu" || !con || cuentaDe("payu", con) !== i.cuenta || con.ambiente !== i.ambiente
+      || paginaOficial(i.formulario.accion, ["payulatam.com"]) !== PAYU[i.ambiente].pagar) {
+      return res.redirect(303, base);
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    const e = escaparHtml;
+    const campos = Object.entries(i.formulario.campos).map(([k, v]) => `<input type="hidden" name="${e(k)}" value="${e(v)}">`).join("");
+    res.send(pagina("Ir a pagar", ESTILO, `<main style="max-width:420px;margin:60px auto;padding:0 18px;text-align:center;">
+      <form id="ir-payu" method="POST" action="${e(i.formulario.accion)}">${campos}
+        <p>Te llevamos a PayU para pagar ${e(pesos(orden.total))}.</p>
+        <button type="submit" class="r-btn">Ir a pagar con PayU</button>
+      </form>
+      <script>document.getElementById("ir-payu").submit();</script></main>`));
+  });
+
   // Al volver de pagar no se confirma nada: la página espera la confirmación.
   app.get("/mesa/:slug/:codigo/volver", (req, res) => {
     res.redirect(303, `/mesa/${encodeURIComponent(req.params.slug)}/${encodeURIComponent(req.params.codigo)}`);
@@ -1295,6 +1463,48 @@ module.exports = function montarRestaurante(app, deps) {
     // Una transacción solo puede pagar un pedido, aunque el aviso se repita.
     const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
     if (!deOtro && aplicarTransaccion(orden, intento, tx)) {
+      orden.actualizadaEl = new Date().toISOString();
+      guardarComandas(slug, comandas);
+    }
+    res.json({ ok: true });
+  });
+
+  // Redeban (GlobalPay): el restaurante le pide a GlobalPay que envíe sus avisos
+  // a esta dirección. Se aceptan las dos firmas que documentan (HMAC y la antigua MD5).
+  function avisoRedebanAutentico(aviso, con) {
+    const tx = aviso && aviso.transaction, usuario = aviso && aviso.user;
+    if (!tx || !usuario || typeof tx.stoken !== "string" || String(tx.application_code) !== con.codigo) return false;
+    const base = `${tx.id}_${tx.application_code}_${usuario.id}`;
+    const firma = tx.stoken.toLowerCase();
+    return iguales(crypto.createHmac("sha256", con.llave).update(base).digest("hex"), firma)
+      || iguales(crypto.createHash("md5").update(`${base}_${con.llave}`).digest("hex"), firma);
+  }
+  const ESTADOS_REDEBAN = { 0: "PENDING", 1: "APPROVED", 2: "VOIDED", 4: "DECLINED" };
+  app.post("/webhook/redeban/restaurante/:slug", (req, res) => {
+    const { slug } = req.params;
+    const aviso = req.body;
+    if (!obtenerNegocio(slug)) return res.status(404).json({ ok: false });
+    const con = conexion(slug, leerRestaurante(slug), "redeban");
+    // 203 es lo que GlobalPay espera cuando la firma no sirve.
+    if (!con || !avisoRedebanAutentico(aviso, con)) return res.status(203).json({ ok: false });
+    const tx = aviso.transaction;
+    const estado = ESTADOS_REDEBAN[String(tx.status)];
+    const idTx = String(tx.id);
+    if (!estado || !/^[\w-]{1,70}$/.test(idTx)) return res.json({ ok: true });
+    const comandas = leerComandas(slug);
+    let intento;
+    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+      .find((i) => i.sistema === "redeban" && i.referencia === tx.dev_reference)));
+    // Puede ser una venta del restaurante que no es de Tapin: se responde 200.
+    if (!orden || String(aviso.user.id) !== orden.id || intento.ambiente !== con.ambiente
+      || intento.cuenta !== cuentaDe("redeban", con)) return res.json({ ok: true });
+    if (Number(tx.amount) !== orden.total) {
+      console.error(`[pagos] ${slug}: el monto de Redeban no coincide con el pedido ${orden.id}`);
+      return res.json({ ok: true });
+    }
+    const t = { id: `redeban-${idTx}`, status: estado };
+    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === t.id));
+    if (!deOtro && aplicarTransaccion(orden, intento, t)) {
       orden.actualizadaEl = new Date().toISOString();
       guardarComandas(slug, comandas);
     }
@@ -2435,6 +2645,61 @@ ${seccionResumen}
           </form>${rest.placetopay ? "</details>" : ""}`}
         </details>
 
+        <details class="r-caja cobro"${rest.payu ? " open" : ""}>
+          <summary><span><b>PayU</b><small>Con los datos de tu cuenta PayU</small></span>${estadoSistema("payu", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con PayU y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. PayU te cobra sus tarifas.</p>
+          ${controlSistema("payu", rest.payu ? `Comercio ${e(rest.payu.comercio)} · cuenta ${e(rest.payu.cuenta)}` : "")}
+          ${rest.payu ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar los datos</b></summary>` : ""}
+          <form method="POST" action="${url("/payu")}" autocomplete="off" style="margin-top:10px;">
+            <p>En tu módulo de PayU, entra a <b>Configuración → Configuración técnica</b>. Ahí están los cuatro datos. Nunca pegues la contraseña de tu cuenta.</p>
+            <label>Merchant ID (ID de comercio)<input class="r-campo" name="comercio" required maxlength="12" inputmode="numeric" autocomplete="off"></label>
+            <label>Account ID (ID de la cuenta de Colombia)<input class="r-campo" name="cuenta" required maxlength="12" inputmode="numeric" autocomplete="off"></label>
+            <label>API Login<input class="r-campo" name="apiLogin" required maxlength="60" autocomplete="off" spellcheck="false"></label>
+            <label>API Key<input class="r-campo" type="password" name="apiKey" required maxlength="80" autocomplete="new-password"></label>
+            <label>Estos datos son<select class="r-campo" name="ambiente"><option value="test">De prueba (empieza con estos)</option><option value="prod">De producción: cobra dinero real</option></select></label>
+            <p class="r-suave">La API Key la guardamos cifrada y no la volvemos a mostrar. Comprobaremos el API Login y la API Key con PayU, sin cobrar nada.</p>
+            <button type="submit" class="r-btn${rest.payu ? " claro" : ""}">${rest.payu ? "Cambiar datos" : "Conectar PayU"}</button>
+          </form>${rest.payu ? "</details>" : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.openpay ? " open" : ""}>
+          <summary><span><b>Openpay</b><small>Con las llaves de tu panel Openpay</small></span>${estadoSistema("openpay", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga con tarjeta en Openpay y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. Openpay te cobra sus tarifas.</p>
+          ${controlSistema("openpay", rest.openpay ? `Comercio ${e(rest.openpay.comercio)}` : "")}
+          ${rest.openpay ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar las llaves</b></summary>` : ""}
+          <form method="POST" action="${url("/openpay")}" autocomplete="off" style="margin-top:10px;">
+            <p>En tu panel de Openpay, entra a <b>Configuración → Credenciales de API</b>. Empieza con las del ambiente de pruebas (sandbox).</p>
+            <label>ID de comercio<input class="r-campo" name="comercio" required maxlength="40" autocomplete="off" spellcheck="false"></label>
+            <label>Llave privada (empieza por sk_)<input class="r-campo" type="password" name="llave" required maxlength="90" autocomplete="new-password"></label>
+            <label>Estas llaves son<select class="r-campo" name="ambiente"><option value="test">De pruebas (sandbox)</option><option value="prod">De producción: cobra dinero real</option></select></label>
+            <p class="r-suave">Openpay no tiene otra forma de conectarse: necesita la llave privada. La guardamos cifrada, no la volvemos a mostrar y la comprobamos con Openpay sin cobrar nada.</p>
+            <button type="submit" class="r-btn${rest.openpay ? " claro" : ""}">${rest.openpay ? "Cambiar llaves" : "Conectar Openpay"}</button>
+          </form>${rest.openpay ? "</details>" : ""}`}
+        </details>
+
+        <details class="r-caja cobro"${rest.redeban ? " open" : ""}>
+          <summary><span><b>Redeban</b><small>Enlace de pago de GlobalPay</small></span>${estadoSistema("redeban", !!CLAVE_PAGOS)}</summary>
+          ${!CLAVE_PAGOS ? `<p>Los pagos en línea todavía no están disponibles.</p>` : `
+          <p>El cliente paga en la página de GlobalPay de Redeban y el dinero entra a <b>tu cuenta</b>. Tapin no recibe tu dinero. Redeban te cobra sus tarifas. Es para pagos en línea: tu datáfono de Redeban sigue igual y esos pagos se marcan como “Tarjeta”.</p>
+          ${controlSistema("redeban", rest.redeban ? `Aplicación ${e(rest.redeban.codigo)}` : "")}
+          ${rest.redeban ? `<details class="r-caja" style="margin:14px 0 0;"><summary><b>Cambiar los datos</b></summary>` : ""}
+          <form method="POST" action="${url("/redeban")}" autocomplete="off" style="margin-top:10px;">
+            <p><b>1.</b> Escríbele a GlobalPay (integraciones@globalpay.com.co) y pide las credenciales de servidor para <b>LinkToPay</b>. Pídeles también que envíen los avisos de pago (callback) a esta dirección:</p>
+            ${enlace(`${origen}/webhook/redeban/restaurante/${s}`)}
+            <p class="r-suave">Sin esos avisos Tapin no puede confirmar los pagos, porque GlobalPay no deja consultarlos.</p>
+            <p><b>2.</b> Pega los datos que te den.</p>
+            <label>Application code (servidor)<input class="r-campo" name="codigo" required maxlength="60" autocomplete="off" spellcheck="false"></label>
+            <label>Application key (servidor)<input class="r-campo" type="password" name="llave" required maxlength="200" autocomplete="new-password"></label>
+            <label>Correo para los comprobantes<input class="r-campo" type="email" name="correo" required maxlength="120" placeholder="pagos@turestaurante.com"></label>
+            <p class="r-suave">GlobalPay exige un correo y Tapin no le pide el suyo al cliente: los comprobantes llegarán a este correo.</p>
+            <label>Estos datos son<select class="r-campo" name="ambiente"><option value="test">De pruebas</option><option value="prod">De producción: cobra dinero real</option></select></label>
+            <p class="r-suave">La llave la guardamos cifrada y no la volvemos a mostrar. Comprobaremos los datos con el primer pago de prueba.</p>
+            <button type="submit" class="r-btn${rest.redeban ? " claro" : ""}">${rest.redeban ? "Cambiar datos" : "Conectar Redeban"}</button>
+          </form>${rest.redeban ? "</details>" : ""}`}
+        </details>
+
         <details class="r-caja cobro"${w ? " open" : ""}>
           <summary><span><b>Wompi</b><small>Pago en línea</small></span>
             <span class="cobro-estado${w && w.activo && cred ? " si" : !CLAVE_PAGOS ? " pronto" : ""}">${!CLAVE_PAGOS ? "Muy pronto" : !w ? "Conectar" : !cred ? "Reconectar" : !w.activo ? "Apagado" : w.ambiente === "test" ? "En prueba" : "Conectado"}</span></summary>
@@ -2760,7 +3025,77 @@ ${lectorLocal.prepararTextoLeido.toString()}
     res.redirect(303, urlPanel(req) + "#pagos");
   });
 
-  for (const sistema of ["mercadopago", "bold", "placetopay"]) {
+  // ---------- PayU: se comprueba con PING (no cobra nada) ----------
+  app.post(`${rutaPanel}/payu`, exigirDueno, (req, res, next) => {
+    const { slug } = req.params;
+    const datos = {
+      comercio: texto(req.body.comercio, 20), cuenta: texto(req.body.cuenta, 20),
+      apiLogin: texto(req.body.apiLogin, 80), apiKey: texto(req.body.apiKey, 100), ambiente: req.body.ambiente,
+    };
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!/^\d{3,12}$/.test(datos.comercio) || !/^\d{3,12}$/.test(datos.cuenta) || !/^[\w-]{6,60}$/.test(datos.apiLogin)
+      || !/^[\w-]{10,80}$/.test(datos.apiKey) || datos.apiKey === datos.apiLogin || !["test", "prod"].includes(datos.ambiente)) {
+      return paginaMensaje(res, 400, "Revisa los datos de PayU", "Pega el Merchant ID y el Account ID (solo números), el API Login y la API Key de tu configuración técnica, y elige si son de prueba o de dinero real.");
+    }
+    if (SOLO_PRUEBAS && datos.ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo los datos de prueba de PayU.");
+    if (hayPagosEnCurso(slug, "payu")) return avisoEnCurso(res);
+    consultaPayU(datos, "PING").then((r) => {
+      if (!r || r.code !== "SUCCESS") {
+        return paginaMensaje(res, 400, "No pudimos conectar con PayU", "Comprueba el API Login, la API Key y que sean del ambiente que elegiste. Después, inténtalo otra vez.");
+      }
+      if (hayPagosEnCurso(slug, "payu")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.payu = { ...datos, apiKey: cifrar(slug, datos.apiKey), activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    }).catch(next);
+  });
+
+  // ---------- Openpay: se comprueba leyendo un cobro (no cobra nada) ----------
+  app.post(`${rutaPanel}/openpay`, exigirDueno, (req, res, next) => {
+    const { slug } = req.params;
+    const comercio = texto(req.body.comercio, 60);
+    const llave = texto(req.body.llave, 100);
+    const ambiente = req.body.ambiente;
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!/^[a-z0-9]{10,40}$/.test(comercio) || !/^sk_[A-Za-z0-9]{10,80}$/.test(llave) || !["test", "prod"].includes(ambiente)) {
+      return paginaMensaje(res, 400, "Revisa las llaves de Openpay", "Pega el ID de comercio y la llave privada (empieza por sk_). La llave pública (pk_) no sirve para esto.");
+    }
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo las llaves de sandbox de Openpay.");
+    if (hayPagosEnCurso(slug, "openpay")) return avisoEnCurso(res);
+    llamarApi(`${OPENPAY[ambiente]}/v1/${comercio}/charges?limit=1`, { autorizacion: authOpenpay({ llave }) }).then((r) => {
+      if (!Array.isArray(r)) {
+        return paginaMensaje(res, 400, "No pudimos conectar con Openpay", "Comprueba el ID de comercio, la llave privada y que sean del ambiente que elegiste. Después, inténtalo otra vez.");
+      }
+      if (hayPagosEnCurso(slug, "openpay")) return avisoEnCurso(res);
+      const rest = leerRestaurante(slug);
+      rest.openpay = { comercio, ambiente, llave: cifrar(slug, llave), activo: false };
+      guardarRestaurante(slug, rest);
+      res.redirect(303, urlPanel(req) + "#pagos");
+    }).catch(next);
+  });
+
+  // ---------- Redeban (GlobalPay LinkToPay) ----------
+  app.post(`${rutaPanel}/redeban`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const codigo = texto(req.body.codigo, 80);
+    const llave = texto(req.body.llave, 220);
+    const correo = texto(req.body.correo, 120).toLowerCase();
+    const ambiente = req.body.ambiente;
+    if (!CLAVE_PAGOS) return paginaMensaje(res, 409, "No disponible", "Los pagos en línea todavía no están disponibles.");
+    if (!/^[\w.-]{2,60}$/.test(codigo) || !/^[\x21-\x7e]{8,200}$/.test(llave) || llave === codigo
+      || !/^[^\s@<>"]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(correo) || !["test", "prod"].includes(ambiente)) {
+      return paginaMensaje(res, 400, "Revisa los datos de Redeban", "Pega el application code y la application key de servidor que te dio GlobalPay, un correo válido y elige si son de pruebas o de dinero real.");
+    }
+    if (SOLO_PRUEBAS && ambiente !== "test") return paginaMensaje(res, 403, "Este es un servicio de pruebas", "Usa solo los datos de pruebas de GlobalPay.");
+    if (hayPagosEnCurso(slug, "redeban")) return avisoEnCurso(res);
+    const rest = leerRestaurante(slug);
+    rest.redeban = { codigo, correo, ambiente, llave: cifrar(slug, llave), activo: false };
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#pagos");
+  });
+
+  for (const sistema of ["mercadopago", "bold", "placetopay", "payu", "openpay", "redeban"]) {
     app.post(`${rutaPanel}/${sistema}/activo`, exigirDueno, (req, res) => {
       const { slug } = req.params;
       const rest = leerRestaurante(slug);
@@ -3903,7 +4238,7 @@ function clienteCocina(D) {
   function pintar(datos) {
     const devoluciones = datos.ordenes.filter((o) => o.devolver && esCocina).map((o) => {
       const caja = crear("div", "r-caja r-devolver r-fila");
-      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de " + (o.devolverEn || "pagos") + ". Transacción: " + (o.devolverTx || o.pagoTx || "búscala en tu cuenta").replace(/^(mercadopago|bold|placetopay)-/, "")),
+      caja.append(crear("b", "", "Devuelve " + pesos(o.devolver) + " a " + o.nombre + " (pedido #" + o.numero + "). Hazlo en tu cuenta de " + (o.devolverEn || "pagos") + ". Transacción: " + (o.devolverTx || o.pagoTx || "búscala en tu cuenta").replace(/^(mercadopago|bold|placetopay|payu|openpay|redeban)-/, "")),
         boton("Ya lo devolví", "claro", async () => {
           if (confirm("Tapin no devuelve el dinero. ¿Ya hiciste la devolución?")) await enviar("/orden/" + o.id, { accion: "devuelto" });
         }));
