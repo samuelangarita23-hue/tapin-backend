@@ -1035,6 +1035,23 @@ module.exports = function montarRestaurante(app, deps) {
     };
   }
 
+  // Formas de pago que ve el cliente. La vista previa del dueño usa las mismas,
+  // para que vea lo que de verdad le aparecerá al cliente.
+  function opcionesDePago(slug, rest) {
+    const activo = sistemaActivo(slug, rest);
+    return {
+      entrega: rest.entrega,
+      cobro: rest.cobro,
+      enLinea: EN_LINEA,
+      sistema: SISTEMAS[activo] || "",
+      pruebaPago: (rest[activo] || {}).ambiente === "test",
+      enlacePago: ENLACE,
+      proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
+      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
+      pagos: [...(activo ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
+    };
+  }
+
   app.get("/mesa/:slug/:codigo", (req, res) => {
     const ctx = buscarMesa(req);
     if (!ctx || ctx.general === "no") {
@@ -1047,15 +1064,7 @@ module.exports = function montarRestaurante(app, deps) {
       abierto: recibePedidos(ctx),
       soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
       mesas: ctx.general && recibePedidos(ctx) ? [...new Set(rest.mesas.map((x) => x.nombre))] : null,
-      entrega: rest.entrega,
-      cobro: rest.cobro,
-      enLinea: EN_LINEA,
-      sistema: SISTEMAS[sistemaActivo(req.params.slug, rest)] || "",
-      pruebaPago: (rest[sistemaActivo(req.params.slug, rest)] || {}).ambiente === "test",
-      enlacePago: ENLACE,
-      proveedor: rest.enlaceCobro ? rest.enlaceCobro.proveedor : "",
-      medio: [...new Set(cuentasTransferencia(rest).map((x) => x.medio))].join(", "),
-      pagos: [...(cobraEnLinea(req.params.slug, rest) ? [EN_LINEA] : []), ...(rest.enlaceCobro ? [ENLACE] : []), ...PAGOS],
+      ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
@@ -3325,7 +3334,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       // base sin la clave: también se usa para guardar el carrito en el navegador.
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
-      abierto: true, entrega: rest.entrega, cobro: rest.cobro, enLinea: EN_LINEA, pagos: PAGOS,
+      abierto: true, ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
