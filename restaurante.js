@@ -23,8 +23,9 @@
 //     Mercado Pago se conecta con OAuth: requiere MP_CLIENT_ID y MP_CLIENT_SECRET
 //     (de la aplicación de Tapin) y registrar TAPIN_URL + /conectar/mercadopago/volver.
 // No se pide la llave privada del restaurante. Sus secretos se guardan cifrados
-// con PAGOS_CLAVE (variable de entorno de 32 caracteres o más). Sin ella, los
-// pagos en línea quedan apagados. Tapin no hace devoluciones: solo las recuerda.
+// con PAGOS_CLAVE (variable de entorno de 32 caracteres o más) o, si no existe,
+// con una clave que Tapin crea sola en DATA_DIR/clave-pagos.key.
+// Tapin no hace devoluciones: solo las recuerda.
 
 const fs = require("fs");
 const path = require("path");
@@ -357,8 +358,38 @@ module.exports = function montarRestaurante(app, deps) {
   const SOLO_PRUEBAS = process.env.TAPIN_SOLO_PRUEBAS === "si";
 
   // ---------- Cuenta Wompi de cada restaurante ----------
-  const CLAVE_PAGOS = (process.env.PAGOS_CLAVE || "").length >= 32
-    ? crypto.createHash("sha256").update(process.env.PAGOS_CLAVE).digest() : null;
+  // Si no hay PAGOS_CLAVE en Render, Tapin crea una al azar la primera vez y la
+  // guarda en el disco (DATA_DIR/clave-pagos.key). Nadie tiene que escribirla.
+  // No va en /respaldo: un respaldo descargado no sirve para abrir los secretos.
+  // Ojo: si después se pone PAGOS_CLAVE en Render, o se borra este archivo, los
+  // restaurantes tendrán que volver a conectar su cuenta.
+  const ARCHIVO_CLAVE_PAGOS = path.join(DATA_DIR, "clave-pagos.key");
+  function claveDePagos() {
+    if (process.env.PAGOS_CLAVE) {
+      return process.env.PAGOS_CLAVE.length >= 32
+        ? crypto.createHash("sha256").update(process.env.PAGOS_CLAVE).digest() : null;
+    }
+    if (SOLO_PRUEBAS) return null; // el servicio de pruebas usa la que genera Render
+    try {
+      if (!fs.existsSync(ARCHIVO_CLAVE_PAGOS)) {
+        // "wx": si dos arranques coinciden, solo uno la crea y el otro usa esa.
+        try {
+          fs.writeFileSync(ARCHIVO_CLAVE_PAGOS, crypto.randomBytes(32).toString("hex") + "\n", { flag: "wx", mode: 0o600 });
+        } catch (err) { if (err.code !== "EEXIST") throw err; }
+      }
+      const guardada = fs.readFileSync(ARCHIVO_CLAVE_PAGOS, "utf8").trim();
+      if (!/^[0-9a-f]{64}$/.test(guardada)) {
+        // Nunca se reemplaza: con otra clave se perderían las cuentas conectadas.
+        console.error("[pagos] clave-pagos.key está dañada: los pagos en línea quedan apagados.");
+        return null;
+      }
+      return crypto.createHash("sha256").update(guardada).digest();
+    } catch (err) {
+      console.error("[pagos] no se pudo crear o leer clave-pagos.key:", err.message);
+      return null;
+    }
+  }
+  const CLAVE_PAGOS = claveDePagos();
   // El slug va autenticado: un secreto copiado a otro negocio no se puede abrir.
   function cifrar(slug, valor) {
     const iv = crypto.randomBytes(12);
