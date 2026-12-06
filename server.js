@@ -2830,12 +2830,14 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
             <div class="card-nombre">${NEGOCIOS_TOTAL[slug].nombre} ${esPro(NEGOCIOS_TOTAL[slug]) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
             <div class="card-slug">/r/${slug}</div>
           </div>
-          <div class="card-total">${r.total}<span>toques totales</span></div>
+          ${tokenPanelAdmin ? `<a class="btn-panel-negocio" href="/mi-panel/${slug}?key=${encodeURIComponent(tokenPanelAdmin)}" target="_blank">Abrir panel ↗</a>` : `<span class="sin-panel">Sin panel activado</span>`}
         </div>
 
         <div class="card-metrics">
           <div class="metric"><div class="metric-num">${r.hoy}</div><div class="metric-lbl">Hoy</div></div>
-          <div class="metric"><div class="metric-num">${r.semana}</div><div class="metric-lbl">Últimos 7 días</div></div>
+          <div class="metric"><div class="metric-num">${r.semana}</div><div class="metric-lbl">7 días</div></div>
+          <div class="metric"><div class="metric-num">${r.total}</div><div class="metric-lbl">Total</div></div>
+          <div class="metric"><div class="metric-num">${promedioEstrellasNegocio !== null ? String(promedioEstrellasNegocio).replace(".", ",") + " ★" : "—"}</div><div class="metric-lbl">Estrellas</div></div>
         </div>
 
         <div class="sparkline">${barraSemana(r.dias7)}</div>
@@ -2843,19 +2845,20 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
 
         <div class="card-ultimo">Último toque: <b>${ultimoTexto}</b></div>
 
-        <div class="card-ultimo" style="margin-bottom:12px;padding-top:10px;">Promedio filtrado: <b style="color:${MARCA.oro};">${promedioEstrellasNegocio !== null ? promedioEstrellasNegocio + " / 5 ★" : "Sin calificaciones"}</b></div>
-
         <div class="card-actions">
+          <span class="acciones-grupo">Datos</span>
           <a href="/historial/${slug}?key=${key}">Historial</a>
           <a href="/reporte/${slug}?key=${key}">Reporte</a>
-          ${tokenPanelAdmin ? `<a class="btn-panel-negocio" href="/mi-panel/${slug}?key=${encodeURIComponent(tokenPanelAdmin)}" target="_blank">Abrir panel del negocio ↗</a>` : `<span class="sin-panel">Sin panel activado</span>`}
           <a href="/export/${slug}.csv?key=${key}">CSV</a>
           <a href="/export/${slug}.pdf?key=${key}">PDF</a>
           <a href="/export/${slug}.docx?key=${key}">Word</a>
-          <a href="/entrega/${slug}.pdf?key=${key}">Acta de entrega</a>
-          <a href="/entrega/${slug}/firmar?key=${key}">Firmar acta →</a>
-          <a href="/notificar/${slug}?key=${key}">Enviar reporte por email</a>
-          <a href="/reportes-guardados/${slug}?key=${key}">Reportes guardados</a>
+        </div>
+        <div class="card-actions" style="margin-top:8px;">
+          <span class="acciones-grupo">Entrega</span>
+          <a href="/entrega/${slug}.pdf?key=${key}">Acta</a>
+          <a href="/entrega/${slug}/firmar?key=${key}">Firmar acta</a>
+          <a href="/notificar/${slug}?key=${key}">Enviar reporte</a>
+          <a href="/reportes-guardados/${slug}?key=${key}">Guardados</a>
         </div>
       </div>`;
   }
@@ -2950,9 +2953,21 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
           .card-actions a{color:${MARCA.verdeOscuro};font-weight:600;text-decoration:none;font-size:0.74rem;
                           white-space:nowrap;background:${MARCA.verdeClaro};padding:6px 12px;border-radius:100px;}
           .card-actions a:hover{background:${MARCA.verde};color:#fff;}
-          .card-actions a.btn-panel-negocio{background:${MARCA.verdeOscuro};color:#fff;border-color:${MARCA.verdeOscuro};font-weight:800;}
-          .card-actions a.btn-panel-negocio:hover{background:${MARCA.verde};color:#fff;}
-          .card-actions .sin-panel{font-size:0.74rem;color:${MARCA.textoSuave};padding:8px 10px;}
+          a.btn-panel-negocio{flex:none;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;font-size:0.8rem;text-decoration:none;white-space:nowrap;padding:9px 16px;border-radius:100px;}
+          a.btn-panel-negocio:hover{background:${MARCA.verde};color:#fff;}
+          .sin-panel{flex:none;font-size:0.74rem;color:${MARCA.textoSuave};padding:8px 10px;}
+          .acciones-grupo{font-size:0.66rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:${MARCA.textoSuave};min-width:58px;align-self:center;}
+          .card-actions{align-items:center;}
+          /* Tablero: 4 cifras iguales por negocio y los negocios en 2 columnas en pantallas anchas. */
+          .content{max-width:1120px;}
+          .card-metrics{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));max-width:none!important;margin-bottom:18px!important;}
+          .card-metrics .metric{padding:12px 8px;}
+          .card-metrics .metric-num{white-space:nowrap;}
+          .card-top{gap:12px;align-items:center!important;}
+          .sparkline{max-width:none!important;}
+          .resumen-grid{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));}
+          @media(min-width:980px){.lista-negocios{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;}}
+          @media(max-width:640px){.resumen-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.card-metrics .metric-num{font-size:1.05rem;}}
           .seccion-pais{margin-bottom:36px;}
           .pais-header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;
                        border-bottom:2px solid ${MARCA.verdeOscuro};padding-bottom:10px;margin-bottom:18px;}
@@ -3638,6 +3653,35 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
                 : `<div class="ultimo-toque" style="margin-top:12px;">Estamos reuniendo datos — necesitas al menos 3 días y 3 toques para calcular la estimación.</div>`}
             </div>
           </div>`;
+  // Tablero de reseñas: 4 cifras iguales arriba de todo, en las dos vistas.
+  const deltaToques = (pct, texto) => pct === null || pct === undefined ? "" :
+    `<div class="dash-card-delta ${pct >= 0 ? "up" : "down"}">${pct >= 0 ? "▲ +" : "▼ "}${pct}% ${texto}</div>`;
+  const tableroResenas = `
+          <div class="dash-cards kpi-resenas">
+            <div class="dash-card">
+              <div class="dash-card-lbl">Hoy</div>
+              <div class="dash-card-num">${r.hoy}</div>
+              <div class="dash-card-sub">toques en tus tarjetas</div>
+              ${deltaToques(cambioVsAyer, "vs. ayer")}
+            </div>
+            <div class="dash-card">
+              <div class="dash-card-lbl">Últimos 7 días</div>
+              <div class="dash-card-num">${r.semana}</div>
+              <div class="dash-card-sub">toques</div>
+              ${deltaToques(cambioVsSemanaAnterior, "vs. semana anterior")}
+            </div>
+            <div class="dash-card">
+              <div class="dash-card-lbl">Este mes</div>
+              <div class="dash-card-num">${comparativoMes.mesActual}</div>
+              <div class="dash-card-sub">${meta ? `meta: ${meta.metaMensual} (${meta.pct}%)` : `total histórico: ${r.total}`}</div>
+              ${comparativoMes.disponible ? deltaToques(comparativoMes.cambioPct, "vs. mes anterior") : ""}
+            </div>
+            <div class="dash-card">
+              <div class="dash-card-lbl">Opiniones</div>
+              <div class="dash-card-num">${promedioEstrellas !== null ? `${String(promedioEstrellas).replace(".", ",")} ★` : "—"}</div>
+              <div class="dash-card-sub">${totalCalificado ? `${totalCalificado} ${totalCalificado === 1 ? "opinión" : "opiniones"} · ${pctPositivas}% positivas` : "todavía sin opiniones"}</div>
+            </div>
+          </div>`;
   const claveUrl = encodeURIComponent(req.query.key || "");
   const vistaCompacta = `
           <div class="reco" style="border-left-color:${MARCA.verde};margin-bottom:18px;">
@@ -3690,6 +3734,9 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
           .pedidos-promo .pedidos-boton{margin-top:0;}
           .servicio-titulo{font-size:0.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${MARCA.textoSuave};margin:26px 0 10px;}
           @media(max-width:640px){#pedidos .dash-cards{grid-template-columns:1fr!important;}}
+          .kpi-resenas{grid-template-columns:repeat(4,minmax(0,1fr));}
+          .kpi-resenas .dash-card-num{font-size:1.7rem;white-space:nowrap;}
+          @media(max-width:1000px){.kpi-resenas{grid-template-columns:repeat(2,minmax(0,1fr));}}
         </style>
       </head>
       <body>
@@ -3738,6 +3785,8 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             ` : ""}
           </div>
           ` : ""}
+
+          ${tableroResenas}
 
           ${compacto ? vistaCompacta : `
           ${tarjetaPedidos}
@@ -3803,21 +3852,6 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
             </div>
           </div>
           ` : ""}
-
-          <div class="dash-cards" style="grid-template-columns:repeat(2,1fr);">
-            <div class="dash-card">
-              <div class="dash-card-lbl">Hoy</div>
-              <div class="dash-card-num">${r.hoy}</div>
-              <div class="dash-card-sub">interacciones</div>
-              ${cambioVsAyer !== null ? `<div class="dash-card-delta ${cambioVsAyer >= 0 ? "up" : "down"}">${cambioVsAyer >= 0 ? "▲" : "▼"} ${cambioVsAyer >= 0 ? "+" : ""}${cambioVsAyer}% vs. ayer</div>` : ""}
-            </div>
-            <div class="dash-card">
-              <div class="dash-card-lbl">Últimos 7 días</div>
-              <div class="dash-card-num">${r.semana}</div>
-              <div class="dash-card-sub">interacciones</div>
-              ${cambioVsSemanaAnterior !== null ? `<div class="dash-card-delta ${cambioVsSemanaAnterior >= 0 ? "up" : "down"}">${cambioVsSemanaAnterior >= 0 ? "▲" : "▼"} ${cambioVsSemanaAnterior >= 0 ? "+" : ""}${cambioVsSemanaAnterior}% vs. semana anterior</div>` : ""}
-            </div>
-          </div>
 
           ${bloqueActividad}
 

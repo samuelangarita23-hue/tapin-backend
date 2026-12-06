@@ -1936,7 +1936,8 @@ module.exports = function montarRestaurante(app, deps) {
       .r-activar[hidden]{display:none;}
       @keyframes r-latido{50%{box-shadow:0 0 0 7px rgba(242,182,50,.35);}}
       .r-aviso{font-size:1.1rem;}
-      .r-tiempo{font-weight:800;font-size:.9rem;border-radius:99px;padding:2px 10px;background:rgba(6,46,30,.08);white-space:nowrap;}
+      .r-tiempo{font-weight:800;font-size:1.05rem;border-radius:99px;padding:3px 12px;background:rgba(6,46,30,.08);white-space:nowrap;font-variant-numeric:tabular-nums;}
+      .r-total{font-size:.84rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
       .r-tarde{border:3px solid ${MARCA.rojo}!important;}
       .r-tarde .r-tiempo{background:${MARCA.rojo};color:#fff;}
       .r-nueva{animation:r-entra 1s ease-in-out 3;}
@@ -1944,6 +1945,16 @@ module.exports = function montarRestaurante(app, deps) {
       @media(prefers-reduced-motion:reduce){.r-activar,.r-nueva{animation:none;}}
       .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
       ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
+      .r-cifras{display:grid;grid-template-columns:repeat(${COLUMNAS[rol].length + 1},minmax(0,1fr));gap:10px;margin:0 0 14px;}
+      .r-cifras:empty{display:none;}
+      .r-cifra{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;}
+      .r-cifra b{font-size:2rem;line-height:1.1;font-variant-numeric:tabular-nums;}
+      .r-cifra span{color:var(--r-suave);font-size:.86rem;font-weight:600;}
+      .r-cifra small{font-weight:800;font-size:.8rem;margin-top:2px;}
+      .r-cifra.toca{border:3px solid #f2b632;padding:10px 12px;}
+      .r-cifra.tarde{background:${MARCA.rojo};border-color:${MARCA.rojo};color:#fff;}
+      .r-cifra.tarde span{color:#fff;}
+      @media(max-width:700px){.r-cifras{grid-template-columns:repeat(${Math.ceil((COLUMNAS[rol].length + 1) / 2)},minmax(0,1fr));}.r-cifra b{font-size:1.5rem;}}
     `, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
       <div class="content">
@@ -1955,6 +1966,7 @@ module.exports = function montarRestaurante(app, deps) {
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
         <button type="button" class="r-activar" id="activar">🔔 Toca aquí para activar los avisos con sonido<small>Así no se te pasa ningún pedido ni mesa que llame. La pantalla se queda encendida.</small></button>
+        <div class="r-cifras" id="cifras" role="group" aria-label="Resumen de pedidos"></div>
         <div id="avisos" aria-live="polite"></div>
         <div class="r-cols" id="columnas"></div>
       </div>
@@ -2252,6 +2264,39 @@ module.exports = function montarRestaurante(app, deps) {
       [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
     ];
     const listo = pasos.every((p) => p[0]);
+    // Fila de 4 cifras arriba de cada sección: el mismo tablero en todo el panel.
+    const tablero = (cifras, etiqueta) => `
+        <div class="v-cifras t-cifras" role="group" aria-label="${e(etiqueta)}">${cifras.map(([valor, texto, tono]) => `
+          <div class="v-cifra${tono ? " " + tono : ""}"><b>${e(String(valor))}</b><span>${e(texto)}</span></div>`).join("")}
+        </div>`;
+    const agotados = rest.productos.filter((p) => p.disponible === false).length;
+    const conFoto = rest.productos.filter((p) => p.foto).length;
+    const activoAhora = sistemaActivo(slug, rest);
+    const contarRol = (r) => equipos.filter((d) => d.rol === r).length;
+    const tableroMenu = tablero([
+      [rest.productos.length, rest.productos.length === 1 ? "producto" : "productos"],
+      [categorias.length, categorias.length === 1 ? "categoría" : "categorías"],
+      [agotados, agotados === 1 ? "agotado" : "agotados", agotados ? "t-aviso" : ""],
+      [rest.productos.length ? `${Math.round((conFoto / rest.productos.length) * 100)}%` : "0%", "con foto"],
+    ], "Cifras del menú");
+    const tableroMesas = tablero([
+      [rest.mesas.length, rest.mesas.length === 1 ? "mesa" : "mesas"],
+      [n.hoy.pedidos, "pedidos hoy"],
+      [n.enCurso, "en curso ahora", n.enCurso ? "t-aviso" : ""],
+      [n.mesas.length ? n.mesas[0].nombre : "—", "la que más pide (30 días)"],
+    ], "Cifras de las mesas");
+    const tableroCobros = tablero([
+      [activoAhora ? SISTEMAS[activoAhora] : "No", "pago en línea", activoAhora ? "t-bien" : ""],
+      [cuentas.length, cuentas.length === 1 ? "cuenta de transferencia" : "cuentas de transferencia"],
+      [enlaceCobro ? "Sí" : "No", "enlace de pago"],
+      [n.pagos.length ? n.pagos[0].nombre : "—", "cómo más pagan (30 días)"],
+    ], "Cifras de los cobros");
+    const tableroEquipo = tablero([
+      [equipos.length, equipos.length === 1 ? "equipo activado" : "equipos activados"],
+      [contarRol("cocina"), "en cocina"],
+      [contarRol("mesero"), contarRol("mesero") === 1 ? "mesero" : "meseros"],
+      [pinAct ? "Listo" : "Falta", "PIN de activación", pinAct ? "t-bien" : "t-aviso"],
+    ], "Cifras del equipo");
     const seccionResumen = `
         <section class="p-seccion" id="resumen" data-seccion>
         <h2>Resumen</h2>
@@ -2288,6 +2333,12 @@ module.exports = function montarRestaurante(app, deps) {
             ${n.mesas.length ? lista(n.mesas, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
           <div class="r-caja"><b>Cómo pagan</b><p class="r-suave n-nota">Últimos 30 días</p>
             ${n.pagos.length ? lista(n.pagos, (f) => `${f.n}`) : `<p class="r-suave">Sin pedidos todavía.</p>`}</div>
+          <div class="r-caja"><b>Estado de los pedidos</b><p class="r-suave n-nota">Ahora y últimos 30 días</p>
+            <div class="n-item"><div class="r-fila"><span>En curso ahora</span><b>${n.enCurso}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Sin pagar todavía</span><b>${n.porCobrar}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Atendidos en 30 días</span><b>${n.pedidos30}</b></div></div>
+            <div class="n-item"><div class="r-fila"><span>Cancelados en 30 días</span><b>${n.cancelados30}</b></div>
+              <div class="n-pista"><i style="width:${n.pedidos30 + n.cancelados30 ? Math.round((n.cancelados30 / (n.pedidos30 + n.cancelados30)) * 100) : 0}%;background:${MARCA.rojo};"></i></div></div></div>
         </div>`}
         <p class="r-suave">Las ventas son el valor de los pedidos no cancelados. Comprueba siempre los pagos en tu cuenta o en la caja.</p>
         </section>`;
@@ -2356,7 +2407,20 @@ module.exports = function montarRestaurante(app, deps) {
       ${ESTILO_SIDEBAR_NEGOCIO}
       .dashboard-main{padding:0;}
       .dashboard-main .content{max-width:1120px;padding:30px 28px 80px;}
-      .dashboard-main .p-seccion:not(#en-vivo),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      .dashboard-main .p-seccion:not(#en-vivo):not(#resumen),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
+      /* Tablero: en pantallas anchas las ventas se ven como un panel de cifras completo. */
+      @media(min-width:1000px){
+        .dashboard-main .n-tarjetas{grid-template-columns:repeat(4,minmax(0,1fr));}
+        .dashboard-main .n-dos{grid-template-columns:repeat(3,minmax(0,1fr));}
+        .dashboard-main .n-tarjeta b{font-size:1.45rem;}
+      }
+      .t-cifras .v-cifra{display:flex;flex-direction:column;justify-content:space-between;min-height:78px;}
+      .t-cifras .v-cifra b{font-size:1.3rem;overflow-wrap:anywhere;}
+      .v-cifra.t-aviso{border-left:5px solid #f2b632;}
+      .v-cifra.t-bien{border-left:5px solid ${MARCA.verde};}
+      .m-mesas{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;align-items:start;margin-bottom:14px;}
+      .m-mesas>.r-caja{margin:0;}
+      .m-mesas>details[open]{grid-column:1/-1;}
       /* Con barra lateral, las pestañas solo hacen falta en el celular: una fila que se desliza. */
       @media(min-width:901px){.dashboard-main .p-nav{display:none;}}
       @media(max-width:900px){
@@ -2540,6 +2604,12 @@ ${seccionResumen}
         <section class="p-seccion" id="atencion" data-seccion>
         <h2>Atención</h2>
         <p class="r-suave">Elige qué puede hacer el cliente y cómo recibe y paga su pedido.</p>
+        ${tablero([
+          [rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado", "atención", rest.activo ? "t-bien" : rest.soloMenu ? "" : "t-aviso"],
+          [rest.entrega === "mesa" ? "A la mesa" : "En la barra", "entrega"],
+          [rest.cobro === "despues" ? "Al final" : "Antes", "momento del pago"],
+          [general === "pedir" ? "Pedir" : general === "no" ? "Apagado" : "Ver menú", "QR general"],
+        ], "Cómo atiendes")}
         <form class="r-caja" method="POST" action="${url("/config")}">
           <label>¿Qué puede hacer el cliente?<select class="r-campo" name="activo">
             ${opcion("no", modo, "Nada todavía (cerrado)")}${opcion("menu", modo, "Solo ver el menú")}${opcion("si", modo, "Ver el menú y pedir desde la mesa")}</select></label>
@@ -2559,6 +2629,7 @@ ${seccionResumen}
         <section class="p-seccion" id="menu" data-seccion>
         <h2>Menú</h2>
         <p class="r-suave">Sube todo de una vez o agrega productos. Abre una categoría para editarla.</p>
+        ${tableroMenu}
         ${rest.menuPorRevisar && rest.productos.length ? `
         <div class="r-caja imp-revisar" role="status">
           <p><b>Revisa tu menú como lo verán tus clientes.</b></p>
@@ -2607,7 +2678,8 @@ ${seccionResumen}
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
         <p class="r-suave">Cada enlace identifica su mesa. Puedes usarlo en un QR o en una tarjeta NFC. También sirve para un punto como "Barra".</p>
-        ${mesas}
+        ${tableroMesas}
+        ${mesas ? `<div class="m-mesas">${mesas}</div>` : ""}
         <form class="r-caja" method="POST" action="${url("/mesa")}">
           <label>Nombre<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Mesa 1"></label>
           <button type="submit" class="r-btn">Agregar mesa</button>
@@ -2630,6 +2702,7 @@ ${seccionResumen}
         <section class="p-seccion" id="pagos" data-seccion>
         <h2>Cobros</h2>
         <p class="r-suave">Conecta una o varias opciones. El dinero siempre va directo a tu negocio, no a Tapin.</p>
+        ${tableroCobros}
         ${!CLAVE_PAGOS ? `<div class="r-caja cobro-aviso" role="status"><p><b>Los pagos en línea se activan muy pronto.</b></p><p class="r-suave">Tapin está terminando de activarlos. Mientras tanto, tus clientes pueden pagar en la caja o por transferencia (más abajo, en “Los confirma tu equipo”). No tienes que hacer nada: cuando estén listos, aquí podrás conectar tu cuenta.</p></div>` : ""}
         <h3 class="p-sub">Se confirman automáticamente</h3>
         <p class="r-suave">Conecta el sistema que ya usa tu negocio. Puedes conectar varios, pero solo uno cobra a la vez.</p>
@@ -2807,6 +2880,7 @@ ${seccionResumen}
         <section class="p-seccion" id="cocina" data-seccion>
         <h2>Cocina y equipo</h2>
         <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
+        ${tableroEquipo}
         ${alertaReciente ? `
         <div class="r-error" role="alert"><b>Alerta de seguridad.</b> El ${e(fecha(rest.alertaEquipo))} alguien escribió varias veces un PIN de activación incorrecto. Si no fue tu equipo, cambia el PIN y revisa la lista de equipos.</div>` : ""}
         <div class="r-caja">
@@ -4196,10 +4270,20 @@ function clienteCocina(D) {
     const pasos = (o.historial || []).filter((h) => /^Pasó a/.test(h.que));
     return o.estado !== "nuevo" && pasos.length ? pasos[pasos.length - 1].cuando : o.creadaEl;
   }
-  const minutos = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  // Diferencia con el reloj del servidor (cabecera Date), para que el cronómetro no mienta
+  // si el reloj de la tablet está corrido.
+  let desfase = 0;
+  const segundos = (iso) => Math.max(0, Math.floor((Date.now() + desfase - Date.parse(iso)) / 1000));
+  const minutos = (iso) => Math.floor(segundos(iso) / 60);
+  const dos = (x) => String(x).padStart(2, "0");
+  // Cronómetro en vivo: 4:07 o 1:02:15.
   const hace = (iso) => {
+    const s = segundos(iso), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return "⏱ " + (h ? h + ":" + dos(m) : m) + ":" + dos(s % 60);
+  };
+  const haceMin = (iso) => {
     const m = minutos(iso);
-    return m < 1 ? "ahora" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+    return m < 1 ? "menos de 1 min" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
   };
   // Minutos que puede esperar cada estado antes de marcarse en rojo.
   const LIMITE = { nuevo: 5, preparando: 20, listo: 5, aviso: 3 };
@@ -4255,12 +4339,19 @@ function clienteCocina(D) {
     const desde = desdeCuando(o);
     const tiempo = crear("span", "r-tiempo", hace(desde));
     tiempo.dataset.desde = desde;
+    tiempo.title = "Tiempo en este paso";
     if (!soloVer) tiempo.dataset.estado = o.estado;
     fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")), tiempo);
     if (!soloVer && esTarde(o.estado, desde)) caja.classList.add("r-tarde");
     if (recien.has(o.id + o.estado)) caja.classList.add("r-nueva");
     const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
     caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
+    // Si ya pasó de "nuevo", también cuánto lleva el cliente esperando desde que pidió.
+    if (o.estado !== "nuevo") {
+      const total = crear("div", "r-total", "Pidió hace " + haceMin(o.creadaEl));
+      total.dataset.total = o.creadaEl;
+      caja.append(total);
+    }
     for (const i of o.items) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
@@ -4318,9 +4409,24 @@ function clienteCocina(D) {
         tiempo, boton("Atendido", "", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
+    // Tablero de cifras: cuántos hay en cada columna, cuántos van tarde y cuántas mesas llaman.
+    const deColumna = (estados) => datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
+    const cifra = (n, texto, tono, extra) => {
+      const c = crear("div", "r-cifra" + (tono ? " " + tono : ""));
+      c.append(crear("b", "", String(n)), crear("span", "", texto));
+      if (extra) c.append(crear("small", "", extra));
+      return c;
+    };
+    $("cifras").replaceChildren(
+      ...columnas.map(([estados, titulo, avanzar, soloVer], i) => {
+        const lista = deColumna(estados);
+        const tarde = soloVer ? 0 : lista.filter((o) => esTarde(o.estado, desdeCuando(o))).length;
+        return cifra(lista.length, titulo, tarde ? "tarde" : i === 0 && lista.length ? "toca" : "", tarde ? tarde + (tarde === 1 ? " atrasado" : " atrasados") : "");
+      }),
+      cifra(datos.avisos.length, "Mesas llamando", datos.avisos.length ? "tarde" : ""));
     $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
       const col = crear("section");
-      const lista = datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
+      const lista = deColumna(estados);
       col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
       if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
       col.append(...lista.map((o) => tarjeta(o, avanzar, soloVer)));
@@ -4334,6 +4440,8 @@ function clienteCocina(D) {
       else if (!r.ok) errorRed = "El servidor tuvo un problema. Puede que falten pedidos en esta pantalla.";
       else {
         const datos = await r.json();
+        const fechaServidor = Date.parse(r.headers.get("Date") || "");
+        if (Number.isFinite(fechaServidor)) desfase = fechaServidor - Date.now();
         errorRed = "";
         // También suena cuando se confirma un pago o aparece una devolución, y
         // cuando un pedido llega a lo que le toca a esta pantalla (ej. "listo" al mesero).
@@ -4400,13 +4508,17 @@ function clienteCocina(D) {
     }
   } catch (_) {}
   document.addEventListener("visibilitychange", () => { if (!document.hidden && audio) encenderPantalla(); });
-  // Cada 30 s: actualiza los minutos y, si algo lleva rato esperando, vuelve a sonar.
+  // Cada segundo: el cronómetro de cada pedido y aviso, y el rojo si ya va tarde.
   setInterval(() => {
     for (const el of document.querySelectorAll("[data-desde]")) {
       el.textContent = hace(el.dataset.desde);
       const caja = el.closest(".r-caja");
       if (caja && el.dataset.estado && esTarde(el.dataset.estado, el.dataset.desde)) caja.classList.add("r-tarde");
     }
+    for (const el of document.querySelectorAll("[data-total]")) el.textContent = "Pidió hace " + haceMin(el.dataset.total);
+  }, 1000);
+  // Cada 30 s: si algo lleva rato esperando, vuelve a sonar.
+  setInterval(() => {
     const d = datosActuales;
     if (audio && d && (d.avisos.some((a) => minutos(a.creadoEl) >= 2) || d.ordenes.some((o) => meToca(o) && minutos(desdeCuando(o)) >= 2))) sonar();
   }, 30000);
