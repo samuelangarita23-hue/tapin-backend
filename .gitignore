@@ -1,0 +1,4 @@
+node_modules/
+clave-pagos.key
+*.zip
+.env
