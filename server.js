@@ -7736,6 +7736,7 @@ app.get("/", (req, res) => {
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
             <a href="#servicios">Servicios</a>
+            <a href="/como-funciona">Cómo funciona</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
             <a class="site-entrar" href="/entrar">Entrar</a>
@@ -7876,6 +7877,7 @@ app.get("/", (req, res) => {
             </div>
             <div class="hero-cta-row">
               <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
+              <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona</a>
               <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
             </div>
           </div>
@@ -9177,6 +9179,17 @@ app.get("/sitemap.xml", (req, res) => {
   );
 });
 
+// Recorrido animado "Así funciona Tapin" (cliente y negocio). Es una página fija.
+let paginaComoFunciona = null;
+app.get("/como-funciona", (req, res) => {
+  try {
+    if (!paginaComoFunciona) paginaComoFunciona = fs.readFileSync(path.join(__dirname, "como-funciona.html"), "utf8");
+    res.set("Cache-Control", "public, max-age=600").type("html").send(paginaComoFunciona);
+  } catch (err) {
+    console.error("No se pudo leer como-funciona.html:", err.message);
+    res.redirect(302, "/");
+  }
+});
 
 app.get("/privacidad", (req, res) => {
   res.send(`

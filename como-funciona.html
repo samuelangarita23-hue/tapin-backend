@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Así funciona Tapin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: alegre y directo, como un mesero amable que te muestra el lugar.
+   IDEA: historias de celular (como Instagram) que se pasan solas, una función por pantalla.
+   PICTURE: un celular grande que actúa cada paso en vivo (menú, pedido, cronómetro, mesas).
+   COLOUR and TYPE: verde Tapin #0d432b dominante, crema #fbf6e9, oro #f2b632 de acento; Plus Jakarta Sans.
+   LAYOUT: pestañas cliente/negocio, celular a un lado y el paso en letras grandes al otro; en celular, apilado. */
+:root{color-scheme:light;--bg:light-dark(#fbf6e9,#062e1e);--ink:light-dark(#062e1e,#f4efe1);--suave:light-dark(#4d6157,#b9c9bf);--caja:light-dark(#fff,#0d3b27);--borde:light-dark(#e3ddcb,#1f5a3f);
+  --verde:#0d432b;--verde2:#1f7a4d;--oro:#f2b632;--rojo:#c0392b;--crema:#fbf6e9}
+html.tapin-dark{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Plus Jakarta Sans",system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;cursor:pointer}
+.top{background:var(--verde);color:#fff;padding:clamp(22px,4vw,44px) max(5vw,16px) 0}
+.wrap{max-width:1140px;margin:0 auto}
+.marca{font-weight:800;font-size:1.25rem;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
+.marca i{width:22px;height:22px;border-radius:50%;background:var(--oro);display:inline-block;box-shadow:inset -5px -5px 0 rgba(0,0,0,.12)}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:18px 0 8px;text-wrap:balance;letter-spacing:-.03em}
+.sub{color:#cfe3d8;max-width:620px;margin:0 0 26px;font-size:1.05rem}
+.tabs{display:flex;gap:6px}
+.tab{border:0;border-radius:18px 18px 0 0;padding:14px 22px;min-height:52px;font-weight:800;font-size:1rem;background:rgba(255,255,255,.1);color:#fff}
+.tab[aria-selected=true]{background:var(--bg);color:var(--ink)}
+
+
+.tab:focus-visible,.btn:focus-visible,.paso:focus-visible{outline:3px solid var(--oro);outline-offset:2px}
+.escena{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);grid-template-areas:"fono texto" "fono nav";grid-template-rows:auto 1fr;column-gap:clamp(24px,5vw,72px);row-gap:0;padding:clamp(26px,4vw,52px) max(5vw,16px);max-width:1240px;margin:0 auto}
+.fono{grid-area:fono;align-self:center}.texto{grid-area:texto;align-self:end}.nav{grid-area:nav}
+/* Celular */
+.fono{position:relative;width:min(320px,100%);aspect-ratio:9/18.5;margin:0 auto;border-radius:44px;background:#0b0f0d;padding:11px;box-shadow:0 30px 60px -20px rgba(6,46,30,.55),inset 0 0 0 2px #2a2f2c;cursor:pointer}
+.fono::before{content:"";position:absolute;top:18px;left:50%;width:84px;height:22px;margin-left:-42px;border-radius:20px;background:#0b0f0d;z-index:3}
+.pantalla{position:relative;height:100%;border-radius:34px;overflow:hidden;background:var(--crema);color:#062e1e;font-size:13px}
+.barras{position:absolute;top:44px;left:14px;right:14px;display:flex;gap:4px;z-index:2}
+.barras span{flex:1;height:3px;border-radius:3px;background:rgba(6,46,30,.15);overflow:hidden}
+.barras span i{display:block;height:100%;width:0;background:var(--verde)}
+.barras span.hecho i{width:100%}
+.barras span.va i{animation:llena var(--dur) linear forwards}
+.pausado .barras span.va i{animation-play-state:paused}
+@keyframes llena{to{width:100%}}
+.app{position:absolute;inset:58px 0 0;padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px}
+.app h4{margin:2px 0 0;font-size:15px}
+.ent{opacity:0;transform:translateY(12px);animation:entra .5s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0s)}
+@keyframes entra{to{opacity:1;transform:none}}
+.chip{display:inline-block;border-radius:99px;padding:5px 11px;font-weight:700;font-size:11.5px;background:#fff;border:1px solid #e3ddcb}
+.chip.si{background:var(--verde);color:#fff;border-color:var(--verde)}
+.tarj{background:#fff;border:1px solid #e3ddcb;border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}
+.plato{width:48px;height:48px;border-radius:12px;flex:none;background:radial-gradient(circle at 35% 35%,#fff7 0 18%,transparent 19%),var(--c)}
+.tarj b{display:block;font-size:13px}.tarj small{color:#4d6157;font-size:11.5px}
+.precio{margin-left:auto;font-weight:800;white-space:nowrap}
+.mas{width:26px;height:26px;border-radius:50%;background:var(--verde);color:#fff;display:grid;place-items:center;font-weight:800;flex:none}
+.boton{background:var(--verde);color:#fff;border-radius:14px;padding:12px;text-align:center;font-weight:800}
+.boton.oro{background:var(--oro);color:#062e1e}.boton.rojo{background:var(--rojo)}
+.fila{display:flex;gap:8px}.fila>*{flex:1}
+.pasito{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:12px;background:#fff;border:1px solid #e3ddcb;font-weight:700}
+.pasito i{width:22px;height:22px;border-radius:50%;border:2px solid #c9c2ac;flex:none}
+.pasito.ok i{background:var(--verde2);border-color:var(--verde2)}
+.pasito.ok{animation:brilla .6s}
+@keyframes brilla{50%{transform:scale(1.03)}}
+.toast{background:#062e1e;color:#fff;border-radius:12px;padding:10px 12px;font-weight:700}
+.estrellas{font-size:34px;letter-spacing:4px;color:#d8d1bc;text-align:center}
+.estrellas b{color:var(--oro)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.mesa{border-radius:12px;padding:8px 6px;min-height:58px;font-weight:800;font-size:12px;background:#fff;border:1px solid #e3ddcb}
+.mesa small{display:block;font-weight:700;font-size:10px;text-transform:uppercase;opacity:.9}
+.mesa.ayuda{background:var(--rojo);color:#fff;border-color:var(--rojo);animation:late 1.4s infinite}
+.mesa.cuenta{background:var(--oro);border-color:var(--oro)}
+.mesa.listo{background:var(--verde2);color:#fff;border-color:var(--verde2)}
+.mesa.prep{background:#e9efe9}.mesa.libre{background:transparent;border-style:dashed;opacity:.6}
+@keyframes late{50%{box-shadow:0 0 0 5px rgba(192,57,43,.3)}}
+.reloj{font-weight:800;border-radius:99px;padding:2px 9px;background:#e9efe9;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tarde{border:2px solid var(--rojo)}.tarde .reloj{background:var(--rojo);color:#fff}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.kpi{background:#fff;border:1px solid #e3ddcb;border-radius:12px;padding:8px 10px}
+.kpi b{display:block;font-size:17px}.kpi span{font-size:10.5px;color:#4d6157}
+.barrasv{display:flex;align-items:flex-end;gap:6px;height:86px;background:#fff;border:1px solid #e3ddcb;border-radius:12px;padding:10px}
+.barrasv i{flex:1;border-radius:5px 5px 2px 2px;background:#cfe0d4;height:0;animation:crece .8s forwards;animation-delay:var(--d)}
+.barrasv i.hoy{background:var(--verde)}
+@keyframes crece{to{height:var(--h)}}
+.carga{height:8px;border-radius:9px;background:#e9efe9;overflow:hidden}.carga i{display:block;height:100%;width:0;background:var(--verde2);animation:llena 1.6s .3s forwards}
+.qr{width:64px;height:64px;border-radius:8px;background:conic-gradient(#062e1e 0 25%,#fff 0 50%,#062e1e 0 75%,#fff 0) 0 0/16px 16px;border:5px solid #fff;outline:1px solid #e3ddcb}
+.nfc{position:relative;height:150px;display:grid;place-items:center}
+.carta{width:150px;height:96px;border-radius:14px;background:var(--verde);color:#fff;display:grid;place-items:center;font-weight:800;box-shadow:0 10px 20px rgba(6,46,30,.3)}
+.onda{position:absolute;width:60px;height:60px;border-radius:50%;border:3px solid var(--oro);animation:onda 1.6s infinite;opacity:0}
+.onda:nth-child(2){animation-delay:.5s}
+@keyframes onda{0%{transform:scale(.5);opacity:1}100%{transform:scale(2.6);opacity:0}}
+/* Lado del texto */
+.num{font-weight:800;color:var(--verde2)}
+
+html.tapin-dark .num{color:var(--oro)}
+.texto h2{font-size:clamp(28px,4vw,44px);line-height:1.05;margin:6px 0 12px;letter-spacing:-.025em;text-wrap:balance}
+.texto p.lead{font-size:1.12rem;color:var(--suave);max-width:520px;margin:0 0 22px}
+.pasos{list-style:none;padding:0;margin:0 0 20px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,45%),1fr));gap:8px}
+.paso{width:100%;text-align:left;border:1px solid var(--borde);background:var(--caja);color:var(--ink);border-radius:14px;padding:10px 12px;min-height:48px;font-weight:700;font-size:.92rem}
+.paso[aria-current=true]{background:light-dark(var(--verde),var(--oro));color:light-dark(#fff,#062e1e);border-color:light-dark(var(--verde),var(--oro))}
+
+html.tapin-dark .paso[aria-current=true]{background:var(--oro);color:#062e1e;border-color:var(--oro)}
+.controles{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:0;border-radius:99px;padding:12px 20px;min-height:46px;font-weight:800;background:var(--caja);color:var(--ink);border:1px solid var(--borde)}
+.btn.prin{background:var(--oro);color:#062e1e;border-color:var(--oro)}
+.final{background:var(--verde);color:#fff;padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.final .wrap{display:flex;gap:18px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.final h3{font-size:clamp(24px,3vw,34px);margin:0;line-height:1.1;letter-spacing:-.02em}
+.final a{display:inline-block;border-radius:99px;padding:14px 24px;font-weight:800;text-decoration:none;background:var(--oro);color:#062e1e;margin:4px 8px 4px 0}
+.final a.claro{background:transparent;color:#fff;border:2px solid rgba(255,255,255,.5)}
+@media(max-width:760px){.escena{grid-template-columns:1fr;grid-template-areas:"texto" "fono" "nav";grid-template-rows:auto;row-gap:18px}.texto p.lead{margin-bottom:0}.pasos{grid-template-columns:repeat(2,minmax(0,1fr))}.fono{width:min(300px,86vw)}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;animation-iteration-count:1!important}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="marca" href="/" style="color:#fff;text-decoration:none"><i></i>Tapin</a>
+  <h1>Así funciona Tapin</h1>
+  <p class="sub">El cliente toca la tarjeta de la mesa, pide y paga desde su celular. Tu negocio recibe todo ordenado. Mira cómo se ve cada lado.</p>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" id="t-clientes" data-t="clientes" aria-selected="true">Soy cliente</button>
+    <button class="tab" role="tab" id="t-negocios" data-t="negocios" aria-selected="false">Tengo un negocio</button>
+  </div>
+</div></header>
+
+<main class="escena" role="tabpanel" aria-labelledby="t-clientes" id="panel">
+  <div class="fono" id="fono" title="Toca para pasar">
+    <div class="pantalla"><div class="barras" id="barras"></div><div class="app" id="app" aria-live="polite"></div></div>
+  </div>
+  <div class="texto">
+    <span class="num" id="num"></span>
+    <h2 id="titulo"></h2>
+    <p class="lead" id="lead"></p>
+  </div>
+  <div class="nav">
+    <ol class="pasos" id="pasos"></ol>
+    <div class="controles">
+      <button class="btn" id="ant" aria-label="Paso anterior">← Anterior</button>
+      <button class="btn" id="pausa">Pausar</button>
+      <button class="btn prin" id="sig">Siguiente →</button>
+    </div>
+  </div>
+</main>
+
+<section class="final"><div class="wrap">
+  <h3>¿Lo quieres en tu negocio?</h3>
+  <div><a href="/#empezar">Quiero Tapin</a><a class="claro" href="/demo-menu">Probar el menú de ejemplo</a></div>
+</div></section>
+
+<script>
+{
+const E = (d, html, cls = "") => `<div class="ent ${cls}" style="--d:${d}s">${html}</div>`;
+const plato = (c, n, s, p, d) => E(d, `<div class="tarj"><div class="plato" style="--c:${c}"></div><div><b>${n}</b><small>${s}</small></div><span class="precio">${p}</span><span class="mas">+</span></div>`);
+const TOURS = {
+  clientes: [
+    { c: "Toca o escanea", t: "Toca la tarjeta de tu mesa", l: "Acerca el celular a la tarjeta Tapin o escanea su QR. Se abre el menú de esa mesa, sin descargar nada.",
+      s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="nfc"><span class="onda"></span><span class="onda"></span><div class="carta">Tapin · Mesa 4</div></div>`) + E(.9, `<div class="toast">Abriendo el menú de Café La Esquina…</div>`) },
+    { c: "Mira el menú", t: "Mira el menú con fotos", l: "Todo ordenado por categorías, con fotos y precios claros. Lo agotado aparece marcado.",
+      s: () => E(0, `<h4>Café La Esquina</h4>`) + E(.1, `<div><span class="chip si">Bebidas</span> <span class="chip">Para comer</span> <span class="chip">Postres</span></div>`)
+        + plato("#a0673a", "Capuchino", "Con leche cremada", "$8.500", .25) + plato("#e9b949", "Limonada de coco", "Natural", "$11.000", .4) + plato("#c4803d", "Croissant", "De almendras", "$11.000", .55) + plato("#7b4a2e", "Chocolate caliente", "Agotado hoy", "—", .7) },
+    { c: "Pide", t: "Pide sin esperar al mesero", l: "Eliges, escribes una nota si quieres (“sin hielo”) y escoges cómo pagar: en línea, tarjeta, efectivo o transferencia.",
+      s: () => E(0, `<h4>Tu pedido</h4>`) + E(.1, `<div class="tarj"><div><b>2 × Capuchino</b><small>Nota: uno sin azúcar</small></div><span class="precio">$17.000</span></div>`)
+        + E(.2, `<div class="tarj"><div><b>1 × Croissant</b></div><span class="precio">$11.000</span></div>`)
+        + E(.35, `<div><span class="chip si">Pagar en línea</span> <span class="chip">Tarjeta</span> <span class="chip">Efectivo</span> <span class="chip">Transferencia</span></div>`)
+        + E(.5, `<div class="boton">Enviar pedido · $28.000</div>`) },
+    { c: "Síguelo", t: "Mira cómo va tu pedido", l: "Ves en vivo cuando la cocina lo recibe, lo prepara y lo tiene listo.",
+      s: () => E(0, `<h4>Pedido #12 · Mesa 4</h4>`) + E(.1, `<div class="pasito" data-p="0"><i></i>Recibido</div>`) + E(.2, `<div class="pasito" data-p="1"><i></i>Preparando</div>`) + E(.3, `<div class="pasito" data-p="2"><i></i>¡Listo!</div>`)
+        + E(.4, `<div class="toast" id="estado">La cocina ya tiene tu pedido</div>`),
+      vivo: (app) => { const msj = ["La cocina ya tiene tu pedido", "Lo están preparando", "¡Tu pedido está listo!"]; let i = 0;
+        const paso = () => { app.querySelectorAll(".pasito").forEach((p) => p.classList.toggle("ok", +p.dataset.p <= i)); const e = app.querySelector("#estado"); if (e) e.textContent = msj[i]; i = Math.min(2, i + 1); };
+        paso(); return setInterval(paso, 1500); } },
+    { c: "Llama", t: "Llama al mesero con un toque", l: "Pide ayuda o la cuenta desde la mesa. El mesero recibe el aviso al instante en su celular.",
+      s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="fila"><div class="boton rojo">Llamar al mesero</div><div class="boton oro">Pedir la cuenta</div></div>`)
+        + E(1, `<div class="toast">Listo: el mesero ya viene</div>`) + E(1.4, `<div class="tarj"><div><b>Total de la mesa</b><small>Pagado en línea</small></div><span class="precio">$28.000</span></div>`) },
+    { c: "Califica", t: "Cuenta cómo te fue", l: "Si te encantó, te lleva a dejar tu reseña en Google. Si algo salió mal, se lo cuentas al negocio en privado para que lo arregle.",
+      s: () => E(0, `<h4>¿Cómo te atendimos?</h4>`) + E(.1, `<div class="estrellas" id="est">★★★★★</div>`) + E(1.6, `<div class="boton">Publicar en Google</div>`) + E(1.8, `<div class="tarj"><div><small>¿Algo no estuvo bien? Escríbenos en privado y lo arreglamos.</small></div></div>`),
+      vivo: (app) => { let n = 0; const e = app.querySelector("#est"); return setInterval(() => { n = Math.min(5, n + 1); e.innerHTML = "<b>" + "★".repeat(n) + "</b>" + "★".repeat(5 - n); }, 260); } },
+  ],
+  negocios: [
+    { c: "Sube el menú", t: "Sube tu menú en minutos", l: "Toma fotos de tu carta, sube el PDF o el Word, o pega el enlace. Tapin lee productos y precios, y tú revisas antes de guardar.",
+      s: () => E(0, `<h4>Subir todo el menú</h4>`) + E(.1, `<div class="fila"><span class="chip si">Fotos</span><span class="chip">PDF</span><span class="chip">Word</span><span class="chip">Enlace</span></div>`)
+        + E(.2, `<div class="tarj"><div style="flex:1"><b>Leyendo tu carta…</b><div class="carga" style="margin-top:6px"><i></i></div></div></div>`)
+        + plato("#a0673a", "Capuchino", "Bebidas", "$8.500", 1.9) + plato("#c4803d", "Croissant", "Para comer", "$11.000", 2.1) + E(2.3, `<div class="boton">Guardar 24 productos</div>`) },
+    { c: "Mesas y QR", t: "Cada mesa con su QR o tarjeta", l: "Creas tus mesas y cada una tiene su enlace. Lo pones en un QR o en una tarjeta que se toca con el celular.",
+      s: () => E(0, `<h4>Mesas y QR</h4>`) + ["Mesa 1", "Mesa 2", "Mesa 3", "Barra"].map((m, i) => E(.15 + i * .12, `<div class="tarj"><div class="qr"></div><div><b>${m}</b><small>tapincol.com/mesa/…</small></div></div>`)).join("") },
+    { c: "En vivo", t: "Todas tus mesas, en vivo", l: "De un vistazo: quién pide ayuda, quién quiere la cuenta y qué pedido está listo. Lo urgente sale primero y suena.",
+      s: () => E(0, `<h4>Mesas en vivo</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>3</b><span>en curso</span></div><div class="kpi"><b>$184.500</b><span>ventas de hoy</span></div></div>`)
+        + E(.25, `<div class="grid">${[["ayuda", "Mesa 5", "Pide ayuda"], ["cuenta", "Mesa 1", "La cuenta"], ["listo", "Mesa 3", "Listo"], ["prep", "Mesa 2", "Preparando"], ["prep", "Barra", "Nuevo"], ["libre", "Mesa 6", "Libre"]].map(([c, n, s]) => `<div class="mesa ${c}">${n}<small>${s}</small></div>`).join("")}</div>`)
+        + E(.6, `<div class="toast">Mesa 5 necesita ayuda · hace 1 min</div>`) },
+    { c: "Cocina", t: "La cocina con cronómetro", l: "Cada pedido muestra cuánto lleva, segundo a segundo. Si se demora, se pone en rojo para que nada se quede esperando.",
+      s: () => E(0, `<h4>Cocina · 2 nuevos</h4>`) + E(.1, `<div class="tarj" data-s="68" data-lim="300"><div style="flex:1"><b>#14 · Mesa 2</b><small>2 × Capuchino · 1 × Croissant</small></div><span class="reloj"></span></div>`)
+        + E(.2, `<div class="tarj" data-s="292" data-lim="300"><div style="flex:1"><b>#13 · Mesa 5</b><small>1 × Bandeja · sin cebolla</small></div><span class="reloj"></span></div>`)
+        + E(.3, `<div class="tarj" data-s="1250" data-lim="1200"><div style="flex:1"><b>#11 · Barra</b><small>Preparando · 2 × Limonada</small></div><span class="reloj"></span></div>`)
+        + E(.4, `<div class="boton">Empezar a preparar</div>`),
+      vivo: (app) => { const pinta = () => app.querySelectorAll("[data-s]").forEach((c) => { const s = +c.dataset.s; const m = Math.floor(s / 60);
+          c.querySelector(".reloj").textContent = "⏱ " + m + ":" + String(s % 60).padStart(2, "0"); c.classList.toggle("tarde", s >= +c.dataset.lim); c.dataset.s = s + 1; });
+        pinta(); return setInterval(pinta, 1000); } },
+    { c: "Cobros", t: "El dinero va directo a tu cuenta", l: "Conectas tu Wompi, Mercado Pago, Bold, PayU u otro, o recibes por transferencia. Tapin no toca tu dinero.",
+      s: () => E(0, `<h4>Cobros</h4>`) + ["Wompi", "Mercado Pago", "Bold", "PayU"].map((x, i) => E(.12 + i * .12, `<div class="tarj"><div><b>${x}</b><small>Pago en línea</small></div><span class="chip ${i === 0 ? "si" : ""}" style="margin-left:auto">${i === 0 ? "Conectado" : "Conectar"}</span></div>`)).join("")
+        + E(.7, `<div class="tarj"><div><b>Nequi · Bancolombia</b><small>Transferencia, la confirma tu equipo</small></div></div>`) },
+    { c: "Tus cifras", t: "Tus ventas, claras", l: "Ventas de hoy y de la semana, lo más vendido, tus horas y días con más movimiento. Sin hojas de cálculo.",
+      s: () => E(0, `<h4>Resumen</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>$184.500</b><span>hoy · ▲ 12% vs. ayer</span></div><div class="kpi"><b>$1,2 M</b><span>últimos 7 días</span></div><div class="kpi"><b>$23.000</b><span>pedido promedio</span></div><div class="kpi"><b>Capuchino</b><span>lo más vendido</span></div></div>`)
+        + E(.3, `<div class="barrasv">${[40, 55, 35, 62, 80, 95, 70].map((h, i) => `<i class="${i === 6 ? "hoy" : ""}" style="--h:${h}%;--d:${.4 + i * .08}s"></i>`).join("")}</div>`) },
+    { c: "Reseñas", t: "Más reseñas en Google", l: "Los clientes felices dejan su reseña en Google con un toque. Las quejas te llegan a ti en privado, para que las resuelvas.",
+      s: () => E(0, `<h4>Reseñas</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>4,8 ★</b><span>promedio</span></div><div class="kpi"><b>126</b><span>toques este mes</span></div></div>`)
+        + E(.3, `<div class="tarj"><div><b>★★★★★ → Google</b><small>“Muy rico el capuchino”</small></div></div>`) + E(.5, `<div class="tarj"><div><b>★★ → solo para ti</b><small>“Se demoró la cuenta” · Resolver</small></div></div>`) },
+  ],
+};
+const DUR = 5200;
+const $ = (id) => document.getElementById(id);
+let tour = "clientes", i = 0, timer = 0, vivo = 0, pausado = false;
+function mostrar() {
+  const lista = TOURS[tour], p = lista[i];
+  clearTimeout(timer); clearInterval(vivo);
+  $("barras").innerHTML = lista.map((_, k) => `<span class="${k < i ? "hecho" : k === i ? "va" : ""}"><i></i></span>`).join("");
+  $("fono").style.setProperty("--dur", DUR + "ms");
+  $("fono").classList.toggle("pausado", pausado);
+  $("app").innerHTML = p.s();
+  if (p.vivo) vivo = p.vivo($("app"));
+  $("num").textContent = `Paso ${i + 1} de ${lista.length}`;
+  $("titulo").textContent = p.t;
+  $("lead").textContent = p.l;
+  $("pasos").innerHTML = lista.map((x, k) => `<li><button class="paso" data-k="${k}" ${k === i ? 'aria-current="true"' : ""}>${k + 1}. ${x.c}</button></li>`).join("");
+  if (!pausado) timer = setTimeout(siguiente, DUR);
+}
+function siguiente() { i = (i + 1) % TOURS[tour].length; mostrar(); }
+function anterior() { i = (i - 1 + TOURS[tour].length) % TOURS[tour].length; mostrar(); }
+function elegir(t) {
+  tour = t; i = 0;
+  document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.t === t)));
+  $("panel").setAttribute("aria-labelledby", "t-" + t);
+  if (location.hash !== "#" + t) history.replaceState(null, "", "#" + t);
+  mostrar();
+}
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => elegir(b.dataset.t)));
+$("sig").addEventListener("click", siguiente);
+$("ant").addEventListener("click", anterior);
+$("fono").addEventListener("click", siguiente);
+$("pausa").addEventListener("click", () => { pausado = !pausado; $("pausa").textContent = pausado ? "Seguir" : "Pausar"; mostrar(); });
+$("pasos").addEventListener("click", (ev) => { const b = ev.target.closest(".paso"); if (b) { i = +b.dataset.k; mostrar(); } });
+addEventListener("keydown", (ev) => { if (ev.key === "ArrowRight") siguiente(); if (ev.key === "ArrowLeft") anterior(); });
+addEventListener("hashchange", () => { const h = location.hash.slice(1); if (TOURS[h] && h !== tour) elegir(h); });
+const h = location.hash.slice(1);
+elegir(TOURS[h] ? h : "clientes");
+}
+</script>
+</body>
+</html>
