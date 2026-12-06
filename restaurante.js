@@ -1925,12 +1925,23 @@ module.exports = function montarRestaurante(app, deps) {
       @media(max-width:600px){.r-cols{grid-template-columns:1fr;}}
       .r-cols h2{font-size:1.1rem;margin:6px 0 10px;}
       .r-num{font-size:1.35rem;font-weight:800;}
-      .r-item{font-size:1.02rem;margin:6px 0;overflow-wrap:anywhere;}
+      .r-item{font-size:1.15rem;font-weight:600;margin:6px 0;overflow-wrap:anywhere;}
       .r-nota{background:#fff3cd;color:#5c4400;border-radius:8px;padding:5px 9px;font-weight:700;overflow-wrap:anywhere;}
       .r-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
       .r-aviso{border:2px solid ${MARCA.oro};}
       .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
       .r-devolver b{overflow-wrap:anywhere;}
+      .r-activar{display:block;width:100%;text-align:left;font:inherit;font-size:1.15rem;font-weight:800;cursor:pointer;border:0;border-radius:16px;padding:18px 20px;margin:0 0 14px;background:#f2b632;color:#062e1e;animation:r-latido 1.6s ease-in-out infinite;}
+      .r-activar small{display:block;font-size:.88rem;font-weight:600;margin-top:4px;}
+      .r-activar[hidden]{display:none;}
+      @keyframes r-latido{50%{box-shadow:0 0 0 7px rgba(242,182,50,.35);}}
+      .r-aviso{font-size:1.1rem;}
+      .r-tiempo{font-weight:800;font-size:.9rem;border-radius:99px;padding:2px 10px;background:rgba(6,46,30,.08);white-space:nowrap;}
+      .r-tarde{border:3px solid ${MARCA.rojo}!important;}
+      .r-tarde .r-tiempo{background:${MARCA.rojo};color:#fff;}
+      .r-nueva{animation:r-entra 1s ease-in-out 3;}
+      @keyframes r-entra{50%{box-shadow:0 0 0 6px rgba(242,182,50,.6);}}
+      @media(prefers-reduced-motion:reduce){.r-activar,.r-nueva{animation:none;}}
       .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
       ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
     `, `
@@ -1943,6 +1954,7 @@ module.exports = function montarRestaurante(app, deps) {
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
+        <button type="button" class="r-activar" id="activar">🔔 Toca aquí para activar los avisos con sonido<small>Así no se te pasa ningún pedido ni mesa que llame. La pantalla se queda encendida.</small></button>
         <div id="avisos" aria-live="polite"></div>
         <div class="r-cols" id="columnas"></div>
       </div>
@@ -2132,7 +2144,8 @@ module.exports = function montarRestaurante(app, deps) {
       const fc = Object.prototype.hasOwnProperty.call(fotosCat, cat) ? fotosCat[cat] : "";
       return `
       <details class="r-caja p-grupo" data-recordar="${e(cat)}">
-        <summary><b>${e(cat)}</b>${fc ? " 🖼️" : ""}<span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span></summary>
+        <summary><b>${e(cat)}</b>${fc ? " 🖼️" : ""}<span class="m-cuenta">${lista.length} ${lista.length === 1 ? "producto" : "productos"}</span>
+          <span class="m-resumen">${e(lista.slice(0, 6).map((x) => x.nombre + (x.disponible === false ? " (agotado)" : "")).join(" · ") + (lista.length > 6 ? " · y " + (lista.length - 6) + " más" : ""))}</span></summary>
         <div class="p-foto p-foto-seccion">
           ${fc ? `<img class="p-foto-img p-foto-ancha" src="${e(fc)}" alt="Foto de la sección ${e(cat)}" width="160" height="90">` : `<div class="p-foto-img p-foto-vacia p-foto-ancha" aria-hidden="true">🖼️</div>`}
           <div>
@@ -2335,6 +2348,9 @@ module.exports = function montarRestaurante(app, deps) {
       .p-grupo[open]>summary{margin-bottom:12px;}
       .p-grupo .r-caja{box-shadow:none;}
       .m-cuenta{flex:none;color:var(--r-suave);font-size:.84rem;}
+      .p-grupo>summary{flex-wrap:wrap;}
+      .m-resumen{flex:1 1 100%;color:var(--r-suave);font-size:.86rem;font-weight:500;overflow-wrap:anywhere;margin-top:-4px;}
+      .p-grupo[open] .m-resumen{display:none;}
       @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
       ${ESTILO_SIDEBAR_NEGOCIO}
@@ -2423,6 +2439,11 @@ module.exports = function montarRestaurante(app, deps) {
       .v-alerta.cuenta{background:#f2b632;color:#062e1e;}
       .v-alerta.devolver{background:#fff;color:${MARCA.rojo};border:2px solid ${MARCA.rojo};}
       .v-alerta-t{flex:none;font-size:.84rem;font-weight:700;opacity:.9;}
+      .v-alerta-fila{display:flex;gap:8px;align-items:stretch;}
+      .v-alerta-fila .v-alerta{flex:1;min-width:0;}
+      .v-alerta-fila .v-atendido{flex:none;min-height:56px;border-radius:14px;padding:0 18px;}
+      .v-atencion{background:#f2b632!important;color:#062e1e!important;border-color:#f2b632!important;animation:v-latido 1.6s ease-in-out infinite;}
+      @keyframes v-latido{50%{box-shadow:0 0 0 6px rgba(242,182,50,.35);}}
       .v-alerta-t.tarde{text-decoration:underline;}
       .v-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;}
       .v-mesa{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:128px;text-align:left;font:inherit;color:var(--r-texto);background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:14px;cursor:pointer;transition:transform .12s,box-shadow .12s;}
@@ -2469,7 +2490,7 @@ module.exports = function montarRestaurante(app, deps) {
       .v-chip.cuenta{background:#f2b632;color:#062e1e;}
       .v-chip.listo{background:${MARCA.verde};color:#fff;}
       @media(max-width:700px){.v-cifras{grid-template-columns:repeat(2,minmax(0,1fr));}.v-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}
-      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}}
+      @media(prefers-reduced-motion:reduce){.v-mesa{transition:none;}.v-mesa:hover{transform:none;}.v-atencion{animation:none;}}
     `, `
       ${htmlSidebarNegocio ? `<div class="dashboard-layout">
       ${htmlSidebarNegocio({ slug, clave: req.claveDueno, nombre: req.negocio.nombre, activo: "pedidos", pedidos: true, soloLectura: false })}
@@ -2546,7 +2567,7 @@ ${seccionResumen}
             <a class="r-btn" href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú</a>
             <form method="POST" action="${url("/menu-revisado")}" style="margin:0;"><button type="submit" class="r-btn claro">Ya lo revisé, está bien</button></form>
           </div>
-        </div>` : rest.productos.length ? `<p class="r-suave"><a href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú como lo ven mis clientes →</a></p>` : ""}
+        </div>` : rest.productos.length ? `<p><a class="r-btn" style="text-decoration:none;" href="${url("/ver-menu")}" target="_blank" rel="noopener">Ver mi menú como lo ven mis clientes</a></p>` : ""}
         <details class="r-caja" id="importar"${rest.productos.length ? "" : " open"}>
           <summary><b>Subir todo el menú</b></summary>
           <div class="imp-archivo">
@@ -4166,6 +4187,25 @@ function clienteCocina(D) {
   let ultimo = "";
   let errorAccion = "";
   let errorRed = "";
+  let datosActuales = null;
+  let recien = new Set(); // pedidos que acaban de llegar a esta columna: se resaltan
+  let pantallaEncendida = null;
+
+  // Desde cuándo está el pedido en su estado actual (no cuenta "marcó pagado").
+  function desdeCuando(o) {
+    const pasos = (o.historial || []).filter((h) => /^Pasó a/.test(h.que));
+    return o.estado !== "nuevo" && pasos.length ? pasos[pasos.length - 1].cuando : o.creadaEl;
+  }
+  const minutos = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  const hace = (iso) => {
+    const m = minutos(iso);
+    return m < 1 ? "ahora" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+  };
+  // Minutos que puede esperar cada estado antes de marcarse en rojo.
+  const LIMITE = { nuevo: 5, preparando: 20, listo: 5, aviso: 3 };
+  const esTarde = (estado, desde) => LIMITE[estado] != null && minutos(desde) >= LIMITE[estado];
+  // Lo que le toca a esta pantalla: la cocina empieza los nuevos; el mesero lleva los listos.
+  const meToca = (o) => (esCocina ? o.estado === "nuevo" : o.estado === "listo");
 
   function pintarError() {
     const msg = errorRed || errorAccion;
@@ -4173,7 +4213,7 @@ function clienteCocina(D) {
     $("error").hidden = !msg;
   }
   function sonar() {
-    if (!audio) return;
+    if (!audio || audio.state !== "running") return;
     [0, 0.25, 0.5].forEach((t) => {
       const o = audio.createOscillator();
       const g = audio.createGain();
@@ -4184,6 +4224,14 @@ function clienteCocina(D) {
       o.start(audio.currentTime + t);
       o.stop(audio.currentTime + t + 0.15);
     });
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+  function notificar(texto) {
+    try {
+      if (window.Notification && Notification.permission === "granted" && document.hidden) {
+        new Notification(document.title.replace(/^\(\d+\) /, ""), { body: texto, tag: "tapin-equipo", renotify: true });
+      }
+    } catch (_) {}
   }
   async function enviar(ruta, cuerpo) {
     errorAccion = "";
@@ -4204,7 +4252,13 @@ function clienteCocina(D) {
   function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
-    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")));
+    const desde = desdeCuando(o);
+    const tiempo = crear("span", "r-tiempo", hace(desde));
+    tiempo.dataset.desde = desde;
+    if (!soloVer) tiempo.dataset.estado = o.estado;
+    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")), tiempo);
+    if (!soloVer && esTarde(o.estado, desde)) caja.classList.add("r-tarde");
+    if (recien.has(o.id + o.estado)) caja.classList.add("r-nueva");
     const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
     caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
     for (const i of o.items) {
@@ -4255,8 +4309,13 @@ function clienteCocina(D) {
     });
     $("avisos").replaceChildren(...devoluciones, ...datos.avisos.map((a) => {
       const caja = crear("div", "r-caja r-aviso r-fila");
-      caja.append(crear("b", "", a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
-        boton("Atendido", "claro", () => enviar("/aviso/" + a.id, {})));
+      const tiempo = crear("span", "r-tiempo", hace(a.creadoEl));
+      tiempo.dataset.desde = a.creadoEl;
+      tiempo.dataset.estado = "aviso";
+      if (esTarde("aviso", a.creadoEl)) caja.classList.add("r-tarde");
+      if (recien.has(a.id)) caja.classList.add("r-nueva");
+      caja.append(crear("b", "", (a.tipo === "cuenta" ? "🧾 " : "🙋 ") + a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
+        tiempo, boton("Atendido", "", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
     $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
@@ -4276,10 +4335,21 @@ function clienteCocina(D) {
       else {
         const datos = await r.json();
         errorRed = "";
-        // También suena cuando se confirma un pago o aparece una devolución.
-        const ids = [...datos.ordenes, ...datos.avisos].map((x) => x.id + (x.pagoTx ? "-pago" : "") + (x.devolver ? "-devolver" : ""));
-        if (vistos && ids.some((id) => !vistos.has(id))) sonar();
+        // También suena cuando se confirma un pago o aparece una devolución, y
+        // cuando un pedido llega a lo que le toca a esta pantalla (ej. "listo" al mesero).
+        const clave = (x) => x.id + (x.estado && meToca(x) ? "-" + x.estado : "") + (x.pagoTx ? "-pago" : "") + (x.devolver ? "-devolver" : "");
+        const ids = [...datos.ordenes, ...datos.avisos].map(clave);
+        const nuevos = vistos ? [...datos.ordenes, ...datos.avisos].filter((x) => !vistos.has(clave(x))) : [];
+        if (nuevos.length) {
+          sonar();
+          notificar(nuevos.map((x) => x.tipo ? x.mesa + (x.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")
+            : (x.estado === "listo" ? "Listo para llevar: " : "Pedido nuevo: ") + x.mesa + " (#" + x.numero + ")").join(" · "));
+          recien = new Set(nuevos.map((x) => (x.tipo ? x.id : x.id + x.estado)));
+        } else recien = new Set();
         vistos = new Set(ids);
+        datosActuales = datos;
+        const pend = datos.avisos.length + datos.ordenes.filter(meToca).length;
+        document.title = (pend ? "(" + pend + ") " : "") + document.title.replace(/^\(\d+\) /, "");
         // Solo se repinta si algo cambió, para no mover botones bajo el dedo.
         const firma = JSON.stringify(datos);
         if (firma !== ultimo) { ultimo = firma; pintar(datos); }
@@ -4293,12 +4363,53 @@ function clienteCocina(D) {
     await cargar();
     setTimeout(ciclo, 4000);
   }
+  // Mantiene la pantalla encendida (tablets y celulares de la cocina).
+  async function encenderPantalla() {
+    try { if (navigator.wakeLock && !pantallaEncendida) pantallaEncendida = await navigator.wakeLock.request("screen"); } catch (_) {}
+    if (pantallaEncendida) pantallaEncendida.addEventListener("release", () => { pantallaEncendida = null; });
+  }
+  // El navegador solo deja sonar después de un toque.
+  async function activar(probar) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      await audio.resume();
+      if (probar) sonar();
+      $("sonido").textContent = "🔔 Sonido activado · tocar para silenciar";
+      $("activar").hidden = true;
+      try { localStorage.setItem("tapin-equipo-sonido", "si"); } catch (_) {}
+      if (probar && window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+    } catch (_) {}
+    encenderPantalla();
+  }
+  // El mismo botón activa y silencia. Silenciado no suena ni recuerda, hasta que lo activen de nuevo.
   $("sonido").onclick = async () => {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    await audio.resume();
-    sonar();
-    $("sonido").textContent = "Sonido activado";
+    if (audio && audio.state === "running") {
+      await audio.suspend().catch(() => {});
+      $("sonido").textContent = "🔇 Silenciado: tocar para activar";
+      try { localStorage.setItem("tapin-equipo-sonido", "no"); } catch (_) {}
+    } else activar(true);
   };
+  $("activar").onclick = () => activar(true);
+  // Si ya lo había activado en este equipo, cualquier toque lo vuelve a encender.
+  try {
+    if (localStorage.getItem("tapin-equipo-sonido") === "si") {
+      $("activar").firstChild.textContent = "🔔 Toca la pantalla para volver a activar los avisos con sonido";
+      const una = () => { activar(false); removeEventListener("pointerdown", una, true); removeEventListener("keydown", una, true); };
+      addEventListener("pointerdown", una, true);
+      addEventListener("keydown", una, true);
+    }
+  } catch (_) {}
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && audio) encenderPantalla(); });
+  // Cada 30 s: actualiza los minutos y, si algo lleva rato esperando, vuelve a sonar.
+  setInterval(() => {
+    for (const el of document.querySelectorAll("[data-desde]")) {
+      el.textContent = hace(el.dataset.desde);
+      const caja = el.closest(".r-caja");
+      if (caja && el.dataset.estado && esTarde(el.dataset.estado, el.dataset.desde)) caja.classList.add("r-tarde");
+    }
+    const d = datosActuales;
+    if (audio && d && (d.avisos.some((a) => minutos(a.creadoEl) >= 2) || d.ordenes.some((o) => meToca(o) && minutos(desdeCuando(o)) >= 2))) sonar();
+  }, 30000);
   ciclo();
 }
 
@@ -4440,7 +4551,7 @@ function clienteEnVivo(D) {
     return m < 1 ? "ahora" : m < 60 ? "hace " + m + " min" : "hace " + Math.floor(m / 60) + " h " + (m % 60) + " min";
   };
   function sonar() {
-    if (!audio) return;
+    if (!audio || audio.state !== "running") return;
     [0, 0.25].forEach((t) => {
       const o = audio.createOscillator(), g = audio.createGain();
       o.frequency.value = 880; g.gain.value = 0.25;
@@ -4450,9 +4561,33 @@ function clienteEnVivo(D) {
     if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   }
 
+  // Lo que está pasando ahora, con un texto corto para avisar.
+  function novedades(d) {
+    const lista = d.alertas.map((a) => ({ id: a.avisoId || a.ordenId, texto: a.tipo === "devolver" ? "Hay un pago por devolver"
+      : a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda") }));
+    for (const m of d.mesas) for (const o of m.ordenes) lista.push({ id: o.id, texto: "Pedido nuevo en " + m.nombre });
+    for (const o of d.sinMesa) lista.push({ id: o.id, texto: "Pedido nuevo #" + o.numero });
+    return lista;
+  }
+  // Avisa en el celular o computador aunque esté en otra pestaña (si el dueño lo permitió).
+  function notificar(texto) {
+    try {
+      if (window.Notification && Notification.permission === "granted" && (document.hidden || !D.visible())) {
+        new Notification(D.titulo, { body: texto, tag: "tapin-vivo", renotify: true });
+      }
+    } catch (_) {}
+  }
+  // Cuántas cosas esperan a alguien: avisos y pedidos que nadie ha empezado.
+  function pendientes(d) {
+    return d.alertas.length + d.mesas.reduce((n, m) => n + m.ordenes.filter((o) => o.estado === "nuevo").length, 0)
+      + d.sinMesa.filter((o) => o.estado === "nuevo").length;
+  }
+
   async function cargar() {
     clearTimeout(timer);
-    if (document.hidden || !D.visible()) return;
+    // Sigue revisando aunque esté en otra sección o pestaña: así el sonido y
+    // los avisos llegan igual. Solo revisa más despacio.
+    const atras = document.hidden || !D.visible();
     try {
       const r = await fetch(D.vivo, { headers: { Accept: "application/json" }, cache: "no-store" });
       if (r.status === 401) return aviso("Tu acceso venció. Vuelve a entrar desde tu panel de Tapin.");
@@ -4461,8 +4596,10 @@ function clienteEnVivo(D) {
       desfase = Date.parse(d.ahora) - Date.now();
       falloRed = false;
       // Suena si llegó un aviso o un pedido que no habíamos visto (nunca en la primera carga).
-      const ids = new Set([...d.alertas.map((a) => a.avisoId || a.ordenId), ...d.mesas.flatMap((m) => m.ordenes.map((o) => o.id)), ...d.sinMesa.map((o) => o.id)]);
-      if (vistos && [...ids].some((x) => x && !vistos.has(x))) sonar();
+      const lista = novedades(d);
+      const ids = new Set(lista.map((x) => x.id));
+      const nuevas = vistos ? lista.filter((x) => x.id && !vistos.has(x.id)) : [];
+      if (nuevas.length) { sonar(); notificar(nuevas.map((x) => x.texto).join(" · ")); }
       vistos = ids;
       const nueva = JSON.stringify(d, (k, v) => (k === "ahora" ? undefined : v));
       datos = d;
@@ -4470,12 +4607,19 @@ function clienteEnVivo(D) {
       else pintarTiempos();
       $("v-act").textContent = "Actualizado " + new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       $("v-red").hidden = true;
-      timer = setTimeout(cargar, 5000);
+      timer = setTimeout(cargar, atras ? 15000 : 5000);
     } catch (_) {
       falloRed = true;
       $("v-red").hidden = false;
       timer = setTimeout(cargar, 15000);
     }
+  }
+  // Recordatorio: si algo lleva rato sin atender, vuelve a sonar cada 30 s.
+  function recordar() {
+    if (!audio || !datos) return;
+    const tarde = datos.alertas.some((a) => a.tipo !== "devolver" && minutos(a.desde) >= 2)
+      || datos.mesas.some((m) => m.ordenes.some((o) => o.estado === "nuevo" && minutos(o.creadaEl) >= 3));
+    if (tarde) sonar();
   }
   function aviso(msg) {
     $("v-red").textContent = msg;
@@ -4504,6 +4648,7 @@ function clienteEnVivo(D) {
     }
     // Alertas
     const alertas = d.alertas.map((a) => {
+      const fila = crear("div", "v-alerta-fila");
       const b = crear("button", "v-alerta " + a.tipo);
       b.type = "button";
       const txt = a.tipo === "devolver" ? "Devuelve " + pesos(a.monto) + " a " + a.nombre + " (#" + a.numero + ")"
@@ -4513,10 +4658,14 @@ function clienteEnVivo(D) {
       if (minutos(a.desde) >= 3) t.classList.add("tarde");
       b.append(crear("b", "", txt), t);
       b.onclick = () => (a.codigo ? abrir(a.codigo) : null);
-      return b;
+      fila.append(b);
+      // Atender sin abrir la mesa: un toque y listo.
+      if (a.avisoId) fila.append(boton("Atendido", "v-atendido", () => enviar("/aviso/" + encodeURIComponent(a.avisoId), {})));
+      return fila;
     });
     $("v-alertas").replaceChildren(...alertas);
-    document.title = (d.alertas.length ? "(" + d.alertas.length + ") " : "") + D.titulo;
+    const n = pendientes(d);
+    document.title = (n ? "(" + n + ") " : "") + D.titulo;
     // Mesas
     const grid = $("v-grid");
     if (!d.mesas.length) {
@@ -4699,18 +4848,39 @@ function clienteEnVivo(D) {
   $("v-hoja-cerrar").onclick = cerrar;
   $("v-hoja").addEventListener("close", () => { abierta = null; });
   $("v-hoja").addEventListener("click", (ev) => { if (ev.target === $("v-hoja")) cerrar(); });
-  $("v-sonido").onclick = async () => {
+  // El navegador solo deja sonar después de un toque. Si ya lo había activado
+  // antes, cualquier toque en la página lo vuelve a encender.
+  async function activarSonido(probar) {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
       await audio.resume();
-      sonar();
-      $("v-sonido").textContent = "Sonido activado";
+      if (probar) sonar();
+      $("v-sonido").textContent = "🔔 Sonido activado · tocar para silenciar";
+      $("v-sonido").classList.remove("v-atencion");
       try { localStorage.setItem("tapin-vivo-sonido", "si"); } catch (_) {}
+      if (probar && window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     } catch (_) {}
+  }
+  // El mismo botón activa y silencia.
+  $("v-sonido").onclick = async () => {
+    if (audio && audio.state === "running") {
+      await audio.suspend().catch(() => {});
+      $("v-sonido").textContent = "🔇 Silenciado: tocar para activar";
+      try { localStorage.setItem("tapin-vivo-sonido", "no"); } catch (_) {}
+    } else activarSonido(true);
   };
-  try { if (localStorage.getItem("tapin-vivo-sonido") === "si") $("v-sonido").textContent = "Toca para activar el sonido"; } catch (_) {}
+  let recordado = false;
+  try { recordado = localStorage.getItem("tapin-vivo-sonido") === "si"; } catch (_) {}
+  $("v-sonido").textContent = recordado ? "Toca la pantalla para activar el sonido" : "Avisarme con sonido";
+  $("v-sonido").classList.add("v-atencion");
+  if (recordado) {
+    const una = () => { activarSonido(false); removeEventListener("pointerdown", una, true); removeEventListener("keydown", una, true); };
+    addEventListener("pointerdown", una, true);
+    addEventListener("keydown", una, true);
+  }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) cargar(); });
   setInterval(pintarTiempos, 30000);
+  setInterval(recordar, 30000);
   D.recargar = cargar;
   cargar();
 }
