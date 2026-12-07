@@ -6560,87 +6560,251 @@ app.get("/mis-negocios", (req, res) => {
   const codigos = leerCodigos();
   const esTarjetaNueva = codigo && codigos[codigo] && !codigos[codigo].activado;
 
-  const bloqueActivar = `
-    <form class="form-codigo" method="POST" action="/mis-negocios/ir-a-codigo">
-      <input type="text" name="codigo" required placeholder="Código de activación de tu tarjeta"
-             style="text-transform:uppercase;" value="${esTarjetaNueva ? codigo : ""}">
-      <button type="submit">Activar tarjeta nueva</button>
-    </form>`;
+  // Íconos de línea (sin emojis), del mismo grosor.
+  const ic = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const ICONO = {
+    tienda: ic('<path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6"/><path d="M3 10c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3"/><path d="M10 20v-5h4v5"/>'),
+    cocina: ic('<path d="M6 13.9A4 4 0 0 1 7 6a5 5 0 0 1 10 0 4 4 0 0 1 1 7.9V20H6z"/><path d="M6 17h12"/>'),
+    mesero: ic('<path d="M3 18h18"/><path d="M5 18a7 7 0 0 1 14 0"/><path d="M12 8V6"/><path d="M10 6h4"/>'),
+    cliente: ic('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>'),
+    pedidos: ic('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>'),
+    menu: ic('<path d="M4 5h16M4 12h16M4 19h10"/>'),
+    equipo: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c1.8.6 3 2.4 3.5 5.2"/>'),
+    estrella: ic('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>'),
+  };
+  const LOGO_G = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.7 6c4.5-4.2 6.9-10.3 6.9-17.7z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.7-6c-2.2 1.5-5 2.3-8.2 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
+  const botonGoogle = (para) => googleListo() ? `
+              <a class="google-login" href="/auth/google?para=${para}">${LOGO_G}<span>Continuar con Google</span></a>
+              <div class="separador"><span>o con tu ${para === "cliente" ? "correo" : "clave"}</span></div>` : "";
+  const botonRol = (rol, icono, titulo, detalle, activo) => `
+              <button type="button" role="tab" class="rol" data-rol="${rol}" aria-selected="${activo}">
+                <span class="rol-icono">${icono}</span>
+                <span class="rol-texto"><strong>${titulo}</strong><small>${detalle}</small></span>
+              </button>`;
 
-  const bloqueLogin = `
-    <form method="GET" action="/mi-panel-entrar">
-      <input type="text" name="slug" required placeholder="Tu negocio o tu correo" autocomplete="username">
-      <div class="campo-clave">
-        <input type="password" id="clave-negocio" name="key" required placeholder="Tu clave" autocomplete="current-password">
-        <button type="button" class="ver-clave" onclick="alternarClave('clave-negocio')">${ICONO_OJO_ABIERTO}</button>
-      </div>
-      <button type="submit">Entrar</button>
-    </form>
-    <div class="divisor">¿Olvidaste tu clave?</div>
-    <form method="POST" action="/mis-negocios/solicitar">
-      <input type="email" name="email" required placeholder="tu@negocio.com">
-      <button type="submit" style="background:#fff;color:${MARCA.verde};border:1.5px solid ${MARCA.verde};">Enviarme el acceso por correo</button>
-    </form>
-    <script>
-      function alternarClave(id) {
-        const campo = document.getElementById(id);
-        campo.type = campo.type === "password" ? "text" : "password";
-      }
-    </script>`;
+  const error =
+    req.query.error === "clave" ? "Ese correo sí lo tenemos, pero la clave no coincide con ninguno de tus negocios."
+    : req.query.error === "correo" ? "No encontramos ningún negocio con ese correo. Revisa que esté bien escrito, o escribe el nombre de tu negocio."
+    : "";
 
   res.send(`
-    <html>
+    <html lang="es">
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Mis negocios — Tapin</title>
+        <title>Entrar — Tapin</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap">
         <style>
           *{box-sizing:border-box;}
-          body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.verdeOscuro};
-               margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}
-          .box{background:#fff;border-radius:18px;padding:36px 30px;max-width:380px;width:100%;text-align:center;}
-          .logo{margin-bottom:24px;}
-          h1{font-size:1.15rem;color:${MARCA.texto};margin:0 0 6px;}
-          p{color:${MARCA.textoSuave};font-size:0.85rem;margin:0 0 22px;}
-          input{width:100%;padding:14px;border:1px solid ${MARCA.borde};border-radius:10px;font-size:0.95rem;
-                margin-bottom:14px;font-family:inherit;}
-          button{width:100%;background:${MARCA.verde};color:#fff;border:none;padding:14px;border-radius:10px;
-                 font-weight:700;font-size:0.95rem;cursor:pointer;}
-          .divisor{display:flex;align-items:center;gap:10px;margin:22px 0;color:${MARCA.textoSuave};font-size:0.76rem;}
-          .divisor::before,.divisor::after{content:"";flex:1;height:1px;background:${MARCA.borde};}
+          body{font-family:'DM Sans','Segoe UI',-apple-system,Arial,sans-serif;margin:0;background:#FBF6E9;color:#12291D;}
+          .pagina{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+          .lado{background:linear-gradient(155deg,#0F5135 0%,${MARCA.verdeOscuro} 55%,#072a1b 100%);color:#fff;padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;}
+          .lado::after{content:'';position:absolute;width:460px;height:460px;right:-160px;bottom:-160px;border-radius:50%;background:radial-gradient(circle,rgba(240,168,28,.28),transparent 68%);}
+          .lado a{color:#fff;}
+          .lado h2{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2rem,3.4vw,3rem);line-height:1.05;letter-spacing:-.02em;margin:0 0 18px;max-width:440px;}
+          .lado p{color:#CFE3D8;font-size:1.02rem;line-height:1.6;max-width:420px;margin:0 0 28px;}
+          .lista{list-style:none;padding:0;margin:0;display:grid;gap:14px;position:relative;z-index:1;}
+          .lista li{display:flex;align-items:center;gap:12px;font-weight:600;font-size:.98rem;}
+          .lista span{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;flex:none;color:#F3D576;}
+          .lista svg{width:18px;height:18px;}
+          .volver{color:#CFE3D8!important;text-decoration:none;font-size:.88rem;position:relative;z-index:1;}
+          .principal{display:flex;align-items:center;justify-content:center;padding:40px 24px;}
+          .caja{width:100%;max-width:420px;}
+          .caja .logo-movil{display:none;margin-bottom:26px;}
+          h1{font-family:'Playfair Display',Georgia,serif;font-size:2.3rem;letter-spacing:-.02em;margin:0 0 8px;color:#0D3B26;}
+          .sub{color:#4F6B5C;margin:0 0 28px;font-size:1rem;line-height:1.5;}
+          label{display:block;font-weight:700;font-size:.88rem;margin:0 0 7px;color:#12291D;}
+          input{width:100%;padding:15px 16px;border:1.5px solid #D9DED6;border-radius:12px;font-size:1rem;font-family:inherit;background:#fff;margin-bottom:18px;transition:border-color .15s,box-shadow .15s;}
+          input:focus{outline:none;border-color:${MARCA.verde};box-shadow:0 0 0 4px rgba(13,90,46,.12);}
           .campo-clave{position:relative;}
-          .campo-clave input{padding-right:44px;}
-          .ver-clave{position:absolute;right:4px;top:4px;bottom:4px;width:36px;background:none;border:none;
-                     cursor:pointer;color:${MARCA.textoSuave};padding:0;display:flex;align-items:center;justify-content:center;}
-          .ver-clave:hover{color:${MARCA.texto};}
-          .form-codigo button{background:${MARCA.oro};}
-          .banner-nueva{background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};border-radius:10px;
-                        padding:10px 14px;font-size:0.8rem;font-weight:600;margin-bottom:20px;}
-          .banner-error{background:#FBEFE9;color:${MARCA.rojo};border-radius:10px;
-                        padding:10px 14px;font-size:0.8rem;font-weight:600;margin-bottom:20px;}
+          .campo-clave input{padding-right:50px;}
+          .ver-clave{position:absolute;right:6px;top:6px;height:42px;width:40px;background:none;border:none;cursor:pointer;color:#6B8275;display:flex;align-items:center;justify-content:center;}
+          .boton{width:100%;background:${MARCA.verde};color:#fff;border:none;padding:16px;border-radius:12px;font-weight:700;font-size:1.02rem;cursor:pointer;font-family:inherit;box-shadow:0 10px 22px rgba(13,90,46,.22);}
+          .boton:hover{filter:brightness(1.08);}
+          .boton.claro{background:#fff;color:${MARCA.verde};border:1.5px solid ${MARCA.verde};box-shadow:none;}
+          .boton.oro{background:${MARCA.oro};color:#12291D;box-shadow:none;}
+          details{margin-top:14px;border:1px solid #E3E5DD;border-radius:12px;background:#fff;}
+          summary{cursor:pointer;padding:14px 16px;font-weight:600;font-size:.93rem;color:#0D3B26;list-style:none;display:flex;justify-content:space-between;align-items:center;}
+          summary::-webkit-details-marker{display:none;}
+          summary::after{content:'+';font-size:1.2rem;color:#6B8275;}
+          details[open] summary::after{content:'–';}
+          details form{padding:0 16px 16px;}
+          details p{margin:0 0 12px;color:#4F6B5C;font-size:.88rem;line-height:1.5;}
+          .paso{font-size:.74rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6B8275;margin:0 0 10px;}
+          .roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 28px;}
+          .rol{font-family:inherit;cursor:pointer;text-align:left;background:#fff;border:1.5px solid #E1E4DC;border-radius:14px;padding:14px 30px 14px 14px;display:flex;align-items:flex-start;gap:12px;color:#12291D;transition:border-color .15s,background .15s,box-shadow .15s;position:relative;}
+          .rol:hover{border-color:#9DB7A6;}
+          .rol-icono{width:38px;height:38px;border-radius:10px;background:#EEF3EC;color:${MARCA.verde};display:flex;align-items:center;justify-content:center;flex:none;}
+          .rol-icono svg{width:20px;height:20px;}
+          .rol-texto{display:flex;flex-direction:column;gap:2px;min-width:0;}
+          .rol-texto strong{font-size:.93rem;line-height:1.25;}
+          .rol-texto small{font-size:.78rem;color:#6B8275;line-height:1.35;}
+          .rol[aria-selected="true"]{border-color:${MARCA.verde};background:#F2F7F3;box-shadow:0 0 0 3px rgba(13,90,46,.1);}
+          .rol[aria-selected="true"] .rol-icono{background:${MARCA.verde};color:#fff;}
+          .rol[aria-selected="true"]::after{content:'';position:absolute;top:12px;right:12px;width:16px;height:16px;border-radius:50%;background:${MARCA.verde} url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E") center/10px no-repeat;}
+          .panel-rol{border-top:1px solid #E3E5DD;padding-top:24px;}
+          .panel-rol h3{font-size:1.15rem;margin:0 0 4px;color:#0D3B26;}
+          .explica{margin:0 0 20px;color:#4F6B5C;font-size:.93rem;line-height:1.5;}
+          .nota{margin:14px 0 0;color:#6B8275;font-size:.86rem;line-height:1.5;}
+          .enlace{color:${MARCA.verde};font-weight:700;}
+          .google-login{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:14px;border:1.5px solid #D9DED6;border-radius:12px;background:#fff;color:#1f2a24;font-weight:700;font-size:.98rem;text-decoration:none;transition:border-color .15s,box-shadow .15s;}
+          .google-login:hover{border-color:#9DB7A6;box-shadow:0 4px 12px rgba(0,0,0,.06);}
+          .separador{display:flex;align-items:center;gap:12px;margin:18px 0;color:#6B8275;font-size:.82rem;}
+          .separador::before,.separador::after{content:'';flex:1;height:1px;background:#E3E5DD;}
+          .check{display:flex;align-items:center;gap:8px;font-weight:500;font-size:.88rem;margin:-6px 0 18px;cursor:pointer;}
+          .check input{width:auto;margin:0;}
+          .aviso{border-radius:12px;padding:12px 16px;font-size:.9rem;font-weight:600;margin-bottom:20px;}
+          .aviso.error{background:#FBEFE9;color:${MARCA.rojo};}
+          .aviso.nueva{background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};}
+          @media(max-width:860px){
+            .pagina{grid-template-columns:1fr;}
+            .lado{display:none;}
+            .caja .logo-movil{display:block;}
+            .principal{align-items:flex-start;padding:36px 22px;}
+            h1{font-size:2rem;}
+            .roles{gap:8px;}
+            .rol{padding:12px 26px 12px 12px;gap:10px;align-items:center;}
+            .rol[aria-selected="true"]::after{top:8px;right:8px;}
+            .rol-icono{width:34px;height:34px;}
+            .rol-texto small{display:none;}
+          }
         </style>
       </head>
       <body>
-        <div class="box">
-          <div class="logo">${logoSvg(MARCA.verdeOscuro, 38)}</div>
-          ${req.query.error === "clave" ? `<div class="banner-error">Ese correo sí lo tenemos, pero la clave no coincide con ninguno de tus negocios.</div>` : ""}
-          ${req.query.error === "correo" ? `<div class="banner-error">No encontramos ningún negocio con ese correo. Revisa que esté bien escrito, o usa el nombre de tu negocio en vez del correo.</div>` : ""}
-          ${esTarjetaNueva ? `
-            <div class="banner-nueva">Detectamos tu tarjeta Tapin nueva — actívala abajo.</div>
-            <h1>Activa tu tarjeta</h1>
-            <p>Completa los datos de tu negocio para dejarla lista para usar.</p>
-            ${bloqueActivar}
-            <div class="divisor">¿Ya tienes cuenta con otra tarjeta?</div>
-            <p style="margin:0 0 14px;">¿Ya tienes otro negocio? Entra con tu clave:</p>
-            ${bloqueLogin}
-          ` : `
-            <h1>Panel de tu negocio</h1>
-            <p>Escribe el nombre de tu negocio y tu clave para entrar directo a tu panel. ¿No la tienes a la mano? Abajo puedes pedir que te la recordemos por correo.</p>
-            ${bloqueLogin}
-            <div class="divisor">¿Es tu primera tarjeta?</div>
-            ${bloqueActivar}
-          `}
+        <div class="pagina">
+        <aside class="lado">
+          <a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 30)}</a>
+          <div style="position:relative;z-index:1;">
+            <h2>Tu restaurante, en un solo lugar.</h2>
+            <p>Dueños, cocina, meseros y clientes: cada uno entra a lo suyo.</p>
+            <ul class="lista">
+              <li><span>${ICONO.pedidos}</span>Pedidos y mesas en vivo</li>
+              <li><span>${ICONO.menu}</span>Tu menú y tus precios</li>
+              <li><span>${ICONO.equipo}</span>Cocina, caja y meseros</li>
+              <li><span>${ICONO.estrella}</span>Ventas y reseñas en Google</li>
+            </ul>
+          </div>
+          <a class="volver" href="/">← Volver al inicio</a>
+        </aside>
+
+
+        <main class="principal">
+          <div class="caja">
+            <a class="logo-movil" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 30)}</a>
+            ${error ? `<div class="aviso error">${error}</div>` : ""}
+            ${esTarjetaNueva ? `<div class="aviso nueva">Detectamos tu tarjeta Tapin nueva. Actívala abajo.</div>` : ""}
+            <h1>Entrar a Tapin</h1>
+            <p class="sub">Elige quién eres y te mostramos tu entrada.</p>
+
+            <p class="paso">¿Quién eres?</p>
+            <div class="roles" role="tablist" aria-label="¿Quién eres?">
+              ${botonRol("dueno", ICONO.tienda, "Dueño o encargado", "Panel del negocio", true)}
+              ${botonRol("cocina", ICONO.cocina, "Cocina o caja", "Preparar y cobrar", false)}
+              ${botonRol("mesero", ICONO.mesero, "Mesero", "Llevar y atender mesas", false)}
+              ${botonRol("cliente", ICONO.cliente, "Cliente", "Mi cuenta personal", false)}
+            </div>
+
+            <section class="panel-rol" data-panel="cliente" hidden>
+              <h3>Mi cuenta</h3>
+              <p class="explica">Guarda tus restaurantes favoritos y tu historial de reseñas. Para ver el menú, pedir y pagar en la mesa no necesitas cuenta.</p>
+              ${botonGoogle("cliente")}
+              <form method="POST" action="/cliente/login">
+                <label for="correo-cliente">Correo</label>
+                <input type="email" id="correo-cliente" name="email" required autocomplete="email" placeholder="tu@correo.com">
+                <label for="clave-cliente">Contraseña</label>
+                <div class="campo-clave">
+                  <input type="password" id="clave-cliente" name="password" required autocomplete="current-password" placeholder="Tu contraseña">
+                  <button type="button" class="ver-clave" aria-label="Ver u ocultar la contraseña" onclick="alternarClave('clave-cliente')">${ICONO_OJO_ABIERTO}</button>
+                </div>
+                <label class="check"><input type="checkbox" name="recordar" value="si" checked> Mantener mi sesión iniciada</label>
+                <button class="boton" type="submit">Entrar</button>
+              </form>
+              <p class="nota">¿No tienes cuenta? <a class="enlace" href="/cliente#registro">Crear una cuenta</a></p>
+            </section>
+
+            <section class="panel-rol" data-panel="cocina" hidden>
+              <h3>Cocina o caja</h3>
+              <p class="explica">Ves los pedidos que llegan, los preparas y marcas los pagos.</p>
+              <form method="GET" action="/equipo">
+                <input type="hidden" name="rol" value="cocina">
+                <label for="negocio-cocina">Código del negocio</label>
+                <input type="text" id="negocio-cocina" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
+                <button class="boton" type="submit">Entrar a la cocina</button>
+              </form>
+              <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
+            </section>
+
+            <section class="panel-rol" data-panel="mesero" hidden>
+              <h3>Mesero</h3>
+              <p class="explica">Llevas los pedidos listos a cada mesa, atiendes cuando piden la cuenta o ayuda, y cobras.</p>
+              <form method="GET" action="/equipo">
+                <input type="hidden" name="rol" value="mesero">
+                <label for="negocio-mesero">Código del negocio</label>
+                <input type="text" id="negocio-mesero" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
+                <button class="boton" type="submit">Entrar como mesero</button>
+              </form>
+              <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
+            </section>
+
+            <section class="panel-rol" data-panel="dueno">
+            <h3>Panel del negocio</h3>
+            <p class="explica">Pedidos, mesas, menú, equipo, cobros, ventas y reseñas.</p>
+            ${botonGoogle("dueno")}
+            <form method="GET" action="/mi-panel-entrar">
+              <label for="negocio">Nombre de tu negocio o tu correo</label>
+              <input type="text" id="negocio" name="slug" required autocomplete="username" placeholder="Ej: cafe-la-esquina">
+              <label for="clave-negocio">Clave</label>
+              <div class="campo-clave">
+                <input type="password" id="clave-negocio" name="key" required placeholder="Tu clave" autocomplete="current-password">
+                <button type="button" class="ver-clave" aria-label="Ver u ocultar la clave" onclick="alternarClave('clave-negocio')">${ICONO_OJO_ABIERTO}</button>
+              </div>
+              <button class="boton" type="submit">Entrar</button>
+            </form>
+
+            <details>
+              <summary>¿Olvidaste tu clave?</summary>
+              <form method="POST" action="/mis-negocios/solicitar">
+                <p>Escribe el correo de tu negocio y te mandamos un enlace para entrar.</p>
+                <input type="email" name="email" required placeholder="tu@negocio.com" style="margin-bottom:12px;">
+                <button class="boton claro" type="submit">Enviarme el acceso por correo</button>
+              </form>
+            </details>
+
+            <details${esTarjetaNueva ? " open" : ""}>
+              <summary>¿Tienes un código de activación?</summary>
+              <form method="POST" action="/mis-negocios/ir-a-codigo">
+                <p>Viene con tu tarjeta o placa Tapin nueva.</p>
+                <input type="text" name="codigo" required placeholder="CÓDIGO" style="text-transform:uppercase;margin-bottom:12px;" value="${esTarjetaNueva ? codigo : ""}">
+                <button class="boton oro" type="submit">Activar</button>
+              </form>
+            </details>
+
+            </section>
+          </div>
+        </main>
         </div>
+        <script>
+          function alternarClave(id) {
+            const campo = document.getElementById(id);
+            campo.type = campo.type === "password" ? "text" : "password";
+          }
+          function elegirRol(rol, enfocar) {
+            document.querySelectorAll(".rol").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.rol === rol)));
+            document.querySelectorAll(".panel-rol").forEach((p) => { p.hidden = p.dataset.panel !== rol; });
+            if (enfocar) { const c = document.querySelector('.panel-rol[data-panel="' + rol + '"] input:not([type=hidden])'); if (c) c.focus(); }
+          }
+          document.querySelectorAll(".rol").forEach((b) => b.addEventListener("click", () => {
+            elegirRol(b.dataset.rol, true);
+            history.replaceState(null, "", b.dataset.rol === "dueno" ? location.pathname + location.search : "#" + b.dataset.rol);
+          }));
+          function rolDelEnlace() {
+            const r = (location.hash || "").slice(1);
+            if (r === "cocina" || r === "mesero" || r === "cliente") elegirRol(r, false);
+          }
+          rolDelEnlace();
+          window.addEventListener("hashchange", rolDelEnlace);
+        </script>
       </body>
     </html>
   `);
@@ -6881,6 +7045,134 @@ app.get("/mis-negocios/:token", (req, res) => {
   res.send(renderizarPaginaNegocios(entrada.email));
 });
 
+// ---------- Entrar con Google (dueños y clientes) ----------
+// Usa el cliente OAuth "Aplicación web" que el dueño de Tapin ya creó en Google
+// Cloud: variables GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en Render, con estas
+// direcciones de regreso autorizadas:
+//   https://tapincol.com/auth/google/callback
+//   https://tapin.page/auth/google/callback
+// Sin las dos variables el botón no aparece.
+const LOGIN_GOOGLE = {
+  id: process.env.GOOGLE_CLIENT_ID || "",
+  secreto: process.env.GOOGLE_CLIENT_SECRET || "",
+};
+const googleListo = () => !!(LOGIN_GOOGLE.id && LOGIN_GOOGLE.secreto);
+const DOMINIOS_GOOGLE = ["tapincol.com", "tapin.page"];
+// La dirección de regreso debe ser una de las registradas en Google; nunca se
+// arma con un Host cualquiera que mande el navegador.
+function volverGoogle(req) {
+  const host = String(req.get("host") || "").toLowerCase();
+  let base;
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)) base = `http://${host}`;
+  else if (DOMINIOS_GOOGLE.includes(host)) base = `https://${host}`;
+  else base = process.env.TAPIN_URL || "https://tapincol.com";
+  return base.replace(/\/+$/, "") + "/auth/google/callback";
+}
+const COOKIE_GOOGLE = "tapin_google";
+const b64url = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+app.get("/auth/google", (req, res) => {
+  if (!googleListo()) return res.redirect(302, "/mis-negocios");
+  const para = req.query.para === "cliente" ? "cliente" : "dueno";
+  const estado = b64url(crypto.randomBytes(24));
+  const verificador = b64url(crypto.randomBytes(32));
+  const reto = b64url(crypto.createHash("sha256").update(verificador).digest());
+  const seguro = req.secure ? " Secure;" : "";
+  res.setHeader("Set-Cookie", `${COOKIE_GOOGLE}=${estado}.${para}.${verificador}; HttpOnly;${seguro} Path=/auth/google; Max-Age=600; SameSite=Lax`);
+  const p = new URLSearchParams({
+    client_id: LOGIN_GOOGLE.id,
+    redirect_uri: volverGoogle(req),
+    response_type: "code",
+    scope: "openid email profile",
+    state: estado,
+    code_challenge: reto,
+    code_challenge_method: "S256",
+    prompt: "select_account",
+  });
+  res.redirect(302, "https://accounts.google.com/o/oauth2/v2/auth?" + p.toString());
+});
+
+function paginaErrorGoogle(res, titulo, texto, volver = "/mis-negocios") {
+  res.status(400).send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${titulo} — Tapin</title></head>
+  <body style="margin:0;font-family:'DM Sans','Segoe UI',Arial,sans-serif;background:#FBF6E9;color:#12291D;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;">
+  <div style="background:#fff;border:1px solid #E3E5DD;border-radius:18px;padding:32px 28px;max-width:420px;">
+  <h1 style="font-size:1.3rem;margin:0 0 10px;color:#0D3B26;">${titulo}</h1><p style="color:#4F6B5C;line-height:1.55;margin:0 0 20px;">${texto}</p>
+  <a href="${volver}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:13px 20px;border-radius:12px;font-weight:700;">Volver a Entrar</a></div></body></html>`);
+}
+
+// Enlace de la versión anterior (/auth/google/iniciar?tipo=cliente|negocio).
+app.get("/auth/google/iniciar", (req, res) =>
+  res.redirect(302, "/auth/google?para=" + (req.query.tipo === "cliente" ? "cliente" : "dueno")));
+
+app.get("/auth/google/callback", limitarIntentos(20, 15), async (req, res) => {
+  const galleta = (leerCookies(req)[COOKIE_GOOGLE] || "").split(".");
+  const seguro = req.secure ? " Secure;" : "";
+  res.setHeader("Set-Cookie", `${COOKIE_GOOGLE}=; HttpOnly;${seguro} Path=/auth/google; Max-Age=0; SameSite=Lax`);
+  const [estado, para, verificador] = galleta;
+  const volverA = para === "cliente" ? "/mis-negocios#cliente" : "/mis-negocios";
+  if (!googleListo()) return res.redirect(302, "/mis-negocios");
+  if (req.query.error) return res.redirect(302, volverA); // la persona canceló en Google
+  const code = String(req.query.code || "");
+  if (!estado || !verificador || !code || typeof req.query.state !== "string" ||
+      req.query.state.length !== estado.length ||
+      !crypto.timingSafeEqual(Buffer.from(req.query.state), Buffer.from(estado))) {
+    return paginaErrorGoogle(res, "No pudimos confirmar tu entrada", "Pasó mucho tiempo o se abrió en otra pestaña. Vuelve a tocar «Continuar con Google».", volverA);
+  }
+
+  let datos;
+  try {
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code, client_id: LOGIN_GOOGLE.id, client_secret: LOGIN_GOOGLE.secreto,
+        redirect_uri: volverGoogle(req), grant_type: "authorization_code", code_verifier: verificador,
+      }).toString(),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error("token " + r.status);
+    const cuerpo = await r.json();
+    // El id_token llega directo de Google por HTTPS, así que basta revisar sus datos.
+    datos = JSON.parse(Buffer.from(String(cuerpo.id_token || "").split(".")[1] || "", "base64url").toString("utf8"));
+  } catch (e) {
+    console.error("Entrar con Google falló:", e.message);
+    return paginaErrorGoogle(res, "Google no respondió", "Intenta de nuevo en un momento, o entra con tu clave.", volverA);
+  }
+  const ahora = Math.floor(Date.now() / 1000);
+  const valido = datos && datos.aud === LOGIN_GOOGLE.id &&
+    ["https://accounts.google.com", "accounts.google.com"].includes(datos.iss) &&
+    Number(datos.exp) > ahora && datos.email_verified === true && typeof datos.email === "string";
+  if (!valido) {
+    return paginaErrorGoogle(res, "No pudimos confirmar tu cuenta de Google", "Tu correo de Google debe estar verificado. Intenta con otra cuenta o entra con tu clave.", volverA);
+  }
+  const email = datos.email.trim().toLowerCase();
+
+  if (para === "cliente") {
+    const clientes = leerClientes();
+    let id = Object.keys(clientes).find((k) => (clientes[k].email || "") === email);
+    if (!id) {
+      id = generarToken();
+      clientes[id] = {
+        nombre: String(datos.name || email.split("@")[0]).slice(0, 80),
+        email, salt: null, hash: null, google: true,
+        favoritos: [], historial: [], creado: new Date().toISOString(),
+      };
+      guardarClientes(clientes);
+    }
+    iniciarSesionCliente(res, id, true);
+    res.append("Set-Cookie", `${COOKIE_GOOGLE}=; HttpOnly;${seguro} Path=/auth/google; Max-Age=0; SameSite=Lax`);
+    return res.redirect(302, "/cuenta");
+  }
+
+  const todos = todosLosNegocios();
+  const tiene = Object.keys(todos).some((s) => (todos[s].email || "").trim().toLowerCase() === email);
+  if (!tiene) {
+    return paginaErrorGoogle(res, "No encontramos tu negocio",
+      `Ningún negocio de Tapin está registrado con <b>${email.replace(/[<>&"]/g, "")}</b>. Entra con el nombre de tu negocio y tu clave, o escríbenos para cambiar el correo del negocio.`);
+  }
+  res.send(renderizarPaginaNegocios(email));
+});
+
 // ---------- Páginas de cliente: registro / login / cuenta ----------
 
 // Página combinada de registro e inicio de sesión para clientes (personas normales).
@@ -6965,6 +7257,7 @@ app.get("/cliente", (req, res) => {
             document.getElementById('panel-login').className = 'panel' + (cual === 'login' ? ' activo' : '');
             document.getElementById('panel-registro').className = 'panel' + (cual === 'registro' ? ' activo' : '');
           }
+          if (location.hash === '#registro') mostrar('registro');
           function alternarClave(id) {
             const campo = document.getElementById(id);
             const boton = document.getElementById('boton-clave-' + id.replace('clave-', ''));
@@ -7574,6 +7867,18 @@ app.get("/", (req, res) => {
           .tarjeta-texto{font-size:0.68rem;color:${MARCA.textoSuave};text-align:center;line-height:1.3;margin-bottom:10px;}
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
           .tarjeta-menu{animation-delay:-2.2s;}
+          .tarjeta-wrap:has(.hero-placa){height:auto;margin:22px auto 0;}
+          .hero-soporte{position:relative;perspective:900px;display:flex;flex-direction:column;align-items:center;}
+          .soporte-acrilico{position:relative;z-index:2;padding:7px;border-radius:16px;background:linear-gradient(135deg,rgba(255,255,255,.38),rgba(255,255,255,.08) 40%,rgba(255,255,255,.18));box-shadow:inset 0 0 0 1px rgba(255,255,255,.45),0 24px 44px rgba(0,0,0,.35);transform-origin:50% 100%;animation:girarPlaca 7s ease-in-out infinite;}
+          .soporte-acrilico::after{content:'';position:absolute;inset:0;border-radius:16px;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.22) 45%,transparent 58%);background-size:250% 100%;animation:brilloPlaca 7s ease-in-out infinite;pointer-events:none;}
+          .hero-placa{display:block;width:205px;height:auto;border-radius:11px;}
+          .soporte-base{position:relative;z-index:1;width:250px;height:16px;margin-top:-6px;border-radius:5px;background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.14));box-shadow:inset 0 0 0 1px rgba(255,255,255,.4);transform:perspective(300px) rotateX(48deg);}
+          .soporte-sombra{width:270px;height:18px;margin-top:4px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.45),transparent 70%);animation:sombraPlaca 7s ease-in-out infinite;}
+          @keyframes girarPlaca{0%,100%{transform:rotateY(-14deg) rotateX(2deg);}50%{transform:rotateY(14deg) rotateX(2deg);}}
+          @keyframes brilloPlaca{0%,100%{background-position:100% 0;}50%{background-position:0 0;}}
+          @keyframes sombraPlaca{0%,100%{transform:translateX(-8px);}50%{transform:translateX(8px);}}
+          @media (prefers-reduced-motion: reduce){.soporte-acrilico,.soporte-acrilico::after,.soporte-sombra{animation:none;}}
+          @media (max-width:700px){.hero-placa{width:175px;}.soporte-base{width:215px;}.soporte-sombra{width:230px;}}
           .tarjeta-menu-titulo{font-family:'Playfair Display',Georgia,serif;font-size:1.5rem;font-weight:700;color:${MARCA.verdeOscuro};margin:18px 0 8px;}
           .tarjeta-menu-linea{width:100%;display:flex;justify-content:space-between;font-size:.72rem;color:${MARCA.texto};padding:4px 0;border-bottom:1px solid ${MARCA.borde};}
           .tarjeta-menu .tarjeta-texto{margin:12px 0 0;}
@@ -7639,7 +7944,10 @@ app.get("/", (req, res) => {
           .acceso-flecha{margin-top:auto;padding-top:20px;font-weight:800;font-size:.88rem;}
 
           /* ¿Quién eres?: una puerta por perfil */
-          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;}
+          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;display:inline-flex;align-items:center;gap:7px;}
+          .site-entrar:hover{background:var(--forest);color:#fff!important;}
+          .hero-entrar{position:relative;z-index:1;margin:18px 0 0;font-size:.92rem;color:#CFE3D8;}
+          .hero-entrar a{color:#fff;font-weight:700;text-decoration:underline;text-underline-offset:3px;}
           .empezar{margin-bottom:110px;scroll-margin-top:90px;}
           .perfiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;}
           .perfil{border-radius:24px;padding:30px 26px;display:flex;flex-direction:column;box-shadow:0 14px 28px rgba(9,49,30,.08);}
@@ -7655,6 +7963,22 @@ app.get("/", (req, res) => {
           .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
           .perfil-btn:hover{transform:translateY(-2px);}
           @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
+          .empezar .perfiles{grid-template-columns:1fr;max-width:520px;margin:0 auto;}
+          @media(max-width:760px){.empezar .perfiles{grid-template-columns:1fr;}}
+          .ya-uso{text-align:center;font-size:.86rem;margin:22px 0 0;color:var(--muted,#5b6b62);}
+          .ya-uso a{color:inherit;font-weight:700;}
+          .para-mesas{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:14px 16px;border-radius:14px;background:rgba(201,151,47,.12);font-size:.88rem;}
+          .para-mesas b{font-size:.95rem;}
+          .para-mesas img{width:100%;max-width:200px;height:auto;border-radius:10px;margin:0 auto 10px;display:block;}
+          .para-mesas-nota{opacity:.8;font-size:.82rem;}
+          .duenos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
+          @media(max-width:760px){.duenos{grid-template-columns:1fr;}}
+          .dueno{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;}
+          .dueno b{display:block;margin-bottom:6px;}
+          .dueno p{margin:0;font-size:.9rem;line-height:1.5;}
+          .wa-flotante{position:fixed;left:16px;bottom:16px;z-index:50;background:#1f8f4e;color:#fff;text-decoration:none;font-weight:700;font-size:.9rem;padding:12px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,.2);}
+          .precio-tachado{font-size:.95rem;opacity:.7;}
+          .plan-nota{font-size:.82rem;line-height:1.5;margin:14px 0 0;opacity:.85;}
 
           .planes{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:44px;}
           .plan{flex:1;min-width:280px;border:1px solid var(--line);border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);background:var(--paper);position:relative;}
@@ -7706,7 +8030,8 @@ app.get("/", (req, res) => {
             .site-header{height:64px;}
             .site-nav{gap:10px;}
             .site-nav a:not(.site-order):not(.site-entrar){display:none;}
-            .site-order,.site-entrar{padding:10px 15px;}
+            .site-order,.site-entrar{padding:10px 15px;white-space:nowrap;}
+            .entrar-largo{display:none;}
             .perfiles{grid-template-columns:1fr;}
             .empezar{margin-bottom:60px;}
             .hero h1{font-size:2.4rem;}
@@ -7735,47 +8060,29 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#servicios">Servicios</a>
+            <a href="#como-funciona">Servicios</a>
             <a href="/como-funciona">Cómo funciona</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
-            <a class="site-entrar" href="/entrar">Entrar</a>
+            <a class="site-entrar" href="/mis-negocios"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Entrar</a>
             <a class="site-order" href="#empezar">Quiero Tapin</a>
           </nav>
         </header>
 
         <div class="hero">
           <div class="hero-kicker">HECHO EN COLOMBIA · SIN COMPLICACIONES · SIN FRICCIÓN</div>
-          <h1>Un toque. Más para tu negocio.</h1>
-          <p>Consigue más reseñas en Google y, si tienes un restaurante o cafetería, muestra tu menú y recibe pedidos desde la mesa. Tus clientes solo usan su celular.</p>
+          <h1>Menú, pedidos y reseñas en Google, con un toque.</h1>
+          <p>Tus clientes tocan la placa de su mesa o escanean el QR: ven el menú, piden y, al final, dejan su reseña en Google. Sin apps, sin registro.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="#empezar">Quiero Tapin para mi negocio</a>
-            <a class="hero-cta-alt" href="/entrar">Ya tengo Tapin · Entrar</a>
+            <a class="hero-cta-main" href="#precios">Ver precios</a>
+            <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
           </div>
+          <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel →</a></p>
           <div class="tarjeta-wrap">
-            <div class="tarjeta-nfc">
-              <div class="tarjeta-logo">${logoSvg(MARCA.texto, 16)}</div>
-              <svg class="tarjeta-nfc-icono" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M6 9C7.5 10.2 8.4 11.9 8.4 13.8C8.4 15.7 7.5 17.4 6 18.6" stroke="${MARCA.textoSuave}" stroke-width="1.6" stroke-linecap="round"/>
-                <path d="M9.5 6.5C11.8 8.4 13.2 11 13.2 14C13.2 17 11.8 19.6 9.5 21.5" stroke="${MARCA.textoSuave}" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>
-              </svg>
-              <div class="tarjeta-google"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div>
-              <div class="tarjeta-estrellas">★★★★★</div>
-              <div class="tarjeta-texto">Déjanos una reseña<br>en Google</div>
-              <svg class="tarjeta-mano" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M9 12V6.5C9 5.67 9.67 5 10.5 5C11.33 5 12 5.67 12 6.5V11" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M12 11V5.5C12 4.67 12.67 4 13.5 4C14.33 4 15 4.67 15 5.5V11" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M15 11V6.5C15 5.67 15.67 5 16.5 5C17.33 5 18 5.67 18 6.5V13C18 16.87 14.87 20 11 20C9 20 7.5 19 6.3 17.3L4 13.5C3.6 12.8 3.9 11.9 4.7 11.6C5.3 11.4 6 11.6 6.4 12.1L8 14" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M20 5C21 6 21.5 7.3 21.5 8.5" stroke="${MARCA.oro}" stroke-width="1.4" stroke-linecap="round"/>
-                <path d="M22 3C23.5 4.5 24.3 6.4 24.3 8.5" stroke="${MARCA.oro}" stroke-width="1.4" stroke-linecap="round" opacity="0.5"/>
-              </svg>
-            </div>
-            <div class="tarjeta-nfc tarjeta-menu">
-              <div class="tarjeta-logo">${logoSvg(MARCA.texto, 16)}</div>
-              <div class="tarjeta-menu-titulo">Menú</div>
-              <div class="tarjeta-menu-linea"><span>Capuchino</span><span>$8.500</span></div>
-              <div class="tarjeta-menu-linea"><span>Croissant</span><span>$11.000</span></div>
-              <div class="tarjeta-texto">Mira el menú<br>y pide desde tu mesa</div>
+            <div class="hero-soporte">
+              <div class="soporte-acrilico"><img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734"></div>
+              <div class="soporte-base"></div>
+              <div class="soporte-sombra"></div>
             </div>
           </div>
         </div>
@@ -7783,202 +8090,120 @@ app.get("/", (req, res) => {
         <div class="contenido">
           <div class="stats-strip">
             <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
-            <div><strong>Desde el celular</strong><span>Para dejar una reseña o abrir el menú</span></div>
+            <div><strong>Desde el celular</strong><span>Para ver el menú, pedir y dejar una reseña</span></div>
             <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
           </div>
 
           <div class="empezar" id="empezar">
-            <div class="seccion-titulo">¿Quién eres?</div>
-            <div class="seccion-sub">Elige tu caso y te llevamos directo a donde necesitas.</div>
             <div class="perfiles">
               <div class="perfil perfil-1">
                 <div class="perfil-icono" aria-hidden="true">✦</div>
-                <h3>Quiero Tapin para mi negocio</h3>
-                <p>Compra tu tarjeta de reseñas o cotiza los menús y pedidos para tu restaurante o cafetería.</p>
+                <h3>Tengo restaurante o cafetería</h3>
+                <p>Menú, pedidos, cocina y reseñas en Google. 30 días gratis.</p>
                 <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta de reseñas · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
-                  <a class="perfil-btn" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
-                  <a class="perfil-btn" href="/demo-menu">Probar la demo del menú</a>
-                </div>
-              </div>
-              <div class="perfil perfil-2">
-                <div class="perfil-icono" aria-hidden="true">▣</div>
-                <h3>Ya uso Tapin</h3>
-                <p>Entra con tu perfil. Cada persona ve solo lo que necesita.</p>
-                <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/mis-negocios">Soy el dueño · Mi panel</a>
-                  <a class="perfil-btn" href="/entrar#cocina">Trabajo en la cocina o caja</a>
-                  <a class="perfil-btn" href="/entrar#mesero">Soy mesero</a>
-                </div>
-              </div>
-              <div class="perfil perfil-3">
-                <div class="perfil-icono" aria-hidden="true">☺</div>
-                <h3>Soy cliente</h3>
-                <p>No necesitas entrar ni registrarte: escanea el código de tu mesa con la cámara del celular, o toca la tarjeta Tapin para dejar tu reseña.</p>
-                <div class="perfil-botones">
-                  <a class="perfil-btn" href="/descubre">Descubrir negocios con Tapin</a>
-                  <a class="perfil-btn" href="/cliente">Mi cuenta (opcional)</a>
+                  <a class="perfil-btn principal" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                  <a class="perfil-btn" href="/demo-menu">Probar el menú demo</a>
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="servicios" id="servicios">
-            <div class="seccion-titulo">Dos servicios para tu negocio</div>
-            <div class="seccion-sub">Usa el que necesite tu negocio, o los dos.</div>
-            <div class="planes">
-              <div class="plan">
-                <div class="plan-nombre">Para todo tipo de negocio</div>
-                <h3>Reseñas de Google</h3>
-                <p>Tus clientes llegan directo a dejar su reseña, y tú ves la actividad de tu tarjeta en un panel.</p>
-                <a href="#como-funciona">Ver cómo funcionan las reseñas →</a>
-              </div>
-              <div class="plan">
-                <div class="plan-nombre">Para restaurantes y cafeterías</div>
-                <h3>Menús y pedidos</h3>
-                <p>Tus clientes ven el menú y, si quieres, piden desde la mesa. Los pedidos llegan directo a la cocina.</p>
-                <a href="#menus">Ver cómo funcionan los menús →</a>
-              </div>
-            </div>
+            <p class="ya-uso">¿Ya usas Tapin? <a href="/mis-negocios">Soy el dueño</a> · <a href="/mis-negocios#cocina">Cocina o caja</a> · <a href="/mis-negocios#mesero">Mesero</a> · <a href="/mis-negocios#cliente">Soy cliente</a></p>
           </div>
 
           <div id="como-funciona">
-            <div class="seccion-titulo">Así funcionan las reseñas</div>
-            <div class="seccion-sub">Todo incluido en tu tarjeta de reseñas — el cliente toca y va directo a Google, y tú ves todas las estadísticas desde tu panel.</div>
-
-            <div class="flujo flujo-pro">
-              <div class="flujo-cabecera"><h3>Con tu tarjeta de reseñas</h3></div>
-              <p class="flujo-descripcion">El cliente toca la tarjeta y va directo a dejar su reseña en Google — sin pasos de por medio. Mientras tanto, tú ves todas las estadísticas de tu negocio desde tu panel.</p>
-              <div class="pasos">
-                <div class="paso"><div class="paso-num">1</div><h3>Recibe tu código</h3><p>Tu código de activación llega con tu pedido para que puedas comenzar fácilmente.</p></div>
-                <div class="paso"><div class="paso-num">2</div><h3>Activa tu tarjeta</h3><p>Ingresas el código y completas los datos de tu negocio en pocos minutos.</p></div>
-                <div class="paso"><div class="paso-num">3</div><h3>El cliente toca la tarjeta</h3><p>Solo acerca su celular a la tarjeta Tapin para abrir el enlace.</p></div>
-                <div class="paso"><div class="paso-num">4</div><h3>Deja su reseña en Google Reviews</h3><p>El último paso lleva al cliente a publicar su reseña directamente en Google Reviews.</p></div>
-                <div class="paso"><div class="paso-num">5</div><h3>Tú ves todo en tu panel</h3><p>Horas pico, calendario de actividad, recomendaciones automáticas y reporte mensual por correo — incluido, sin costo adicional.</p></div>
-              </div>
+            <div class="seccion-titulo">Así funciona</div>
+            <div class="seccion-sub">Para restaurantes y cafeterías.</div>
+            <div class="pasos">
+              <div class="paso"><div class="paso-num">1</div><h3>El cliente abre el menú</h3><p>Toca la placa de su mesa o escanea el QR. Sin instalar nada.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide y llega a la cocina</h3><p>El pedido aparece con su número y la mesa.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Deja su reseña en Google</h3><p>Al terminar, Tapin lo invita a calificarte en Google con un solo toque.</p></div>
             </div>
           </div>
 
           <div id="menus">
-            <div class="seccion-titulo">Menús y pedidos desde la mesa</div>
-            <div class="seccion-sub">Para restaurantes y cafeterías: muestra tu menú o deja que tus clientes pidan desde su celular, sin esperar a que les tomen la orden.</div>
+            <h3 class="menus-opciones">Todo incluido: tú eliges cómo lo usas</h3>
             <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>Abre el menú</h3><p>El cliente usa un QR o un enlace desde su celular, sin instalar nada. Según el enlace, la mesa ya viene incluida o la elige el cliente.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>Pide a su gusto</h3><p>Elige los productos, agrega notas como “sin cebolla” y envía el pedido.</p></div>
-              <div class="paso"><div class="paso-num">3</div><h3>Llega a la cocina</h3><p>El pedido aparece en una tablet o computador, con el número de pedido y la mesa.</p></div>
-              <div class="paso"><div class="paso-num">4</div><h3>Sabe cuándo está listo</h3><p>El cliente sigue su pedido. Tú decides si lo recoge en la barra o se lo llevan a la mesa.</p></div>
-              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de pagos.</p></div>
-            </div>
-            <h3 class="menus-opciones">Elige la opción que necesita tu negocio</h3>
-            <div class="pasos">
-              <div class="paso"><h3>Solo menú</h3><p>Tus clientes ven el menú en su celular y piden como siempre. Ideal para empezar.</p></div>
-              <div class="paso"><h3>Pedir y recoger</h3><p>El cliente pide y paga, y recoge cuando está listo. Ideal para cafeterías y comida rápida.</p></div>
-              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>El cliente pide desde su celular, le llevas la comida y paga al final. Ideal para restaurantes.</p></div>
+              <div class="paso"><h3>Solo menú</h3><p>Ideal para empezar.</p></div>
+              <div class="paso"><h3>Pedir y recoger</h3><p>Ideal para cafeterías y comida rápida.</p></div>
+              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>Tu mismo equipo atiende más mesas en la hora pico.</p></div>
             </div>
             <div class="hero-cta-row">
-              <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
+              <a class="hero-cta-main" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+              <a class="hero-cta-alt" href="/demo-menu">Probar la demo</a>
               <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona</a>
-              <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
             </div>
           </div>
 
           <div id="precios">
             <div class="seccion-titulo">Lo que cuesta, sin letra pequeña</div>
-            <div class="seccion-sub">Tu tarjeta de reseñas es un solo pago, sin mensualidades ni sorpresas después. Los menús y pedidos se cotizan aparte.</div>
+            <div class="seccion-sub">Un solo plan, todo incluido. Sin comisiones por pedido.</div>
             <div class="planes">
-              <div class="plan pro" style="max-width:420px;margin:0 auto;">
-                <div class="plan-nombre">Tarjeta de reseñas · Pago único</div>
-                <div class="plan-precio">$${PRECIO_BASICO_COP.toLocaleString("es-CO")}<span> COP</span></div>
+              <div class="plan pro" style="max-width:460px;margin:0 auto;">
+                <div class="plan-nombre">Restaurantes y cafeterías · Todo incluido</div>
+                <div class="plan-precio">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> /mes</span></div>
                 <ul>
-                  <li><span class="check">✓</span> Tarjeta NFC física + envío incluido</li>
-                  <li><span class="check">✓</span> Redirección automática a tus reseñas de Google</li>
-                  <li><span class="check">✓</span> Panel con historial y todas las estadísticas</li>
-                  <li><span class="check">✓</span> Horas pico, calendario de actividad y comparativos</li>
-                  <li><span class="check">✓</span> Reporte PDF mensual automático</li>
-                  <li><span class="check">✓</span> Exportación de reportes en CSV, PDF y Word</li>
-                  <li><span class="check">✓</span> Recomendaciones automáticas para tu negocio</li>
-                    <li><span class="check">✓</span> Acta de entrega formal</li>
+                  <li><span class="check">✓</span> Menú con QR por mesa, o usa tu QR actual</li>
+                  <li><span class="check">✓</span> Pedidos para recoger o en la mesa</li>
+                  <li><span class="check">✓</span> Pantalla de cocina, Mesas en vivo y avisos a meseros</li>
+                  <li><span class="check">✓</span> El cliente te paga directo a ti: $0 de comisión</li>
+                  <li><span class="check">✓</span> Te montamos el menú desde fotos o PDF</li>
+                  <li><span class="check">✓</span> Al terminar, invita al cliente a dejar su reseña en Google</li>
                 </ul>
-              </div>
-              <div class="plan" style="max-width:420px;margin:0 auto;">
-                <div class="plan-nombre">Menús y pedidos</div>
-                <div class="plan-precio" style="font-size:2.1rem;">A tu medida</div>
-                <ul>
-                  <li><span class="check">✓</span> Solo menú, pedir y recoger, o recibir en la mesa</li>
-                  <li><span class="check">✓</span> Un enlace por mesa y uno general para tu QR actual</li>
-                  <li><span class="check">✓</span> Pantalla para la cocina y la caja</li>
-                  <li><span class="check">✓</span> Cambios de precios y productos agotados desde tu panel</li>
-                  <li><span class="check">✓</span> El cliente le paga directo a tu negocio</li>
-                </ul>
-                <a class="cta" style="margin-top:20px;" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
-              </div>
-            </div>
-            <div class="precios-grid">
-              <div class="precio-card">
-                <div class="precio-card-titulo">Compra de tarjetas de reseñas</div>
-                <div class="precio-card-sub">Precio por unidad según cuántas pidas de una vez</div>
-                <table class="tabla-precios">
-                  <tr><th>Cantidad</th><th>Precio c/u</th><th>Ahorro</th></tr>
-                  ${ESCALONES_DESCUENTO.slice().reverse().map((e, i, arr) => {
-                    const siguiente = arr[i + 1];
-                    const rango = siguiente ? `${e.minimo}-${siguiente.minimo - 1}` : `${e.minimo}+`;
-                    return `<tr><td>${rango}</td><td>$${e.precio.toLocaleString("es-CO")}</td><td>${e.descuento || "—"}</td></tr>`;
-                  }).join("")}
-                </table>
+                <div class="para-mesas">
+                  ${FOTO_PLACA ? `<img src="${FOTO_PLACA}" alt="Placa de mesa Tapin con código QR y zona NFC para acercar el celular" loading="lazy" width="1024" height="1280">` : ""}
+                  <b>Placas para tus mesas (opcional)</b>
+                  <span>NFC + QR, lista para cada mesa · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
+                  <span class="para-mesas-nota">¿Ya tienes tus QR? Los conectamos a Tapin sin costo.</span>
+                </div>
+                <a class="cta" style="margin-top:20px;" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                <p class="plan-nota">Sin tarjeta de crédito. Mensual sin permanencia: cancelas cuando quieras.<br>Anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} (pagas 10 meses, usas 12), hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses usados a precio mensual, descontando lo que ya diste.</p>
               </div>
             </div>
           </div>
 
           <div class="faq" id="preguntas">
-            <div class="seccion-titulo">Dudas frecuentes</div>
-            <div class="seccion-sub">Lo esencial sobre las reseñas, los menús y los pedidos.</div>
+            <div class="seccion-titulo">Preguntas frecuentes</div>
             <div class="faq-list">
               <details class="faq-item">
-                <summary>¿Necesito instalar una aplicación?</summary>
-                <p>No. Tapin funciona desde el navegador del celular, sin instalaciones ni configuraciones complicadas para tus clientes.</p>
+                <summary>¿Cobran comisión por cada pedido?</summary>
+                <p>No. Tus clientes te pagan directamente a ti, en tu caja o en tu propia cuenta de pagos. Tapin no recibe ni retiene tu dinero.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo usa el cliente la tarjeta?</summary>
-                <p>Acerca su celular a la tarjeta mediante NFC. La tarjeta de reseñas abre Google. El menú se abre con un QR o un enlace del restaurante.</p>
+                <summary>¿Hay contrato de permanencia?</summary>
+                <p>No. El plan mensual se puede cancelar en cualquier momento.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo activo mi tarjeta de reseñas?</summary>
-                <p>Recibes un código de activación, completas los datos de tu negocio y conectas tu perfil de Google. El proceso está diseñado para hacerse en pocos minutos.</p>
+                <summary>Ya tengo un QR con mi menú. ¿Puedo seguir usándolo?</summary>
+                <p>En la mayoría de los casos, sí. Si tu QR permite cambiar el enlace, lo conectamos a Tapin sin necesidad de imprimirlo de nuevo.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo funcionan los menús y pedidos?</summary>
-                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
+                <summary>¿Quién se encarga de montar el menú?</summary>
+                <p>Nosotros. Envíanos fotos o el PDF de tu carta y lo dejamos listo. Después puedes cambiar precios y productos desde tu panel.</p>
               </details>
               <details class="faq-item">
-                <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>
-                <p>Muchas veces sí. Si puedes cambiar o redirigir el enlace de tu QR, puede abrir el menú de Tapin sin que tengas que imprimirlo de nuevo. Escríbenos y lo revisamos contigo.</p>
+                <summary>¿Necesito comprar equipos o instalar algo?</summary>
+                <p>No. Tapin funciona desde el navegador, en el celular, tablet o computador que ya tienes. Tus clientes tampoco instalan nada.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Qué incluye la tarjeta de reseñas?</summary>
-                <p>La tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades. El servicio de menús y pedidos se cotiza aparte.</p>
+                <summary>¿Cómo me ayuda a conseguir reseñas en Google?</summary>
+                <p>Cuando el cliente termina su pedido, Tapin lo invita a calificarte y lo lleva directo a tu perfil de Google, sin pasos de más. Las reseñas las escribe tu cliente, como debe ser.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Qué estadísticas veo en mi panel?</summary>
-                <p>Horas pico, calendario de actividad, comparación semana a semana, actividad reciente al detalle, y recomendaciones automáticas generadas a partir de tus propios datos.</p>
-              </details>
-              <details class="faq-item">
-                <summary>¿Qué incluye el reporte mensual?</summary>
-                <p>Incluye tus estadísticas completas, actividad, horas pico, y subidas y caídas — te llega automáticamente por correo cada mes, sin costo adicional.</p>
+                <summary>¿Funciona con todos los celulares?</summary>
+                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, leen la placa con NFC, y cualquier celular puede escanear el código QR.</p>
               </details>
             </div>
           </div>
 
-          <div class="nota"><b>Sobre las reseñas:</b> Tapin ayuda a que más clientes lleguen a dejar su reseña en Google — el volumen y la constancia de reseñas es lo que más pesa en tu reputación y en tu posicionamiento en Google Maps.</div>
-
           <div class="contacto">
             <div class="seccion-titulo" style="margin-bottom:8px;">¿Tienes alguna pregunta?</div>
-            <div class="seccion-sub">Estamos aquí para ayudarte. Escríbenos y te respondemos lo antes posible.</div>
+            <div class="seccion-sub">Escríbenos y te respondemos pronto.</div>
             <div class="hero-cta-row" style="justify-content:center;">
               <a class="hero-cta-main" href="https://wa.me/573003489609" target="_blank">WhatsApp</a>
               <a class="acceso-flecha" style="border:1.5px solid var(--line);color:var(--ink);border-radius:999px;padding:15px 26px;text-decoration:none;font-weight:700;font-size:.92rem;" href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a>
             </div>
           </div>
         </div>
+        <a class="wa-flotante" href="https://wa.me/573003489609" target="_blank" rel="noopener" aria-label="Escríbenos por WhatsApp">WhatsApp</a>
 
         <footer class="site-footer">
           <span>© ${new Date().getFullYear()} Tapin. Hecho en Colombia.</span>
@@ -8054,7 +8279,14 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 // y el envío). El Plan Pro (mensual) necesita una integración distinta — ver nota
 // al final del archivo README sobre pagos recurrentes.
 const PRECIO_BASICO_COP = 90000;
-const PRECIO_PRO_COP = 60000;
+// Plan único de restaurantes (menú + pedidos + cocina + meseros), mensual.
+const PRECIO_RESTAURANTE_COP = 149900;
+// Placa Tapin con NFC + QR para cada mesa (opcional, precio por unidad).
+const PRECIO_MESA_COP = 25000;
+// Foto de la placa en la sección de precios ("" = sin foto todavía).
+const FOTO_PLACA = "/img/placa-mesa.webp?v=10";
+const FOTO_PLACA_PLANA = "/img/placa-plana.webp?v=1";
+const WA_PRUEBA = "https://wa.me/573003489609?text=" + encodeURIComponent("Hola, quiero probar Tapin 30 días gratis en mi restaurante. Mi negocio se llama: ");const PRECIO_PRO_COP = 60000;
 const PRECIO_PRO_ANUAL_COP = 648000; // pago único, cubre 12 meses (~10% más barato que mes a mes)
 // Mientras más locales activos en Plan Pro tenga el mismo negocio, más paga
 // por cada uno — al contrario que las tarjetas: un negocio grande saca más
@@ -9150,6 +9382,22 @@ app.get("/favicon.svg", (req, res) => {
   res.setHeader("Content-Type", "image/svg+xml");
   res.setHeader("Cache-Control", "public, max-age=86400");
   res.send(faviconSvg());
+});
+
+// Foto de ejemplo de la placa para mesas (sección de precios de la portada).
+app.get("/img/placa-mesa.webp", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/webp").sendFile(path.join(__dirname, "placa-mesa.webp"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+});
+
+// Placa de mesa sola (sin foto), para el inicio de la portada.
+app.get("/img/placa-plana.webp", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/webp").sendFile(path.join(__dirname, "placa-plana.webp"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
 });
 
 app.get("/robots.txt", (req, res) => {

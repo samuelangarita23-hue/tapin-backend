@@ -84,8 +84,20 @@ h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:18px 0 8px;text-wrap:b
 @keyframes crece{to{height:var(--h)}}
 .carga{height:8px;border-radius:9px;background:#e9efe9;overflow:hidden}.carga i{display:block;height:100%;width:0;background:var(--verde2);animation:llena 1.6s .3s forwards}
 .qr{width:64px;height:64px;border-radius:8px;background:conic-gradient(#062e1e 0 25%,#fff 0 50%,#062e1e 0 75%,#fff 0) 0 0/16px 16px;border:5px solid #fff;outline:1px solid #e3ddcb}
-.nfc{position:relative;height:150px;display:grid;place-items:center}
-.carta{width:150px;height:96px;border-radius:14px;background:var(--verde);color:#fff;display:grid;place-items:center;font-weight:800;box-shadow:0 10px 20px rgba(6,46,30,.3)}
+.nfc{position:relative;height:230px;display:grid;place-items:center}
+/* La tarjeta física de Tapin: blanca, cuadrada, logo arriba, ondas y la mano para tocar. */
+.tcard{position:relative;width:168px;height:176px;border-radius:22px;background:#fff;box-shadow:0 14px 26px rgba(6,46,30,.28),0 2px 0 rgba(6,46,30,.06);transform:rotate(-5deg);display:flex;flex-direction:column;align-items:center;padding:30px 12px 10px;text-align:center;color:#5f6b64}
+.tcard .tlogo{position:absolute;left:14px;top:12px;height:17px;width:46px}
+.tcard .tondas{position:absolute;right:12px;top:11px;width:16px;height:16px}
+.tcard .tg{font:700 27px/1.1 "Plus Jakarta Sans",system-ui,sans-serif;letter-spacing:-.5px;margin-top:6px}
+.tg span:nth-child(1),.tg span:nth-child(4){color:#4285f4}.tg span:nth-child(2),.tg span:nth-child(6){color:#ea4335}.tg span:nth-child(3){color:#fbbc05}.tg span:nth-child(5){color:#34a853}
+.tcard .tst{color:#e0a92a;font-size:15px;letter-spacing:3px;margin:6px 0 4px}
+.tcard .ttx{font-size:11px;line-height:1.3}
+.tcard .tmenu{font:800 22px/1 "Plus Jakarta Sans",system-ui,sans-serif;color:#0d432b;margin-top:4px}
+.tcard .tmesa{display:inline-block;margin:6px 0 4px;border-radius:99px;padding:3px 10px;background:#f3d576;color:#062e1e;font-weight:800;font-size:11px}
+.tcard .tmano{width:24px;height:24px;margin-top:auto;color:#0d432b}
+.tcard.mini{width:120px;height:126px;padding:22px 8px 8px;margin:0 auto}
+.tcard.mini .tg{font-size:20px}.tcard.mini .tlogo{height:12px;width:34px;left:10px;top:9px}.tcard.mini .tondas{width:12px;height:12px;right:9px;top:8px}.tcard.mini .tst{font-size:12px}.tcard.mini .ttx{font-size:9px}.tcard.mini .tmano{width:18px;height:18px}
 .onda{position:absolute;width:60px;height:60px;border-radius:50%;border:3px solid var(--oro);animation:onda 1.6s infinite;opacity:0}
 .onda:nth-child(2){animation-delay:.5s}
 @keyframes onda{0%{transform:scale(.5);opacity:1}100%{transform:scale(2.6);opacity:0}}
@@ -113,6 +125,7 @@ html.tapin-dark .paso[aria-current=true]{background:var(--oro);color:#062e1e;bor
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="logo-tapin" viewBox="0 0 1152.776120 434.961655"><g transform="translate(-44.532706,477.996311) scale(0.100000,-0.100000)" fill="#0d432b"><path d="M504 4761 c-48 -29 -59 -69 -59 -211 1 -145 21 -211 72 -231 19 -8 188 -13 523 -16 436 -4 499 -7 530 -21 53 -26 63 -56 53 -165 -5 -50 -9 -659 -8 -1352 0 -1198 1 -1262 18 -1293 27 -49 63 -59 227 -66 162 -7 200 1 234 47 l21 28 -3 1292 c-3 857 -7 1304 -14 1329 -6 20 -31 62 -57 94 -68 84 -67 82 -54 95 9 9 165 11 600 10 388 -1 598 2 619 9 58 19 64 41 64 220 0 172 -7 203 -52 234 -20 14 -163 16 -1353 16 -1284 0 -1331 -1 -1361 -19z"/><path d="M8938 4767 c-67 -19 -109 -56 -148 -128 -30 -57 -33 -70 -32 -148 0 -107 20 -158 78 -210 83 -73 199 -99 297 -65 59 20 129 96 151 162 25 77 31 171 13 214 -20 49 -101 135 -150 159 -49 25 -148 33 -209 16z"/><path d="M4010 3850 c-188 -20 -183 -18 -310 -73 -166 -71 -301 -172 -457 -342 -206 -224 -263 -367 -308 -765 -3 -30 -1 -98 5 -150 6 -52 15 -135 20 -185 9 -94 26 -140 123 -334 36 -72 63 -105 192 -238 162 -168 251 -235 403 -305 102 -47 170 -63 344 -83 246 -27 332 -19 538 52 149 52 189 73 269 145 41 36 63 48 87 48 41 0 52 -15 70 -92 17 -70 49 -112 98 -127 17 -6 94 -9 172 -8 153 3 188 13 200 61 11 44 -2 1255 -15 1371 -22 207 -57 304 -172 480 -64 100 -261 301 -353 362 -178 118 -467 205 -667 202 -41 -1 -148 -9 -239 -19z m363 -449 c152 -28 231 -68 330 -168 100 -102 156 -178 205 -277 46 -92 55 -122 82 -273 25 -134 25 -155 -1 -267 -25 -106 -36 -130 -122 -263 -114 -175 -235 -266 -421 -313 -87 -22 -214 -25 -393 -11 -93 8 -109 13 -180 51 -219 117 -361 277 -415 465 -20 70 -22 103 -22 265 0 213 5 238 85 404 44 92 61 115 127 177 108 101 141 123 250 166 171 66 290 77 475 44z"/><path d="M10810 3859 c-84 -12 -128 -24 -215 -59 -44 -18 -100 -40 -125 -49 -25 -10 -81 -45 -125 -78 -44 -34 -89 -64 -101 -67 -38 -11 -55 14 -64 93 -12 113 -17 115 -201 119 -167 4 -184 -1 -216 -61 -17 -30 -18 -102 -21 -1142 -2 -610 -1 -1124 3 -1141 10 -58 41 -69 205 -72 164 -4 210 6 244 51 20 27 21 43 27 445 11 689 20 951 35 1022 21 92 97 246 147 298 49 51 208 143 287 167 72 22 311 32 377 16 57 -15 226 -125 276 -180 20 -22 52 -71 70 -108 19 -37 45 -88 58 -113 l24 -45 0 -730 c0 -687 1 -732 18 -763 29 -52 63 -61 229 -59 161 3 183 10 215 70 17 30 18 81 15 807 l-4 775 -62 150 c-35 83 -69 166 -76 185 -19 50 -90 147 -152 207 -104 100 -321 215 -478 253 -91 21 -278 26 -390 9z"/><path d="M6870 3846 c-102 -24 -245 -77 -320 -120 -41 -24 -85 -46 -98 -50 -23 -8 -147 -102 -210 -160 -19 -17 -70 -75 -114 -130 -62 -76 -95 -129 -143 -230 -72 -152 -95 -214 -95 -259 0 -18 -9 -104 -20 -191 -19 -150 -20 -222 -20 -1160 0 -933 1 -1003 18 -1035 34 -67 56 -75 216 -79 118 -4 150 -1 178 12 63 30 62 18 65 605 3 534 3 535 25 558 36 39 71 31 157 -35 25 -19 75 -48 111 -65 36 -16 88 -39 115 -52 28 -12 100 -38 160 -58 110 -35 111 -35 260 -31 161 4 203 10 335 48 248 71 280 83 328 123 26 22 88 67 138 101 118 79 219 204 322 397 83 156 102 220 127 421 17 136 17 147 1 250 -10 60 -24 147 -31 194 -16 102 -27 134 -93 267 -77 154 -215 330 -327 416 -172 132 -220 159 -390 217 l-160 55 -240 2 c-167 1 -257 -2 -295 -11z m377 -427 c164 -22 370 -130 459 -241 81 -101 159 -248 186 -353 34 -133 32 -294 -5 -430 -31 -111 -56 -160 -147 -287 -71 -100 -130 -145 -257 -198 -244 -102 -331 -116 -508 -81 -127 25 -183 49 -299 124 -88 58 -122 97 -229 258 -80 122 -92 172 -91 384 0 154 3 177 26 246 52 156 189 365 281 427 202 136 372 180 584 151z"/><path d="M8860 3833 c-25 -9 -52 -36 -62 -63 -6 -16 -11 -439 -13 -1140 -3 -1221 -6 -1162 57 -1200 29 -18 50 -20 186 -20 122 0 161 3 188 16 69 33 65 -46 62 1208 -3 1118 -3 1134 -23 1156 -37 42 -74 50 -232 49 -81 0 -155 -3 -163 -6z"/></g></symbol></svg>
 <header class="top"><div class="wrap">
   <a class="marca" href="/" style="color:#fff;text-decoration:none"><i></i>Tapin</a>
   <h1>Así funciona Tapin</h1>
@@ -149,12 +162,20 @@ html.tapin-dark .paso[aria-current=true]{background:var(--oro);color:#062e1e;bor
 
 <script>
 {
+// Tarjeta física de Tapin: "menu" (la de la mesa) o "resena" (la de Google).
+const ONDAS = `<svg class="tondas" viewBox="0 0 24 24" fill="none" stroke="#9aa59f" stroke-width="2.2" stroke-linecap="round"><path d="M7 8c2 2.5 2 5.5 0 8"/><path d="M11 5c3.5 4 3.5 10 0 14"/></svg>`;
+const MANO = `<svg class="tmano" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V4.5a1.5 1.5 0 013 0V10m0-1.5a1.5 1.5 0 013 0V11m0-1a1.5 1.5 0 013 0v4.5c0 3.6-2.4 6.5-6 6.5-2.5 0-4-1.2-5.3-3.3L4 14.6a1.5 1.5 0 012.4-1.8L9 15"/><path d="M15.5 3.5l1.5-1.5M17 6h2"/></svg>`;
+const tarjetaTapin = (tipo, mini) => `<div class="tcard${mini ? " mini" : ""}"><svg class="tlogo" viewBox="0 0 1152.78 434.96"><use href="#logo-tapin"/></svg>${ONDAS}`
+  + (tipo === "resena"
+    ? `<div class="tg"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div><div class="tst">★★★★★</div><div class="ttx">Déjanos una reseña<br>en Google</div>`
+    : `<div class="tmenu">Menú</div><span class="tmesa">Mesa 4</span><div class="ttx">Toca para ver<br>el menú y pedir</div>`)
+  + MANO + `</div>`;
 const E = (d, html, cls = "") => `<div class="ent ${cls}" style="--d:${d}s">${html}</div>`;
 const plato = (c, n, s, p, d) => E(d, `<div class="tarj"><div class="plato" style="--c:${c}"></div><div><b>${n}</b><small>${s}</small></div><span class="precio">${p}</span><span class="mas">+</span></div>`);
 const TOURS = {
   clientes: [
     { c: "Toca o escanea", t: "Toca la tarjeta de tu mesa", l: "Acerca el celular a la tarjeta Tapin o escanea su QR. Se abre el menú de esa mesa, sin descargar nada.",
-      s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="nfc"><span class="onda"></span><span class="onda"></span><div class="carta">Tapin · Mesa 4</div></div>`) + E(.9, `<div class="toast">Abriendo el menú de Café La Esquina…</div>`) },
+      s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="nfc"><span class="onda"></span><span class="onda"></span>${tarjetaTapin("menu")}</div>`) + E(.9, `<div class="toast">Abriendo el menú de Café La Esquina…</div>`) },
     { c: "Mira el menú", t: "Mira el menú con fotos", l: "Todo ordenado por categorías, con fotos y precios claros. Lo agotado aparece marcado.",
       s: () => E(0, `<h4>Café La Esquina</h4>`) + E(.1, `<div><span class="chip si">Bebidas</span> <span class="chip">Para comer</span> <span class="chip">Postres</span></div>`)
         + plato("#a0673a", "Capuchino", "Con leche cremada", "$8.500", .25) + plato("#e9b949", "Limonada de coco", "Natural", "$11.000", .4) + plato("#c4803d", "Croissant", "De almendras", "$11.000", .55) + plato("#7b4a2e", "Chocolate caliente", "Agotado hoy", "—", .7) },
@@ -173,7 +194,7 @@ const TOURS = {
       s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="fila"><div class="boton rojo">Llamar al mesero</div><div class="boton oro">Pedir la cuenta</div></div>`)
         + E(1, `<div class="toast">Listo: el mesero ya viene</div>`) + E(1.4, `<div class="tarj"><div><b>Total de la mesa</b><small>Pagado en línea</small></div><span class="precio">$28.000</span></div>`) },
     { c: "Califica", t: "Cuenta cómo te fue", l: "Si te encantó, te lleva a dejar tu reseña en Google. Si algo salió mal, se lo cuentas al negocio en privado para que lo arregle.",
-      s: () => E(0, `<h4>¿Cómo te atendimos?</h4>`) + E(.1, `<div class="estrellas" id="est">★★★★★</div>`) + E(1.6, `<div class="boton">Publicar en Google</div>`) + E(1.8, `<div class="tarj"><div><small>¿Algo no estuvo bien? Escríbenos en privado y lo arreglamos.</small></div></div>`),
+      s: () => E(0, tarjetaTapin("resena", true)) + E(.15, `<h4 style="text-align:center">¿Cómo te atendimos?</h4>`) + E(.2, `<div class="estrellas" id="est">★★★★★</div>`) + E(1.6, `<div class="boton">Publicar en Google</div>`) + E(1.8, `<div class="tarj"><div><small>¿Algo no estuvo bien? Escríbenos en privado y lo arreglamos.</small></div></div>`),
       vivo: (app) => { let n = 0; const e = app.querySelector("#est"); return setInterval(() => { n = Math.min(5, n + 1); e.innerHTML = "<b>" + "★".repeat(n) + "</b>" + "★".repeat(5 - n); }, 260); } },
   ],
   negocios: [

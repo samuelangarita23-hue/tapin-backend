@@ -1824,65 +1824,9 @@ module.exports = function montarRestaurante(app, deps) {
   });
 
   // ---------- /entrar: cada quien elige su perfil ----------
-  app.get("/entrar", (req, res) => {
-    const formEquipo = (rol, boton) => `
-      <form method="GET" action="/equipo" class="en-form">
-        <input type="hidden" name="rol" value="${rol}">
-        <input class="r-campo" name="negocio" required maxlength="200" autocomplete="off" placeholder="Código del negocio" aria-label="Código del negocio">
-        <button type="submit" class="r-btn">${boton}</button>
-      </form>`;
-    res.send(pagina("Entrar — Tapin", `
-      .content{max-width:760px;}
-      .en-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
-      @media(max-width:640px){.en-grid{grid-template-columns:1fr;}}
-      .en-card{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:8px;scroll-margin-top:20px;}
-      .en-card h2{font-size:1.15rem;margin:0;}
-      .en-icono{width:44px;height:44px;border-radius:12px;background:${MARCA.verdeOscuro};color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.3rem;}
-      .en-card .r-btn{display:inline-block;text-align:center;text-decoration:none;}
-      .en-form{display:flex;flex-direction:column;}
-      .en-form .r-campo{margin:4px 0 8px;}
-      .en-comprar{margin-top:22px;text-align:center;}
-      .en-comprar a{margin:4px;}
-    `, `
-      <div class="topbar"><a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 26)}</a></div>
-      <div class="content">
-        <h1 class="titulo-pagina">¿Cómo quieres entrar?</h1>
-        <p class="r-suave">Elige tu perfil. Cada uno ve solo lo que necesita.</p>
-        <div class="en-grid">
-          <div class="en-card" id="dueno">
-            <div class="en-icono" aria-hidden="true">▣</div>
-            <h2>Dueño del negocio</h2>
-            <p class="r-suave">Tu panel completo: reseñas, menú, mesas, equipo, cobros y ventas.</p>
-            <a class="r-btn" href="/mis-negocios">Entrar a mi negocio</a>
-          </div>
-          <div class="en-card" id="cocina">
-            <div class="en-icono" aria-hidden="true">♨</div>
-            <h2>Cocina y caja</h2>
-            <p class="r-suave">Ve los pedidos que llegan, prepáralos y marca los pagos. La primera vez, el dueño o encargado activa tu equipo con su PIN.</p>
-            ${formEquipo("cocina", "Seguir")}
-          </div>
-          <div class="en-card" id="mesero">
-            <div class="en-icono" aria-hidden="true">☰</div>
-            <h2>Mesero</h2>
-            <p class="r-suave">Lleva los pedidos listos a cada mesa, atiende cuando piden la cuenta o ayuda, y cobra. La primera vez, el dueño o encargado activa tu equipo.</p>
-            ${formEquipo("mesero", "Seguir")}
-          </div>
-          <div class="en-card" id="cliente">
-            <div class="en-icono" aria-hidden="true">☺</div>
-            <h2>Soy cliente</h2>
-            <p class="r-suave">Para pedir o dejar una reseña <b>no necesitas entrar ni registrarte</b>: escanea el código de tu mesa con la cámara del celular.</p>
-            <a class="r-btn claro" href="/descubre">Descubrir negocios</a>
-            <a class="r-btn claro" href="/cliente">Mi cuenta (opcional)</a>
-          </div>
-        </div>
-        <div class="en-comprar r-caja">
-          <p><b>¿Todavía no tienes Tapin?</b></p>
-          <a class="r-btn" href="/pedido">Comprar tarjeta de reseñas</a>
-          <a class="r-btn claro" href="https://wa.me/573003489609?text=${encodeURIComponent("Hola, quiero información sobre los menús y pedidos de Tapin para mi negocio")}" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
-        </div>
-      </div>`));
-  });
-
+  // La entrada única ahora es /mis-negocios (con "¿Quién eres?"). El navegador
+  // conserva el #cocina / #mesero al seguir la redirección.
+  app.get("/entrar", (req, res) => res.redirect(302, "/mis-negocios"));
   // ---------- Pantallas del equipo ----------
   // Cocina: todo el flujo. Mesero: lo listo para llevar, los avisos de las
   // mesas y lo que falta por cobrar; lo que está en cocina solo lo ve.
@@ -4079,7 +4023,7 @@ function clienteMesa(D) {
         caja.append(a);
       }
       if (o.estado === "entregado") {
-        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos");
+        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos en Google");
         a.href = D.calificar;
         caja.append(a);
       }
