@@ -6560,87 +6560,238 @@ app.get("/mis-negocios", (req, res) => {
   const codigos = leerCodigos();
   const esTarjetaNueva = codigo && codigos[codigo] && !codigos[codigo].activado;
 
-  const bloqueActivar = `
-    <form class="form-codigo" method="POST" action="/mis-negocios/ir-a-codigo">
-      <input type="text" name="codigo" required placeholder="Código de activación de tu tarjeta"
-             style="text-transform:uppercase;" value="${esTarjetaNueva ? codigo : ""}">
-      <button type="submit">Activar tarjeta nueva</button>
-    </form>`;
+  // Íconos de línea (sin emojis), del mismo grosor.
+  const ic = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const ICONO = {
+    tienda: ic('<path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6"/><path d="M3 10c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3"/><path d="M10 20v-5h4v5"/>'),
+    cocina: ic('<path d="M6 13.9A4 4 0 0 1 7 6a5 5 0 0 1 10 0 4 4 0 0 1 1 7.9V20H6z"/><path d="M6 17h12"/>'),
+    mesero: ic('<path d="M3 18h18"/><path d="M5 18a7 7 0 0 1 14 0"/><path d="M12 8V6"/><path d="M10 6h4"/>'),
+    cliente: ic('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>'),
+    pedidos: ic('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>'),
+    menu: ic('<path d="M4 5h16M4 12h16M4 19h10"/>'),
+    equipo: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c1.8.6 3 2.4 3.5 5.2"/>'),
+    estrella: ic('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>'),
+  };
+  const botonRol = (rol, icono, titulo, detalle, activo) => `
+              <button type="button" role="tab" class="rol" data-rol="${rol}" aria-selected="${activo}">
+                <span class="rol-icono">${icono}</span>
+                <span class="rol-texto"><strong>${titulo}</strong><small>${detalle}</small></span>
+              </button>`;
 
-  const bloqueLogin = `
-    <form method="GET" action="/mi-panel-entrar">
-      <input type="text" name="slug" required placeholder="Tu negocio o tu correo" autocomplete="username">
-      <div class="campo-clave">
-        <input type="password" id="clave-negocio" name="key" required placeholder="Tu clave" autocomplete="current-password">
-        <button type="button" class="ver-clave" onclick="alternarClave('clave-negocio')">${ICONO_OJO_ABIERTO}</button>
-      </div>
-      <button type="submit">Entrar</button>
-    </form>
-    <div class="divisor">¿Olvidaste tu clave?</div>
-    <form method="POST" action="/mis-negocios/solicitar">
-      <input type="email" name="email" required placeholder="tu@negocio.com">
-      <button type="submit" style="background:#fff;color:${MARCA.verde};border:1.5px solid ${MARCA.verde};">Enviarme el acceso por correo</button>
-    </form>
-    <script>
-      function alternarClave(id) {
-        const campo = document.getElementById(id);
-        campo.type = campo.type === "password" ? "text" : "password";
-      }
-    </script>`;
+  const error =
+    req.query.error === "clave" ? "Ese correo sí lo tenemos, pero la clave no coincide con ninguno de tus negocios."
+    : req.query.error === "correo" ? "No encontramos ningún negocio con ese correo. Revisa que esté bien escrito, o escribe el nombre de tu negocio."
+    : "";
 
   res.send(`
-    <html>
+    <html lang="es">
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Mis negocios — Tapin</title>
+        <title>Entrar — Tapin</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap">
         <style>
           *{box-sizing:border-box;}
-          body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.verdeOscuro};
-               margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}
-          .box{background:#fff;border-radius:18px;padding:36px 30px;max-width:380px;width:100%;text-align:center;}
-          .logo{margin-bottom:24px;}
-          h1{font-size:1.15rem;color:${MARCA.texto};margin:0 0 6px;}
-          p{color:${MARCA.textoSuave};font-size:0.85rem;margin:0 0 22px;}
-          input{width:100%;padding:14px;border:1px solid ${MARCA.borde};border-radius:10px;font-size:0.95rem;
-                margin-bottom:14px;font-family:inherit;}
-          button{width:100%;background:${MARCA.verde};color:#fff;border:none;padding:14px;border-radius:10px;
-                 font-weight:700;font-size:0.95rem;cursor:pointer;}
-          .divisor{display:flex;align-items:center;gap:10px;margin:22px 0;color:${MARCA.textoSuave};font-size:0.76rem;}
-          .divisor::before,.divisor::after{content:"";flex:1;height:1px;background:${MARCA.borde};}
+          body{font-family:'DM Sans','Segoe UI',-apple-system,Arial,sans-serif;margin:0;min-height:100vh;background:#FBF6E9;color:#12291D;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+          .lado{background:linear-gradient(155deg,#0F5135 0%,${MARCA.verdeOscuro} 55%,#072a1b 100%);color:#fff;padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;}
+          .lado::after{content:'';position:absolute;width:460px;height:460px;right:-160px;bottom:-160px;border-radius:50%;background:radial-gradient(circle,rgba(240,168,28,.28),transparent 68%);}
+          .lado a{color:#fff;}
+          .lado h2{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2rem,3.4vw,3rem);line-height:1.05;letter-spacing:-.02em;margin:0 0 18px;max-width:440px;}
+          .lado p{color:#CFE3D8;font-size:1.02rem;line-height:1.6;max-width:420px;margin:0 0 28px;}
+          .lista{list-style:none;padding:0;margin:0;display:grid;gap:14px;position:relative;z-index:1;}
+          .lista li{display:flex;align-items:center;gap:12px;font-weight:600;font-size:.98rem;}
+          .lista span{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;flex:none;color:#F3D576;}
+          .lista svg{width:18px;height:18px;}
+          .volver{color:#CFE3D8!important;text-decoration:none;font-size:.88rem;position:relative;z-index:1;}
+          .principal{display:flex;align-items:center;justify-content:center;padding:40px 24px;}
+          .caja{width:100%;max-width:420px;}
+          .caja .logo-movil{display:none;margin-bottom:26px;}
+          h1{font-family:'Playfair Display',Georgia,serif;font-size:2.3rem;letter-spacing:-.02em;margin:0 0 8px;color:#0D3B26;}
+          .sub{color:#4F6B5C;margin:0 0 28px;font-size:1rem;line-height:1.5;}
+          label{display:block;font-weight:700;font-size:.88rem;margin:0 0 7px;color:#12291D;}
+          input{width:100%;padding:15px 16px;border:1.5px solid #D9DED6;border-radius:12px;font-size:1rem;font-family:inherit;background:#fff;margin-bottom:18px;transition:border-color .15s,box-shadow .15s;}
+          input:focus{outline:none;border-color:${MARCA.verde};box-shadow:0 0 0 4px rgba(13,90,46,.12);}
           .campo-clave{position:relative;}
-          .campo-clave input{padding-right:44px;}
-          .ver-clave{position:absolute;right:4px;top:4px;bottom:4px;width:36px;background:none;border:none;
-                     cursor:pointer;color:${MARCA.textoSuave};padding:0;display:flex;align-items:center;justify-content:center;}
-          .ver-clave:hover{color:${MARCA.texto};}
-          .form-codigo button{background:${MARCA.oro};}
-          .banner-nueva{background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};border-radius:10px;
-                        padding:10px 14px;font-size:0.8rem;font-weight:600;margin-bottom:20px;}
-          .banner-error{background:#FBEFE9;color:${MARCA.rojo};border-radius:10px;
-                        padding:10px 14px;font-size:0.8rem;font-weight:600;margin-bottom:20px;}
+          .campo-clave input{padding-right:50px;}
+          .ver-clave{position:absolute;right:6px;top:6px;height:42px;width:40px;background:none;border:none;cursor:pointer;color:#6B8275;display:flex;align-items:center;justify-content:center;}
+          .boton{width:100%;background:${MARCA.verde};color:#fff;border:none;padding:16px;border-radius:12px;font-weight:700;font-size:1.02rem;cursor:pointer;font-family:inherit;box-shadow:0 10px 22px rgba(13,90,46,.22);}
+          .boton:hover{filter:brightness(1.08);}
+          .boton.claro{background:#fff;color:${MARCA.verde};border:1.5px solid ${MARCA.verde};box-shadow:none;}
+          .boton.oro{background:${MARCA.oro};color:#12291D;box-shadow:none;}
+          details{margin-top:14px;border:1px solid #E3E5DD;border-radius:12px;background:#fff;}
+          summary{cursor:pointer;padding:14px 16px;font-weight:600;font-size:.93rem;color:#0D3B26;list-style:none;display:flex;justify-content:space-between;align-items:center;}
+          summary::-webkit-details-marker{display:none;}
+          summary::after{content:'+';font-size:1.2rem;color:#6B8275;}
+          details[open] summary::after{content:'–';}
+          details form{padding:0 16px 16px;}
+          details p{margin:0 0 12px;color:#4F6B5C;font-size:.88rem;line-height:1.5;}
+          .paso{font-size:.74rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6B8275;margin:0 0 10px;}
+          .roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 28px;}
+          .rol{font-family:inherit;cursor:pointer;text-align:left;background:#fff;border:1.5px solid #E1E4DC;border-radius:14px;padding:14px 30px 14px 14px;display:flex;align-items:flex-start;gap:12px;color:#12291D;transition:border-color .15s,background .15s,box-shadow .15s;position:relative;}
+          .rol:hover{border-color:#9DB7A6;}
+          .rol-icono{width:38px;height:38px;border-radius:10px;background:#EEF3EC;color:${MARCA.verde};display:flex;align-items:center;justify-content:center;flex:none;}
+          .rol-icono svg{width:20px;height:20px;}
+          .rol-texto{display:flex;flex-direction:column;gap:2px;min-width:0;}
+          .rol-texto strong{font-size:.93rem;line-height:1.25;}
+          .rol-texto small{font-size:.78rem;color:#6B8275;line-height:1.35;}
+          .rol[aria-selected="true"]{border-color:${MARCA.verde};background:#F2F7F3;box-shadow:0 0 0 3px rgba(13,90,46,.1);}
+          .rol[aria-selected="true"] .rol-icono{background:${MARCA.verde};color:#fff;}
+          .rol[aria-selected="true"]::after{content:'';position:absolute;top:12px;right:12px;width:16px;height:16px;border-radius:50%;background:${MARCA.verde} url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E") center/10px no-repeat;}
+          .panel-rol{border-top:1px solid #E3E5DD;padding-top:24px;}
+          .panel-rol h3{font-size:1.15rem;margin:0 0 4px;color:#0D3B26;}
+          .explica{margin:0 0 20px;color:#4F6B5C;font-size:.93rem;line-height:1.5;}
+          .nota{margin:14px 0 0;color:#6B8275;font-size:.86rem;line-height:1.5;}
+          .enlace{color:${MARCA.verde};font-weight:700;}
+          .check{display:flex;align-items:center;gap:8px;font-weight:500;font-size:.88rem;margin:-6px 0 18px;cursor:pointer;}
+          .check input{width:auto;margin:0;}
+          .aviso{border-radius:12px;padding:12px 16px;font-size:.9rem;font-weight:600;margin-bottom:20px;}
+          .aviso.error{background:#FBEFE9;color:${MARCA.rojo};}
+          .aviso.nueva{background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};}
+          @media(max-width:860px){
+            body{grid-template-columns:1fr;}
+            .lado{display:none;}
+            .caja .logo-movil{display:block;}
+            .principal{align-items:flex-start;padding:36px 22px;}
+            h1{font-size:2rem;}
+            .roles{gap:8px;}
+            .rol{padding:12px 26px 12px 12px;gap:10px;align-items:center;}
+            .rol[aria-selected="true"]::after{top:8px;right:8px;}
+            .rol-icono{width:34px;height:34px;}
+            .rol-texto small{display:none;}
+          }
         </style>
       </head>
       <body>
-        <div class="box">
-          <div class="logo">${logoSvg(MARCA.verdeOscuro, 38)}</div>
-          ${req.query.error === "clave" ? `<div class="banner-error">Ese correo sí lo tenemos, pero la clave no coincide con ninguno de tus negocios.</div>` : ""}
-          ${req.query.error === "correo" ? `<div class="banner-error">No encontramos ningún negocio con ese correo. Revisa que esté bien escrito, o usa el nombre de tu negocio en vez del correo.</div>` : ""}
-          ${esTarjetaNueva ? `
-            <div class="banner-nueva">Detectamos tu tarjeta Tapin nueva — actívala abajo.</div>
-            <h1>Activa tu tarjeta</h1>
-            <p>Completa los datos de tu negocio para dejarla lista para usar.</p>
-            ${bloqueActivar}
-            <div class="divisor">¿Ya tienes cuenta con otra tarjeta?</div>
-            <p style="margin:0 0 14px;">¿Ya tienes otro negocio? Entra con tu clave:</p>
-            ${bloqueLogin}
-          ` : `
-            <h1>Panel de tu negocio</h1>
-            <p>Escribe el nombre de tu negocio y tu clave para entrar directo a tu panel. ¿No la tienes a la mano? Abajo puedes pedir que te la recordemos por correo.</p>
-            ${bloqueLogin}
-            <div class="divisor">¿Es tu primera tarjeta?</div>
-            ${bloqueActivar}
-          `}
-        </div>
+        <aside class="lado">
+          <a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 30)}</a>
+          <div style="position:relative;z-index:1;">
+            <h2>Tu restaurante, en un solo lugar.</h2>
+            <p>Dueños, cocina, meseros y clientes: cada uno entra a lo suyo.</p>
+            <ul class="lista">
+              <li><span>${ICONO.pedidos}</span>Pedidos y mesas en vivo</li>
+              <li><span>${ICONO.menu}</span>Tu menú y tus precios</li>
+              <li><span>${ICONO.equipo}</span>Cocina, caja y meseros</li>
+              <li><span>${ICONO.estrella}</span>Ventas y reseñas en Google</li>
+            </ul>
+          </div>
+          <a class="volver" href="/">← Volver al inicio</a>
+        </aside>
+
+
+        <main class="principal">
+          <div class="caja">
+            <a class="logo-movil" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 30)}</a>
+            ${error ? `<div class="aviso error">${error}</div>` : ""}
+            ${esTarjetaNueva ? `<div class="aviso nueva">Detectamos tu tarjeta Tapin nueva. Actívala abajo.</div>` : ""}
+            <h1>Entrar a Tapin</h1>
+            <p class="sub">Elige quién eres y te mostramos tu entrada.</p>
+
+            <p class="paso">¿Quién eres?</p>
+            <div class="roles" role="tablist" aria-label="¿Quién eres?">
+              ${botonRol("dueno", ICONO.tienda, "Dueño o encargado", "Panel del negocio", true)}
+              ${botonRol("cocina", ICONO.cocina, "Cocina o caja", "Preparar y cobrar", false)}
+              ${botonRol("mesero", ICONO.mesero, "Mesero", "Llevar y atender mesas", false)}
+              ${botonRol("cliente", ICONO.cliente, "Cliente", "Mi cuenta personal", false)}
+            </div>
+
+            <section class="panel-rol" data-panel="cliente" hidden>
+              <h3>Mi cuenta</h3>
+              <p class="explica">Guarda tus restaurantes favoritos y tu historial de reseñas. Para ver el menú, pedir y pagar en la mesa no necesitas cuenta.</p>
+              <form method="POST" action="/cliente/login">
+                <label for="correo-cliente">Correo</label>
+                <input type="email" id="correo-cliente" name="email" required autocomplete="email" placeholder="tu@correo.com">
+                <label for="clave-cliente">Contraseña</label>
+                <div class="campo-clave">
+                  <input type="password" id="clave-cliente" name="password" required autocomplete="current-password" placeholder="Tu contraseña">
+                  <button type="button" class="ver-clave" aria-label="Ver u ocultar la contraseña" onclick="alternarClave('clave-cliente')">${ICONO_OJO_ABIERTO}</button>
+                </div>
+                <label class="check"><input type="checkbox" name="recordar" value="si" checked> Mantener mi sesión iniciada</label>
+                <button class="boton" type="submit">Entrar</button>
+              </form>
+              <p class="nota">¿No tienes cuenta? <a class="enlace" href="/cliente#registro">Crear una cuenta</a></p>
+            </section>
+
+            <section class="panel-rol" data-panel="cocina" hidden>
+              <h3>Cocina o caja</h3>
+              <p class="explica">Ves los pedidos que llegan, los preparas y marcas los pagos.</p>
+              <form method="GET" action="/equipo">
+                <input type="hidden" name="rol" value="cocina">
+                <label for="negocio-cocina">Código del negocio</label>
+                <input type="text" id="negocio-cocina" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
+                <button class="boton" type="submit">Entrar a la cocina</button>
+              </form>
+              <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
+            </section>
+
+            <section class="panel-rol" data-panel="mesero" hidden>
+              <h3>Mesero</h3>
+              <p class="explica">Llevas los pedidos listos a cada mesa, atiendes cuando piden la cuenta o ayuda, y cobras.</p>
+              <form method="GET" action="/equipo">
+                <input type="hidden" name="rol" value="mesero">
+                <label for="negocio-mesero">Código del negocio</label>
+                <input type="text" id="negocio-mesero" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
+                <button class="boton" type="submit">Entrar como mesero</button>
+              </form>
+              <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
+            </section>
+
+            <section class="panel-rol" data-panel="dueno">
+            <h3>Panel del negocio</h3>
+            <p class="explica">Pedidos, mesas, menú, equipo, cobros, ventas y reseñas.</p>
+            <form method="GET" action="/mi-panel-entrar">
+              <label for="negocio">Nombre de tu negocio o tu correo</label>
+              <input type="text" id="negocio" name="slug" required autocomplete="username" placeholder="Ej: cafe-la-esquina">
+              <label for="clave-negocio">Clave</label>
+              <div class="campo-clave">
+                <input type="password" id="clave-negocio" name="key" required placeholder="Tu clave" autocomplete="current-password">
+                <button type="button" class="ver-clave" aria-label="Ver u ocultar la clave" onclick="alternarClave('clave-negocio')">${ICONO_OJO_ABIERTO}</button>
+              </div>
+              <button class="boton" type="submit">Entrar</button>
+            </form>
+
+            <details>
+              <summary>¿Olvidaste tu clave?</summary>
+              <form method="POST" action="/mis-negocios/solicitar">
+                <p>Escribe el correo de tu negocio y te mandamos un enlace para entrar.</p>
+                <input type="email" name="email" required placeholder="tu@negocio.com" style="margin-bottom:12px;">
+                <button class="boton claro" type="submit">Enviarme el acceso por correo</button>
+              </form>
+            </details>
+
+            <details${esTarjetaNueva ? " open" : ""}>
+              <summary>¿Tienes un código de activación?</summary>
+              <form method="POST" action="/mis-negocios/ir-a-codigo">
+                <p>Viene con tu tarjeta o placa Tapin nueva.</p>
+                <input type="text" name="codigo" required placeholder="CÓDIGO" style="text-transform:uppercase;margin-bottom:12px;" value="${esTarjetaNueva ? codigo : ""}">
+                <button class="boton oro" type="submit">Activar</button>
+              </form>
+            </details>
+
+            </section>
+          </div>
+        </main>
+        <script>
+          function alternarClave(id) {
+            const campo = document.getElementById(id);
+            campo.type = campo.type === "password" ? "text" : "password";
+          }
+          function elegirRol(rol, enfocar) {
+            document.querySelectorAll(".rol").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.rol === rol)));
+            document.querySelectorAll(".panel-rol").forEach((p) => { p.hidden = p.dataset.panel !== rol; });
+            if (enfocar) { const c = document.querySelector('.panel-rol[data-panel="' + rol + '"] input:not([type=hidden])'); if (c) c.focus(); }
+          }
+          document.querySelectorAll(".rol").forEach((b) => b.addEventListener("click", () => {
+            elegirRol(b.dataset.rol, true);
+            history.replaceState(null, "", b.dataset.rol === "dueno" ? location.pathname + location.search : "#" + b.dataset.rol);
+          }));
+          function rolDelEnlace() {
+            const r = (location.hash || "").slice(1);
+            if (r === "cocina" || r === "mesero" || r === "cliente") elegirRol(r, false);
+          }
+          rolDelEnlace();
+          window.addEventListener("hashchange", rolDelEnlace);
+        </script>
       </body>
     </html>
   `);
@@ -6965,6 +7116,7 @@ app.get("/cliente", (req, res) => {
             document.getElementById('panel-login').className = 'panel' + (cual === 'login' ? ' activo' : '');
             document.getElementById('panel-registro').className = 'panel' + (cual === 'registro' ? ' activo' : '');
           }
+          if (location.hash === '#registro') mostrar('registro');
           function alternarClave(id) {
             const campo = document.getElementById(id);
             const boton = document.getElementById('boton-clave-' + id.replace('clave-', ''));
@@ -7574,7 +7726,7 @@ app.get("/", (req, res) => {
           .tarjeta-texto{font-size:0.68rem;color:${MARCA.textoSuave};text-align:center;line-height:1.3;margin-bottom:10px;}
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
           .tarjeta-menu{animation-delay:-2.2s;}
-          .tarjeta-wrap:has(.hero-placa){height:auto;margin:36px auto 0;}
+          .tarjeta-wrap:has(.hero-placa){height:auto;margin:22px auto 0;}
           .hero-soporte{position:relative;perspective:900px;display:flex;flex-direction:column;align-items:center;}
           .soporte-acrilico{position:relative;z-index:2;padding:7px;border-radius:16px;background:linear-gradient(135deg,rgba(255,255,255,.38),rgba(255,255,255,.08) 40%,rgba(255,255,255,.18));box-shadow:inset 0 0 0 1px rgba(255,255,255,.45),0 24px 44px rgba(0,0,0,.35);transform-origin:50% 100%;animation:girarPlaca 7s ease-in-out infinite;}
           .soporte-acrilico::after{content:'';position:absolute;inset:0;border-radius:16px;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.22) 45%,transparent 58%);background-size:250% 100%;animation:brilloPlaca 7s ease-in-out infinite;pointer-events:none;}
@@ -7651,7 +7803,10 @@ app.get("/", (req, res) => {
           .acceso-flecha{margin-top:auto;padding-top:20px;font-weight:800;font-size:.88rem;}
 
           /* ¿Quién eres?: una puerta por perfil */
-          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;}
+          .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;display:inline-flex;align-items:center;gap:7px;}
+          .site-entrar:hover{background:var(--forest);color:#fff!important;}
+          .hero-entrar{position:relative;z-index:1;margin:18px 0 0;font-size:.92rem;color:#CFE3D8;}
+          .hero-entrar a{color:#fff;font-weight:700;text-decoration:underline;text-underline-offset:3px;}
           .empezar{margin-bottom:110px;scroll-margin-top:90px;}
           .perfiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;}
           .perfil{border-radius:24px;padding:30px 26px;display:flex;flex-direction:column;box-shadow:0 14px 28px rgba(9,49,30,.08);}
@@ -7734,7 +7889,8 @@ app.get("/", (req, res) => {
             .site-header{height:64px;}
             .site-nav{gap:10px;}
             .site-nav a:not(.site-order):not(.site-entrar){display:none;}
-            .site-order,.site-entrar{padding:10px 15px;}
+            .site-order,.site-entrar{padding:10px 15px;white-space:nowrap;}
+            .entrar-largo{display:none;}
             .perfiles{grid-template-columns:1fr;}
             .empezar{margin-bottom:60px;}
             .hero h1{font-size:2.4rem;}
@@ -7767,7 +7923,7 @@ app.get("/", (req, res) => {
             <a href="/como-funciona">Cómo funciona</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
-            <a class="site-entrar" href="/entrar">Entrar</a>
+            <a class="site-entrar" href="/mis-negocios"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Entrar</a>
             <a class="site-order" href="#empezar">Quiero Tapin</a>
           </nav>
         </header>
@@ -7780,6 +7936,7 @@ app.get("/", (req, res) => {
             <a class="hero-cta-main" href="#precios">Ver precios</a>
             <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
           </div>
+          <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel →</a></p>
           <div class="tarjeta-wrap">
             <div class="hero-soporte">
               <div class="soporte-acrilico"><img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734"></div>
@@ -7808,7 +7965,7 @@ app.get("/", (req, res) => {
                 </div>
               </div>
             </div>
-            <p class="ya-uso">¿Ya usas Tapin? <a href="/mis-negocios">Soy el dueño</a> · <a href="/entrar#cocina">Cocina o caja</a> · <a href="/entrar#mesero">Mesero</a> · <a href="/descubre">Soy cliente</a></p>
+            <p class="ya-uso">¿Ya usas Tapin? <a href="/mis-negocios">Soy el dueño</a> · <a href="/mis-negocios#cocina">Cocina o caja</a> · <a href="/mis-negocios#mesero">Mesero</a> · <a href="/mis-negocios#cliente">Soy cliente</a></p>
           </div>
 
           <div id="como-funciona">

@@ -26,6 +26,7 @@ const PERMITIDAS = [
   /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/mesero\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/entrar$/,
+  /^\/mis-negocios$/, // página "Entrar" (¿Quién eres?)
   /^\/equipo(\/pruebas(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
   /^\/foto-menu\/pruebas\/[a-z0-9_-]+\.jpg$/,
@@ -148,6 +149,8 @@ module.exports = function prepararPruebas(app) {
     // La portada real vive en "/", que aquí lleva a la entrada de pruebas.
     if (ruta === "/portada" && req.method === "GET") { req.url = "/"; return next(); }
     if (ruta === "/mi-panel/pruebas") return res.redirect(303, "/entrar-pruebas"); // "Volver al panel"
+    // El dueño entra a las pruebas con la clave de pruebas, no con la del negocio.
+    if (ruta === "/mi-panel-entrar") return res.redirect(303, "/entrar-pruebas");
     if (!PERMITIDAS.some((x) => x.test(ruta))) {
       return res.status(404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No disponible</title></head><body style="margin:0;font:16px/1.5 system-ui,sans-serif;"><main style="max-width:430px;margin:36px auto;padding:0 18px;"><h1>No disponible en las pruebas</h1><p><a href="/entrar-pruebas">Ir al inicio de las pruebas</a></p></main></body></html>`);
     }
