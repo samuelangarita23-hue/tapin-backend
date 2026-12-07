@@ -1936,7 +1936,8 @@ module.exports = function montarRestaurante(app, deps) {
       .r-activar[hidden]{display:none;}
       @keyframes r-latido{50%{box-shadow:0 0 0 7px rgba(242,182,50,.35);}}
       .r-aviso{font-size:1.1rem;}
-      .r-tiempo{font-weight:800;font-size:.9rem;border-radius:99px;padding:2px 10px;background:rgba(6,46,30,.08);white-space:nowrap;}
+      .r-tiempo{font-weight:800;font-size:1.05rem;border-radius:99px;padding:3px 12px;background:rgba(6,46,30,.08);white-space:nowrap;font-variant-numeric:tabular-nums;}
+      .r-total{font-size:.84rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
       .r-tarde{border:3px solid ${MARCA.rojo}!important;}
       .r-tarde .r-tiempo{background:${MARCA.rojo};color:#fff;}
       .r-nueva{animation:r-entra 1s ease-in-out 3;}
@@ -4269,10 +4270,20 @@ function clienteCocina(D) {
     const pasos = (o.historial || []).filter((h) => /^Pasó a/.test(h.que));
     return o.estado !== "nuevo" && pasos.length ? pasos[pasos.length - 1].cuando : o.creadaEl;
   }
-  const minutos = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  // Diferencia con el reloj del servidor (cabecera Date), para que el cronómetro no mienta
+  // si el reloj de la tablet está corrido.
+  let desfase = 0;
+  const segundos = (iso) => Math.max(0, Math.floor((Date.now() + desfase - Date.parse(iso)) / 1000));
+  const minutos = (iso) => Math.floor(segundos(iso) / 60);
+  const dos = (x) => String(x).padStart(2, "0");
+  // Cronómetro en vivo: 4:07 o 1:02:15.
   const hace = (iso) => {
+    const s = segundos(iso), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return "⏱ " + (h ? h + ":" + dos(m) : m) + ":" + dos(s % 60);
+  };
+  const haceMin = (iso) => {
     const m = minutos(iso);
-    return m < 1 ? "ahora" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+    return m < 1 ? "menos de 1 min" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
   };
   // Minutos que puede esperar cada estado antes de marcarse en rojo.
   const LIMITE = { nuevo: 5, preparando: 20, listo: 5, aviso: 3 };
@@ -4328,12 +4339,19 @@ function clienteCocina(D) {
     const desde = desdeCuando(o);
     const tiempo = crear("span", "r-tiempo", hace(desde));
     tiempo.dataset.desde = desde;
+    tiempo.title = "Tiempo en este paso";
     if (!soloVer) tiempo.dataset.estado = o.estado;
     fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")), tiempo);
     if (!soloVer && esTarde(o.estado, desde)) caja.classList.add("r-tarde");
     if (recien.has(o.id + o.estado)) caja.classList.add("r-nueva");
     const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
     caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
+    // Si ya pasó de "nuevo", también cuánto lleva el cliente esperando desde que pidió.
+    if (o.estado !== "nuevo") {
+      const total = crear("div", "r-total", "Pidió hace " + haceMin(o.creadaEl));
+      total.dataset.total = o.creadaEl;
+      caja.append(total);
+    }
     for (const i of o.items) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
@@ -4422,6 +4440,8 @@ function clienteCocina(D) {
       else if (!r.ok) errorRed = "El servidor tuvo un problema. Puede que falten pedidos en esta pantalla.";
       else {
         const datos = await r.json();
+        const fechaServidor = Date.parse(r.headers.get("Date") || "");
+        if (Number.isFinite(fechaServidor)) desfase = fechaServidor - Date.now();
         errorRed = "";
         // También suena cuando se confirma un pago o aparece una devolución, y
         // cuando un pedido llega a lo que le toca a esta pantalla (ej. "listo" al mesero).
@@ -4488,13 +4508,17 @@ function clienteCocina(D) {
     }
   } catch (_) {}
   document.addEventListener("visibilitychange", () => { if (!document.hidden && audio) encenderPantalla(); });
-  // Cada 30 s: actualiza los minutos y, si algo lleva rato esperando, vuelve a sonar.
+  // Cada segundo: el cronómetro de cada pedido y aviso, y el rojo si ya va tarde.
   setInterval(() => {
     for (const el of document.querySelectorAll("[data-desde]")) {
       el.textContent = hace(el.dataset.desde);
       const caja = el.closest(".r-caja");
       if (caja && el.dataset.estado && esTarde(el.dataset.estado, el.dataset.desde)) caja.classList.add("r-tarde");
     }
+    for (const el of document.querySelectorAll("[data-total]")) el.textContent = "Pidió hace " + haceMin(el.dataset.total);
+  }, 1000);
+  // Cada 30 s: si algo lleva rato esperando, vuelve a sonar.
+  setInterval(() => {
     const d = datosActuales;
     if (audio && d && (d.avisos.some((a) => minutos(a.creadoEl) >= 2) || d.ordenes.some((o) => meToca(o) && minutos(desdeCuando(o)) >= 2))) sonar();
   }, 30000);

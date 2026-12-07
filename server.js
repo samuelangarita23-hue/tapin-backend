@@ -7655,6 +7655,18 @@ app.get("/", (req, res) => {
           .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
           .perfil-btn:hover{transform:translateY(-2px);}
           @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
+          .empezar .perfiles{grid-template-columns:repeat(2,minmax(0,1fr));max-width:860px;margin:0 auto;}
+          @media(max-width:760px){.empezar .perfiles{grid-template-columns:1fr;}}
+          .ya-uso{text-align:center;font-size:.86rem;margin:22px 0 0;color:var(--muted,#5b6b62);}
+          .ya-uso a{color:inherit;font-weight:700;}
+          .duenos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
+          @media(max-width:760px){.duenos{grid-template-columns:1fr;}}
+          .dueno{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;}
+          .dueno b{display:block;margin-bottom:6px;}
+          .dueno p{margin:0;font-size:.9rem;line-height:1.5;}
+          .wa-flotante{position:fixed;left:16px;bottom:16px;z-index:50;background:#1f8f4e;color:#fff;text-decoration:none;font-weight:700;font-size:.9rem;padding:12px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,.2);}
+          .precio-tachado{font-size:.95rem;opacity:.7;}
+          .plan-nota{font-size:.82rem;line-height:1.5;margin:14px 0 0;opacity:.85;}
 
           .planes{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:44px;}
           .plan{flex:1;min-width:280px;border:1px solid var(--line);border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);background:var(--paper);position:relative;}
@@ -7735,7 +7747,8 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#servicios">Servicios</a>
+            <a href="#como-funciona">Servicios</a>
+            <a href="/como-funciona">Cómo funciona</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
             <a class="site-entrar" href="/entrar">Entrar</a>
@@ -7745,11 +7758,11 @@ app.get("/", (req, res) => {
 
         <div class="hero">
           <div class="hero-kicker">HECHO EN COLOMBIA · SIN COMPLICACIONES · SIN FRICCIÓN</div>
-          <h1>Un toque. Más para tu negocio.</h1>
-          <p>Consigue más reseñas en Google y, si tienes un restaurante o cafetería, muestra tu menú y recibe pedidos desde la mesa. Tus clientes solo usan su celular.</p>
+          <h1>Más reseñas en Google y pedidos sin filas, con un toque.</h1>
+          <p>Tus clientes tocan una tarjeta o escanean un QR con su celular. Sin apps, sin registro.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="#empezar">Quiero Tapin para mi negocio</a>
-            <a class="hero-cta-alt" href="/entrar">Ya tengo Tapin · Entrar</a>
+            <a class="hero-cta-main" href="#precios">Ver precios</a>
+            <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
           </div>
           <div class="tarjeta-wrap">
             <div class="tarjeta-nfc">
@@ -7787,128 +7800,90 @@ app.get("/", (req, res) => {
           </div>
 
           <div class="empezar" id="empezar">
-            <div class="seccion-titulo">¿Quién eres?</div>
-            <div class="seccion-sub">Elige tu caso y te llevamos directo a donde necesitas.</div>
+            <div class="seccion-titulo">¿Qué necesitas?</div>
             <div class="perfiles">
               <div class="perfil perfil-1">
-                <div class="perfil-icono" aria-hidden="true">✦</div>
-                <h3>Quiero Tapin para mi negocio</h3>
-                <p>Compra tu tarjeta de reseñas o cotiza los menús y pedidos para tu restaurante o cafetería.</p>
+                <div class="perfil-icono" aria-hidden="true">★</div>
+                <h3>Quiero más reseñas en Google</h3>
+                <p>Para todo tipo de negocio. Un solo pago.</p>
                 <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta de reseñas · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
-                  <a class="perfil-btn" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar menús y pedidos</a>
-                  <a class="perfil-btn" href="/demo-menu">Probar la demo del menú</a>
+                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
+                  <a class="perfil-btn" href="#como-funciona">Ver cómo funciona</a>
                 </div>
               </div>
               <div class="perfil perfil-2">
-                <div class="perfil-icono" aria-hidden="true">▣</div>
-                <h3>Ya uso Tapin</h3>
-                <p>Entra con tu perfil. Cada persona ve solo lo que necesita.</p>
+                <div class="perfil-icono" aria-hidden="true">✦</div>
+                <h3>Tengo restaurante o cafetería</h3>
+                <p>Menú, pedidos y cocina. 30 días gratis.</p>
                 <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/mis-negocios">Soy el dueño · Mi panel</a>
-                  <a class="perfil-btn" href="/entrar#cocina">Trabajo en la cocina o caja</a>
-                  <a class="perfil-btn" href="/entrar#mesero">Soy mesero</a>
-                </div>
-              </div>
-              <div class="perfil perfil-3">
-                <div class="perfil-icono" aria-hidden="true">☺</div>
-                <h3>Soy cliente</h3>
-                <p>No necesitas entrar ni registrarte: escanea el código de tu mesa con la cámara del celular, o toca la tarjeta Tapin para dejar tu reseña.</p>
-                <div class="perfil-botones">
-                  <a class="perfil-btn" href="/descubre">Descubrir negocios con Tapin</a>
-                  <a class="perfil-btn" href="/cliente">Mi cuenta (opcional)</a>
+                  <a class="perfil-btn principal" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                  <a class="perfil-btn" href="/demo-menu">Probar el menú demo</a>
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="servicios" id="servicios">
-            <div class="seccion-titulo">Dos servicios para tu negocio</div>
-            <div class="seccion-sub">Usa el que necesite tu negocio, o los dos.</div>
-            <div class="planes">
-              <div class="plan">
-                <div class="plan-nombre">Para todo tipo de negocio</div>
-                <h3>Reseñas de Google</h3>
-                <p>Tus clientes llegan directo a dejar su reseña, y tú ves la actividad de tu tarjeta en un panel.</p>
-                <a href="#como-funciona">Ver cómo funcionan las reseñas →</a>
-              </div>
-              <div class="plan">
-                <div class="plan-nombre">Para restaurantes y cafeterías</div>
-                <h3>Menús y pedidos</h3>
-                <p>Tus clientes ven el menú y, si quieres, piden desde la mesa. Los pedidos llegan directo a la cocina.</p>
-                <a href="#menus">Ver cómo funcionan los menús →</a>
-              </div>
-            </div>
+            <p class="ya-uso">¿Ya usas Tapin? <a href="/mis-negocios">Soy el dueño</a> · <a href="/entrar#cocina">Cocina o caja</a> · <a href="/entrar#mesero">Mesero</a> · <a href="/descubre">Soy cliente</a></p>
           </div>
 
           <div id="como-funciona">
-            <div class="seccion-titulo">Así funcionan las reseñas</div>
-            <div class="seccion-sub">Todo incluido en tu tarjeta de reseñas — el cliente toca y va directo a Google, y tú ves todas las estadísticas desde tu panel.</div>
-
-            <div class="flujo flujo-pro">
-              <div class="flujo-cabecera"><h3>Con tu tarjeta de reseñas</h3></div>
-              <p class="flujo-descripcion">El cliente toca la tarjeta y va directo a dejar su reseña en Google — sin pasos de por medio. Mientras tanto, tú ves todas las estadísticas de tu negocio desde tu panel.</p>
-              <div class="pasos">
-                <div class="paso"><div class="paso-num">1</div><h3>Recibe tu código</h3><p>Tu código de activación llega con tu pedido para que puedas comenzar fácilmente.</p></div>
-                <div class="paso"><div class="paso-num">2</div><h3>Activa tu tarjeta</h3><p>Ingresas el código y completas los datos de tu negocio en pocos minutos.</p></div>
-                <div class="paso"><div class="paso-num">3</div><h3>El cliente toca la tarjeta</h3><p>Solo acerca su celular a la tarjeta Tapin para abrir el enlace.</p></div>
-                <div class="paso"><div class="paso-num">4</div><h3>Deja su reseña en Google Reviews</h3><p>El último paso lleva al cliente a publicar su reseña directamente en Google Reviews.</p></div>
-                <div class="paso"><div class="paso-num">5</div><h3>Tú ves todo en tu panel</h3><p>Horas pico, calendario de actividad, recomendaciones automáticas y reporte mensual por correo — incluido, sin costo adicional.</p></div>
-              </div>
+            <div class="seccion-titulo">Reseñas de Google</div>
+            <div class="seccion-sub">Para todo tipo de negocio.</div>
+            <div class="pasos">
+              <div class="paso"><div class="paso-num">1</div><h3>Activa tu tarjeta</h3><p>Llega con un código. La activas en pocos minutos.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>El cliente la toca</h3><p>Acerca su celular y va directo a dejar su reseña en Google.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Tú ves todo en tu panel</h3><p>Horas pico, actividad y un reporte cada mes, sin costo extra.</p></div>
             </div>
           </div>
 
           <div id="menus">
-            <div class="seccion-titulo">Menús y pedidos desde la mesa</div>
-            <div class="seccion-sub">Para restaurantes y cafeterías: muestra tu menú o deja que tus clientes pidan desde su celular, sin esperar a que les tomen la orden.</div>
+            <div class="seccion-titulo">Menús y pedidos</div>
+            <div class="seccion-sub">Para restaurantes y cafeterías.</div>
             <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>Abre el menú</h3><p>El cliente usa un QR o un enlace desde su celular, sin instalar nada. Según el enlace, la mesa ya viene incluida o la elige el cliente.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>Pide a su gusto</h3><p>Elige los productos, agrega notas como “sin cebolla” y envía el pedido.</p></div>
-              <div class="paso"><div class="paso-num">3</div><h3>Llega a la cocina</h3><p>El pedido aparece en una tablet o computador, con el número de pedido y la mesa.</p></div>
-              <div class="paso"><div class="paso-num">4</div><h3>Sabe cuándo está listo</h3><p>El cliente sigue su pedido. Tú decides si lo recoge en la barra o se lo llevan a la mesa.</p></div>
-              <div class="paso"><div class="paso-num">5</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca productos agotados desde tu panel. El cliente le paga directo a tu negocio, en la caja o con tu propia cuenta de pagos.</p></div>
+              <div class="paso"><div class="paso-num">1</div><h3>El cliente abre el menú</h3><p>Con un QR o un enlace, sin instalar nada.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide y llega a la cocina</h3><p>El pedido aparece con su número y la mesa.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca agotados. El cliente te paga directo a ti.</p></div>
             </div>
-            <h3 class="menus-opciones">Elige la opción que necesita tu negocio</h3>
+            <h3 class="menus-opciones">Todo incluido: tú eliges cómo lo usas</h3>
             <div class="pasos">
-              <div class="paso"><h3>Solo menú</h3><p>Tus clientes ven el menú en su celular y piden como siempre. Ideal para empezar.</p></div>
-              <div class="paso"><h3>Pedir y recoger</h3><p>El cliente pide y paga, y recoge cuando está listo. Ideal para cafeterías y comida rápida.</p></div>
-              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>El cliente pide desde su celular, le llevas la comida y paga al final. Ideal para restaurantes.</p></div>
+              <div class="paso"><h3>Solo menú</h3><p>Ideal para empezar.</p></div>
+              <div class="paso"><h3>Pedir y recoger</h3><p>Ideal para cafeterías y comida rápida.</p></div>
+              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>Tu mismo equipo atiende más mesas en la hora pico.</p></div>
             </div>
             <div class="hero-cta-row">
-              <a class="hero-cta-main" href="/demo-menu">Probar la demo →</a>
-              <a class="hero-cta-alt" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
+              <a class="hero-cta-main" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+              <a class="hero-cta-alt" href="/demo-menu">Probar la demo</a>
+              <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona</a>
             </div>
           </div>
 
           <div id="precios">
             <div class="seccion-titulo">Lo que cuesta, sin letra pequeña</div>
-            <div class="seccion-sub">Tu tarjeta de reseñas es un solo pago, sin mensualidades ni sorpresas después. Los menús y pedidos se cotizan aparte.</div>
+            <div class="seccion-sub">Dos precios. Sin comisiones por pedido.</div>
             <div class="planes">
               <div class="plan pro" style="max-width:420px;margin:0 auto;">
+                <div class="plan-nombre">Restaurantes y cafeterías · Todo incluido</div>
+                <div class="plan-precio">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> /mes</span></div>
+                <ul>
+                  <li><span class="check">✓</span> Menú con QR por mesa, o usa tu QR actual</li>
+                  <li><span class="check">✓</span> Pedidos para recoger o en la mesa</li>
+                  <li><span class="check">✓</span> Pantalla de cocina, Mesas en vivo y avisos a meseros</li>
+                  <li><span class="check">✓</span> El cliente te paga directo a ti: $0 de comisión</li>
+                  <li><span class="check">✓</span> Te montamos el menú desde fotos o PDF</li>
+                  <li><span class="check">✓</span> Tarjeta de reseñas de Google incluida</li>
+                </ul>
+                <a class="cta" style="margin-top:20px;" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                <p class="plan-nota">Sin tarjeta de crédito. Mensual sin permanencia: cancelas cuando quieras.<br>Anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} (pagas 10 meses, usas 12), hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses usados a precio mensual, descontando lo que ya diste.</p>
+              </div>
+              <div class="plan" style="max-width:420px;margin:0 auto;">
                 <div class="plan-nombre">Tarjeta de reseñas · Pago único</div>
                 <div class="plan-precio">$${PRECIO_BASICO_COP.toLocaleString("es-CO")}<span> COP</span></div>
                 <ul>
                   <li><span class="check">✓</span> Tarjeta NFC física + envío incluido</li>
-                  <li><span class="check">✓</span> Redirección automática a tus reseñas de Google</li>
-                  <li><span class="check">✓</span> Panel con historial y todas las estadísticas</li>
-                  <li><span class="check">✓</span> Horas pico, calendario de actividad y comparativos</li>
-                  <li><span class="check">✓</span> Reporte PDF mensual automático</li>
-                  <li><span class="check">✓</span> Exportación de reportes en CSV, PDF y Word</li>
-                  <li><span class="check">✓</span> Recomendaciones automáticas para tu negocio</li>
-                    <li><span class="check">✓</span> Acta de entrega formal</li>
+                  <li><span class="check">✓</span> Lleva directo a tus reseñas de Google</li>
+                  <li><span class="check">✓</span> Panel con estadísticas y reporte mensual</li>
+                  <li><span class="check">✓</span> Sin mensualidades ni cobros después</li>
                 </ul>
-              </div>
-              <div class="plan" style="max-width:420px;margin:0 auto;">
-                <div class="plan-nombre">Menús y pedidos</div>
-                <div class="plan-precio" style="font-size:2.1rem;">A tu medida</div>
-                <ul>
-                  <li><span class="check">✓</span> Solo menú, pedir y recoger, o recibir en la mesa</li>
-                  <li><span class="check">✓</span> Un enlace por mesa y uno general para tu QR actual</li>
-                  <li><span class="check">✓</span> Pantalla para la cocina y la caja</li>
-                  <li><span class="check">✓</span> Cambios de precios y productos agotados desde tu panel</li>
-                  <li><span class="check">✓</span> El cliente le paga directo a tu negocio</li>
-                </ul>
-                <a class="cta" style="margin-top:20px;" href="https://wa.me/573003489609?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20men%C3%BAs%20y%20pedidos%20de%20Tapin%20para%20mi%20negocio" target="_blank" rel="noopener">Cotizar por WhatsApp</a>
+                <a class="cta" style="margin-top:20px;" href="/pedido">Comprar tarjeta</a>
+                <p class="plan-nota">Para la mayoría de negocios, una tarjeta en la caja basta.</p>
               </div>
             </div>
             <div class="precios-grid">
@@ -7924,6 +7899,20 @@ app.get("/", (req, res) => {
                   }).join("")}
                 </table>
               </div>
+            </div>
+          </div>
+
+          <div class="faq" id="duenos">
+            <div class="seccion-titulo">Lo que nos preguntan los dueños</div>
+            <div class="duenos">
+              <div class="dueno"><b>Ya tengo un QR con el menú en PDF.</b><p>Con el PDF no recibes pedidos ni cambias precios al momento. Con Tapin sí, y muchas veces puedes usar tu mismo QR.</p></div>
+              <div class="dueno"><b>¿Me cobran comisión por cada pedido?</b><p>No. El cliente te paga directo a tu cuenta. Tapin no toca tu dinero.</p></div>
+              <div class="dueno"><b>No quiero contratos.</b><p>El plan mensual no tiene permanencia: cancelas cuando quieras.</p></div>
+              <div class="dueno"><b>No tengo tiempo de montar el menú.</b><p>Mándanos fotos o el PDF de tu carta por WhatsApp y te lo dejamos listo.</p></div>
+              <div class="dueno"><b>Mis clientes son mayores.</b><p>Solo abren la cámara del celular. Y tu mesero puede seguir tomando pedidos a mano.</p></div>
+              <div class="dueno"><b>¿Tengo que comprar una tablet?</b><p>No. La pantalla de cocina funciona en el celular o computador que ya tienes.</p></div>
+              <div class="dueno"><b>¿Y si se cae el internet?</b><p>Tus clientes siguen viendo el menú con sus datos móviles, y tu mesero toma el pedido a mano, como siempre. Nada se bloquea.</p></div>
+              <div class="dueno"><b>¿Quién me ayuda si algo falla?</b><p>Una persona real, por WhatsApp.</p></div>
             </div>
           </div>
 
@@ -7945,7 +7934,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Cómo funcionan los menús y pedidos?</summary>
-                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Escríbenos por WhatsApp para cotizar el servicio.</p>
+                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Todo cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, con 30 días gratis para probar.</p>
               </details>
               <details class="faq-item">
                 <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>
@@ -7953,7 +7942,15 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Qué incluye la tarjeta de reseñas?</summary>
-                <p>La tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades. El servicio de menús y pedidos se cotiza aparte.</p>
+                <p>La tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades.</p>
+              </details>
+              <details class="faq-item">
+                <summary>¿Funciona con iPhone?</summary>
+                <p>Sí. Los iPhone recientes leen la tarjeta con NFC, y cualquier celular puede usar el QR.</p>
+              </details>
+              <details class="faq-item">
+                <summary>¿Tapin garantiza más reseñas?</summary>
+                <p>Tapin hace que dejar una reseña sea mucho más fácil para tu cliente. Cuántas llegan depende también de tu servicio y de que tu equipo la ofrezca.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Qué estadísticas veo en mi panel?</summary>
@@ -7966,17 +7963,16 @@ app.get("/", (req, res) => {
             </div>
           </div>
 
-          <div class="nota"><b>Sobre las reseñas:</b> Tapin ayuda a que más clientes lleguen a dejar su reseña en Google — el volumen y la constancia de reseñas es lo que más pesa en tu reputación y en tu posicionamiento en Google Maps.</div>
-
           <div class="contacto">
             <div class="seccion-titulo" style="margin-bottom:8px;">¿Tienes alguna pregunta?</div>
-            <div class="seccion-sub">Estamos aquí para ayudarte. Escríbenos y te respondemos lo antes posible.</div>
+            <div class="seccion-sub">Escríbenos y te respondemos pronto.</div>
             <div class="hero-cta-row" style="justify-content:center;">
               <a class="hero-cta-main" href="https://wa.me/573003489609" target="_blank">WhatsApp</a>
               <a class="acceso-flecha" style="border:1.5px solid var(--line);color:var(--ink);border-radius:999px;padding:15px 26px;text-decoration:none;font-weight:700;font-size:.92rem;" href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a>
             </div>
           </div>
         </div>
+        <a class="wa-flotante" href="https://wa.me/573003489609" target="_blank" rel="noopener" aria-label="Escríbenos por WhatsApp">WhatsApp</a>
 
         <footer class="site-footer">
           <span>© ${new Date().getFullYear()} Tapin. Hecho en Colombia.</span>
@@ -8052,6 +8048,9 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 // y el envío). El Plan Pro (mensual) necesita una integración distinta — ver nota
 // al final del archivo README sobre pagos recurrentes.
 const PRECIO_BASICO_COP = 90000;
+// Plan único de restaurantes (menú + pedidos + cocina + meseros), mensual.
+const PRECIO_RESTAURANTE_COP = 149900;
+const WA_PRUEBA = "https://wa.me/573003489609?text=" + encodeURIComponent("Hola, quiero probar Tapin 30 días gratis en mi restaurante. Mi negocio se llama: ");
 const PRECIO_PRO_COP = 60000;
 const PRECIO_PRO_ANUAL_COP = 648000; // pago único, cubre 12 meses (~10% más barato que mes a mes)
 // Mientras más locales activos en Plan Pro tenga el mismo negocio, más paga
@@ -9177,6 +9176,17 @@ app.get("/sitemap.xml", (req, res) => {
   );
 });
 
+// Recorrido animado "Así funciona Tapin" (cliente y negocio). Es una página fija.
+let paginaComoFunciona = null;
+app.get("/como-funciona", (req, res) => {
+  try {
+    if (!paginaComoFunciona) paginaComoFunciona = fs.readFileSync(path.join(__dirname, "como-funciona.html"), "utf8");
+    res.set("Cache-Control", "public, max-age=600").type("html").send(paginaComoFunciona);
+  } catch (err) {
+    console.error("No se pudo leer como-funciona.html:", err.message);
+    res.redirect(302, "/");
+  }
+});
 
 app.get("/privacidad", (req, res) => {
   res.send(`
