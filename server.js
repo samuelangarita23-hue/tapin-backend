@@ -7902,63 +7902,36 @@ app.get("/", (req, res) => {
             </div>
           </div>
 
-          <div class="faq" id="duenos">
-            <div class="seccion-titulo">Lo que nos preguntan los dueños</div>
-            <div class="duenos">
-              <div class="dueno"><b>Ya tengo un QR con el menú en PDF.</b><p>Con el PDF no recibes pedidos ni cambias precios al momento. Con Tapin sí, y muchas veces puedes usar tu mismo QR.</p></div>
-              <div class="dueno"><b>¿Me cobran comisión por cada pedido?</b><p>No. El cliente te paga directo a tu cuenta. Tapin no toca tu dinero.</p></div>
-              <div class="dueno"><b>No quiero contratos.</b><p>El plan mensual no tiene permanencia: cancelas cuando quieras.</p></div>
-              <div class="dueno"><b>No tengo tiempo de montar el menú.</b><p>Mándanos fotos o el PDF de tu carta por WhatsApp y te lo dejamos listo.</p></div>
-              <div class="dueno"><b>Mis clientes son mayores.</b><p>Solo abren la cámara del celular. Y tu mesero puede seguir tomando pedidos a mano.</p></div>
-              <div class="dueno"><b>¿Tengo que comprar una tablet?</b><p>No. La pantalla de cocina funciona en el celular o computador que ya tienes.</p></div>
-              <div class="dueno"><b>¿Y si se cae el internet?</b><p>Tus clientes siguen viendo el menú con sus datos móviles, y tu mesero toma el pedido a mano, como siempre. Nada se bloquea.</p></div>
-              <div class="dueno"><b>¿Quién me ayuda si algo falla?</b><p>Una persona real, por WhatsApp.</p></div>
-            </div>
-          </div>
-
           <div class="faq" id="preguntas">
-            <div class="seccion-titulo">Dudas frecuentes</div>
-            <div class="seccion-sub">Lo esencial sobre las reseñas, los menús y los pedidos.</div>
+            <div class="seccion-titulo">Preguntas frecuentes</div>
             <div class="faq-list">
               <details class="faq-item">
-                <summary>¿Necesito instalar una aplicación?</summary>
-                <p>No. Tapin funciona desde el navegador del celular, sin instalaciones ni configuraciones complicadas para tus clientes.</p>
+                <summary>¿Cobran comisión por cada pedido?</summary>
+                <p>No. Tus clientes te pagan directamente a ti, en tu caja o en tu propia cuenta de pagos. Tapin no recibe ni retiene tu dinero.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo usa el cliente la tarjeta?</summary>
-                <p>Acerca su celular a la tarjeta mediante NFC. La tarjeta de reseñas abre Google. El menú se abre con un QR o un enlace del restaurante.</p>
+                <summary>¿Hay contrato de permanencia?</summary>
+                <p>No. El plan mensual se puede cancelar en cualquier momento. La tarjeta de reseñas es un pago único, sin mensualidades.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo activo mi tarjeta de reseñas?</summary>
-                <p>Recibes un código de activación, completas los datos de tu negocio y conectas tu perfil de Google. El proceso está diseñado para hacerse en pocos minutos.</p>
+                <summary>Ya tengo un QR con mi menú. ¿Puedo seguir usándolo?</summary>
+                <p>En la mayoría de los casos, sí. Si tu QR permite cambiar el enlace, lo conectamos a Tapin sin necesidad de imprimirlo de nuevo.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Cómo funcionan los menús y pedidos?</summary>
-                <p>Es un servicio aparte para restaurantes y cafeterías. Puedes mostrar solo el menú o recibir pedidos desde la mesa, que llegan a la pantalla de cocina. Con pedidos, eliges si el cliente recoge o le llevas la comida, y si paga antes o al final. El cliente puede pagar en tu negocio o en línea, si conectas tu propia cuenta de un sistema de pago compatible. El dinero va directo a ti, y ese sistema cobra sus tarifas. Todo cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, con 30 días gratis para probar.</p>
+                <summary>¿Quién se encarga de montar el menú?</summary>
+                <p>Nosotros. Envíanos fotos o el PDF de tu carta y lo dejamos listo. Después puedes cambiar precios y productos desde tu panel.</p>
               </details>
               <details class="faq-item">
-                <summary>Mi restaurante ya tiene QR. ¿Puedo usar el mismo?</summary>
-                <p>Muchas veces sí. Si puedes cambiar o redirigir el enlace de tu QR, puede abrir el menú de Tapin sin que tengas que imprimirlo de nuevo. Escríbenos y lo revisamos contigo.</p>
+                <summary>¿Necesito comprar equipos o instalar algo?</summary>
+                <p>No. Tapin funciona desde el navegador, en el celular, tablet o computador que ya tienes. Tus clientes tampoco instalan nada.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Qué incluye la tarjeta de reseñas?</summary>
-                <p>La tarjeta física con envío, redirección automática a tus reseñas de Google, y el panel completo con historial, horas pico, calendario de actividad, reporte mensual automático y recomendaciones. Un solo pago, sin mensualidades.</p>
+                <p>La tarjeta física con envío, el acceso directo a tus reseñas de Google y tu panel con estadísticas, recomendaciones y un reporte mensual por correo.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Funciona con iPhone?</summary>
-                <p>Sí. Los iPhone recientes leen la tarjeta con NFC, y cualquier celular puede usar el QR.</p>
-              </details>
-              <details class="faq-item">
-                <summary>¿Tapin garantiza más reseñas?</summary>
-                <p>Tapin hace que dejar una reseña sea mucho más fácil para tu cliente. Cuántas llegan depende también de tu servicio y de que tu equipo la ofrezca.</p>
-              </details>
-              <details class="faq-item">
-                <summary>¿Qué estadísticas veo en mi panel?</summary>
-                <p>Horas pico, calendario de actividad, comparación semana a semana, actividad reciente al detalle, y recomendaciones automáticas generadas a partir de tus propios datos.</p>
-              </details>
-              <details class="faq-item">
-                <summary>¿Qué incluye el reporte mensual?</summary>
-                <p>Incluye tus estadísticas completas, actividad, horas pico, y subidas y caídas — te llega automáticamente por correo cada mes, sin costo adicional.</p>
+                <summary>¿Funciona con todos los celulares?</summary>
+                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, leen la tarjeta con NFC, y cualquier celular puede escanear el código QR.</p>
               </details>
             </div>
           </div>
