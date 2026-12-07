@@ -7574,6 +7574,11 @@ app.get("/", (req, res) => {
           .tarjeta-texto{font-size:0.68rem;color:${MARCA.textoSuave};text-align:center;line-height:1.3;margin-bottom:10px;}
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
           .tarjeta-menu{animation-delay:-2.2s;}
+          .tarjeta-wrap:has(.hero-placa){height:auto;margin:36px auto 0;}
+          .hero-placa{display:block;width:205px;height:auto;border-radius:18px;box-shadow:0 30px 60px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.08);animation:flotarPlaca 5s ease-in-out infinite;}
+          @keyframes flotarPlaca{0%,100%{transform:translateY(0) rotate(-2deg);}50%{transform:translateY(-12px) rotate(1deg);}}
+          @media (prefers-reduced-motion: reduce){.hero-placa{animation:none;}}
+          @media (max-width:700px){.hero-placa{width:180px;}}
           .tarjeta-menu-titulo{font-family:'Playfair Display',Georgia,serif;font-size:1.5rem;font-weight:700;color:${MARCA.verdeOscuro};margin:18px 0 8px;}
           .tarjeta-menu-linea{width:100%;display:flex;justify-content:space-between;font-size:.72rem;color:${MARCA.texto};padding:4px 0;border-bottom:1px solid ${MARCA.borde};}
           .tarjeta-menu .tarjeta-texto{margin:12px 0 0;}
@@ -7655,10 +7660,14 @@ app.get("/", (req, res) => {
           .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
           .perfil-btn:hover{transform:translateY(-2px);}
           @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
-          .empezar .perfiles{grid-template-columns:repeat(2,minmax(0,1fr));max-width:860px;margin:0 auto;}
+          .empezar .perfiles{grid-template-columns:1fr;max-width:520px;margin:0 auto;}
           @media(max-width:760px){.empezar .perfiles{grid-template-columns:1fr;}}
           .ya-uso{text-align:center;font-size:.86rem;margin:22px 0 0;color:var(--muted,#5b6b62);}
           .ya-uso a{color:inherit;font-weight:700;}
+          .para-mesas{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:14px 16px;border-radius:14px;background:rgba(201,151,47,.12);font-size:.88rem;}
+          .para-mesas b{font-size:.95rem;}
+          .para-mesas img{width:100%;max-width:200px;height:auto;border-radius:10px;margin:0 auto 10px;display:block;}
+          .para-mesas-nota{opacity:.8;font-size:.82rem;}
           .duenos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
           @media(max-width:760px){.duenos{grid-template-columns:1fr;}}
           .dueno{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;}
@@ -7758,63 +7767,30 @@ app.get("/", (req, res) => {
 
         <div class="hero">
           <div class="hero-kicker">HECHO EN COLOMBIA · SIN COMPLICACIONES · SIN FRICCIÓN</div>
-          <h1>Más reseñas en Google y pedidos sin filas, con un toque.</h1>
-          <p>Tus clientes tocan una tarjeta o escanean un QR con su celular. Sin apps, sin registro.</p>
+          <h1>Menú, pedidos y reseñas en Google, con un toque.</h1>
+          <p>Tus clientes tocan la placa de su mesa o escanean el QR: ven el menú, piden y, al final, dejan su reseña en Google. Sin apps, sin registro.</p>
           <div class="hero-cta-row">
             <a class="hero-cta-main" href="#precios">Ver precios</a>
             <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
           </div>
           <div class="tarjeta-wrap">
-            <div class="tarjeta-nfc">
-              <div class="tarjeta-logo">${logoSvg(MARCA.texto, 16)}</div>
-              <svg class="tarjeta-nfc-icono" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M6 9C7.5 10.2 8.4 11.9 8.4 13.8C8.4 15.7 7.5 17.4 6 18.6" stroke="${MARCA.textoSuave}" stroke-width="1.6" stroke-linecap="round"/>
-                <path d="M9.5 6.5C11.8 8.4 13.2 11 13.2 14C13.2 17 11.8 19.6 9.5 21.5" stroke="${MARCA.textoSuave}" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>
-              </svg>
-              <div class="tarjeta-google"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div>
-              <div class="tarjeta-estrellas">★★★★★</div>
-              <div class="tarjeta-texto">Déjanos una reseña<br>en Google</div>
-              <svg class="tarjeta-mano" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M9 12V6.5C9 5.67 9.67 5 10.5 5C11.33 5 12 5.67 12 6.5V11" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M12 11V5.5C12 4.67 12.67 4 13.5 4C14.33 4 15 4.67 15 5.5V11" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M15 11V6.5C15 5.67 15.67 5 16.5 5C17.33 5 18 5.67 18 6.5V13C18 16.87 14.87 20 11 20C9 20 7.5 19 6.3 17.3L4 13.5C3.6 12.8 3.9 11.9 4.7 11.6C5.3 11.4 6 11.6 6.4 12.1L8 14" stroke="${MARCA.texto}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M20 5C21 6 21.5 7.3 21.5 8.5" stroke="${MARCA.oro}" stroke-width="1.4" stroke-linecap="round"/>
-                <path d="M22 3C23.5 4.5 24.3 6.4 24.3 8.5" stroke="${MARCA.oro}" stroke-width="1.4" stroke-linecap="round" opacity="0.5"/>
-              </svg>
-            </div>
-            <div class="tarjeta-nfc tarjeta-menu">
-              <div class="tarjeta-logo">${logoSvg(MARCA.texto, 16)}</div>
-              <div class="tarjeta-menu-titulo">Menú</div>
-              <div class="tarjeta-menu-linea"><span>Capuchino</span><span>$8.500</span></div>
-              <div class="tarjeta-menu-linea"><span>Croissant</span><span>$11.000</span></div>
-              <div class="tarjeta-texto">Mira el menú<br>y pide desde tu mesa</div>
-            </div>
+            <img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734">
           </div>
         </div>
 
         <div class="contenido">
           <div class="stats-strip">
             <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
-            <div><strong>Desde el celular</strong><span>Para dejar una reseña o abrir el menú</span></div>
+            <div><strong>Desde el celular</strong><span>Para ver el menú, pedir y dejar una reseña</span></div>
             <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
           </div>
 
           <div class="empezar" id="empezar">
-            <div class="seccion-titulo">¿Qué necesitas?</div>
             <div class="perfiles">
               <div class="perfil perfil-1">
-                <div class="perfil-icono" aria-hidden="true">★</div>
-                <h3>Quiero más reseñas en Google</h3>
-                <p>Para todo tipo de negocio. Un solo pago.</p>
-                <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/pedido">Comprar tarjeta · $${PRECIO_BASICO_COP.toLocaleString("es-CO")}</a>
-                  <a class="perfil-btn" href="#como-funciona">Ver cómo funciona</a>
-                </div>
-              </div>
-              <div class="perfil perfil-2">
                 <div class="perfil-icono" aria-hidden="true">✦</div>
                 <h3>Tengo restaurante o cafetería</h3>
-                <p>Menú, pedidos y cocina. 30 días gratis.</p>
+                <p>Menú, pedidos, cocina y reseñas en Google. 30 días gratis.</p>
                 <div class="perfil-botones">
                   <a class="perfil-btn principal" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
                   <a class="perfil-btn" href="/demo-menu">Probar el menú demo</a>
@@ -7825,23 +7801,16 @@ app.get("/", (req, res) => {
           </div>
 
           <div id="como-funciona">
-            <div class="seccion-titulo">Reseñas de Google</div>
-            <div class="seccion-sub">Para todo tipo de negocio.</div>
+            <div class="seccion-titulo">Así funciona</div>
+            <div class="seccion-sub">Para restaurantes y cafeterías.</div>
             <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>Activa tu tarjeta</h3><p>Llega con un código. La activas en pocos minutos.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>El cliente la toca</h3><p>Acerca su celular y va directo a dejar su reseña en Google.</p></div>
-              <div class="paso"><div class="paso-num">3</div><h3>Tú ves todo en tu panel</h3><p>Horas pico, actividad y un reporte cada mes, sin costo extra.</p></div>
+              <div class="paso"><div class="paso-num">1</div><h3>El cliente abre el menú</h3><p>Toca la placa de su mesa o escanea el QR. Sin instalar nada.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide y llega a la cocina</h3><p>El pedido aparece con su número y la mesa.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Deja su reseña en Google</h3><p>Al terminar, Tapin lo invita a calificarte en Google con un solo toque.</p></div>
             </div>
           </div>
 
           <div id="menus">
-            <div class="seccion-titulo">Menús y pedidos</div>
-            <div class="seccion-sub">Para restaurantes y cafeterías.</div>
-            <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>El cliente abre el menú</h3><p>Con un QR o un enlace, sin instalar nada.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>Pide y llega a la cocina</h3><p>El pedido aparece con su número y la mesa.</p></div>
-              <div class="paso"><div class="paso-num">3</div><h3>Tú controlas el menú</h3><p>Cambia precios y marca agotados. El cliente te paga directo a ti.</p></div>
-            </div>
             <h3 class="menus-opciones">Todo incluido: tú eliges cómo lo usas</h3>
             <div class="pasos">
               <div class="paso"><h3>Solo menú</h3><p>Ideal para empezar.</p></div>
@@ -7857,9 +7826,9 @@ app.get("/", (req, res) => {
 
           <div id="precios">
             <div class="seccion-titulo">Lo que cuesta, sin letra pequeña</div>
-            <div class="seccion-sub">Dos precios. Sin comisiones por pedido.</div>
+            <div class="seccion-sub">Un solo plan, todo incluido. Sin comisiones por pedido.</div>
             <div class="planes">
-              <div class="plan pro" style="max-width:420px;margin:0 auto;">
+              <div class="plan pro" style="max-width:460px;margin:0 auto;">
                 <div class="plan-nombre">Restaurantes y cafeterías · Todo incluido</div>
                 <div class="plan-precio">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> /mes</span></div>
                 <ul>
@@ -7868,36 +7837,16 @@ app.get("/", (req, res) => {
                   <li><span class="check">✓</span> Pantalla de cocina, Mesas en vivo y avisos a meseros</li>
                   <li><span class="check">✓</span> El cliente te paga directo a ti: $0 de comisión</li>
                   <li><span class="check">✓</span> Te montamos el menú desde fotos o PDF</li>
-                  <li><span class="check">✓</span> Tarjeta de reseñas de Google incluida</li>
+                  <li><span class="check">✓</span> Al terminar, invita al cliente a dejar su reseña en Google</li>
                 </ul>
+                <div class="para-mesas">
+                  ${FOTO_PLACA ? `<img src="${FOTO_PLACA}" alt="Placa de mesa Tapin con código QR y zona NFC para acercar el celular" loading="lazy" width="1024" height="1280">` : ""}
+                  <b>Placas para tus mesas (opcional)</b>
+                  <span>NFC + QR, lista para cada mesa · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
+                  <span class="para-mesas-nota">¿Ya tienes tus QR? Los conectamos a Tapin sin costo.</span>
+                </div>
                 <a class="cta" style="margin-top:20px;" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
                 <p class="plan-nota">Sin tarjeta de crédito. Mensual sin permanencia: cancelas cuando quieras.<br>Anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} (pagas 10 meses, usas 12), hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses usados a precio mensual, descontando lo que ya diste.</p>
-              </div>
-              <div class="plan" style="max-width:420px;margin:0 auto;">
-                <div class="plan-nombre">Tarjeta de reseñas · Pago único</div>
-                <div class="plan-precio">$${PRECIO_BASICO_COP.toLocaleString("es-CO")}<span> COP</span></div>
-                <ul>
-                  <li><span class="check">✓</span> Tarjeta NFC física + envío incluido</li>
-                  <li><span class="check">✓</span> Lleva directo a tus reseñas de Google</li>
-                  <li><span class="check">✓</span> Panel con estadísticas y reporte mensual</li>
-                  <li><span class="check">✓</span> Sin mensualidades ni cobros después</li>
-                </ul>
-                <a class="cta" style="margin-top:20px;" href="/pedido">Comprar tarjeta</a>
-                <p class="plan-nota">Para la mayoría de negocios, una tarjeta en la caja basta.</p>
-              </div>
-            </div>
-            <div class="precios-grid">
-              <div class="precio-card">
-                <div class="precio-card-titulo">Compra de tarjetas de reseñas</div>
-                <div class="precio-card-sub">Precio por unidad según cuántas pidas de una vez</div>
-                <table class="tabla-precios">
-                  <tr><th>Cantidad</th><th>Precio c/u</th><th>Ahorro</th></tr>
-                  ${ESCALONES_DESCUENTO.slice().reverse().map((e, i, arr) => {
-                    const siguiente = arr[i + 1];
-                    const rango = siguiente ? `${e.minimo}-${siguiente.minimo - 1}` : `${e.minimo}+`;
-                    return `<tr><td>${rango}</td><td>$${e.precio.toLocaleString("es-CO")}</td><td>${e.descuento || "—"}</td></tr>`;
-                  }).join("")}
-                </table>
               </div>
             </div>
           </div>
@@ -7911,7 +7860,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Hay contrato de permanencia?</summary>
-                <p>No. El plan mensual se puede cancelar en cualquier momento. La tarjeta de reseñas es un pago único, sin mensualidades.</p>
+                <p>No. El plan mensual se puede cancelar en cualquier momento.</p>
               </details>
               <details class="faq-item">
                 <summary>Ya tengo un QR con mi menú. ¿Puedo seguir usándolo?</summary>
@@ -7926,12 +7875,12 @@ app.get("/", (req, res) => {
                 <p>No. Tapin funciona desde el navegador, en el celular, tablet o computador que ya tienes. Tus clientes tampoco instalan nada.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Qué incluye la tarjeta de reseñas?</summary>
-                <p>La tarjeta física con envío, el acceso directo a tus reseñas de Google y tu panel con estadísticas, recomendaciones y un reporte mensual por correo.</p>
+                <summary>¿Cómo me ayuda a conseguir reseñas en Google?</summary>
+                <p>Cuando el cliente termina su pedido, Tapin lo invita a calificarte y lo lleva directo a tu perfil de Google, sin pasos de más. Las reseñas las escribe tu cliente, como debe ser.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Funciona con todos los celulares?</summary>
-                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, leen la tarjeta con NFC, y cualquier celular puede escanear el código QR.</p>
+                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, leen la placa con NFC, y cualquier celular puede escanear el código QR.</p>
               </details>
             </div>
           </div>
@@ -8023,8 +7972,12 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 const PRECIO_BASICO_COP = 90000;
 // Plan único de restaurantes (menú + pedidos + cocina + meseros), mensual.
 const PRECIO_RESTAURANTE_COP = 149900;
-const WA_PRUEBA = "https://wa.me/573003489609?text=" + encodeURIComponent("Hola, quiero probar Tapin 30 días gratis en mi restaurante. Mi negocio se llama: ");
-const PRECIO_PRO_COP = 60000;
+// Placa Tapin con NFC + QR para cada mesa (opcional, precio por unidad).
+const PRECIO_MESA_COP = 25000;
+// Foto de la placa en la sección de precios ("" = sin foto todavía).
+const FOTO_PLACA = "/img/placa-mesa.webp?v=10";
+const FOTO_PLACA_PLANA = "/img/placa-plana.webp?v=1";
+const WA_PRUEBA = "https://wa.me/573003489609?text=" + encodeURIComponent("Hola, quiero probar Tapin 30 días gratis en mi restaurante. Mi negocio se llama: ");const PRECIO_PRO_COP = 60000;
 const PRECIO_PRO_ANUAL_COP = 648000; // pago único, cubre 12 meses (~10% más barato que mes a mes)
 // Mientras más locales activos en Plan Pro tenga el mismo negocio, más paga
 // por cada uno — al contrario que las tarjetas: un negocio grande saca más
@@ -9120,6 +9073,22 @@ app.get("/favicon.svg", (req, res) => {
   res.setHeader("Content-Type", "image/svg+xml");
   res.setHeader("Cache-Control", "public, max-age=86400");
   res.send(faviconSvg());
+});
+
+// Foto de ejemplo de la placa para mesas (sección de precios de la portada).
+app.get("/img/placa-mesa.webp", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/webp").sendFile(path.join(__dirname, "placa-mesa.webp"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+});
+
+// Placa de mesa sola (sin foto), para el inicio de la portada.
+app.get("/img/placa-plana.webp", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/webp").sendFile(path.join(__dirname, "placa-plana.webp"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
 });
 
 app.get("/robots.txt", (req, res) => {

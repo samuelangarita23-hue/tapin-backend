@@ -19,6 +19,8 @@ const PERMITIDAS = [
   /^\/entrar-pruebas$/,
   /^\/demo-menu$/,
   /^\/favicon\.(ico|svg)$/,
+  /^\/img\/placa-mesa\.webp$/,
+  /^\/img\/placa-plana\.webp$/,
   /^\/menu\/pruebas$/,
   /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
   /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,

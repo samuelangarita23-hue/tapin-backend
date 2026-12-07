@@ -4079,7 +4079,7 @@ function clienteMesa(D) {
         caja.append(a);
       }
       if (o.estado === "entregado") {
-        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos");
+        const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos en Google");
         a.href = D.calificar;
         caja.append(a);
       }
