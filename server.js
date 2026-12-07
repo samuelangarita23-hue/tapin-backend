@@ -7575,10 +7575,17 @@ app.get("/", (req, res) => {
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
           .tarjeta-menu{animation-delay:-2.2s;}
           .tarjeta-wrap:has(.hero-placa){height:auto;margin:36px auto 0;}
-          .hero-placa{display:block;width:205px;height:auto;border-radius:18px;box-shadow:0 30px 60px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.08);animation:flotarPlaca 5s ease-in-out infinite;}
-          @keyframes flotarPlaca{0%,100%{transform:translateY(0) rotate(-2deg);}50%{transform:translateY(-12px) rotate(1deg);}}
-          @media (prefers-reduced-motion: reduce){.hero-placa{animation:none;}}
-          @media (max-width:700px){.hero-placa{width:180px;}}
+          .hero-soporte{position:relative;perspective:900px;display:flex;flex-direction:column;align-items:center;}
+          .soporte-acrilico{position:relative;z-index:2;padding:7px;border-radius:16px;background:linear-gradient(135deg,rgba(255,255,255,.38),rgba(255,255,255,.08) 40%,rgba(255,255,255,.18));box-shadow:inset 0 0 0 1px rgba(255,255,255,.45),0 24px 44px rgba(0,0,0,.35);transform-origin:50% 100%;animation:girarPlaca 7s ease-in-out infinite;}
+          .soporte-acrilico::after{content:'';position:absolute;inset:0;border-radius:16px;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.22) 45%,transparent 58%);background-size:250% 100%;animation:brilloPlaca 7s ease-in-out infinite;pointer-events:none;}
+          .hero-placa{display:block;width:205px;height:auto;border-radius:11px;}
+          .soporte-base{position:relative;z-index:1;width:250px;height:16px;margin-top:-6px;border-radius:5px;background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.14));box-shadow:inset 0 0 0 1px rgba(255,255,255,.4);transform:perspective(300px) rotateX(48deg);}
+          .soporte-sombra{width:270px;height:18px;margin-top:4px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.45),transparent 70%);animation:sombraPlaca 7s ease-in-out infinite;}
+          @keyframes girarPlaca{0%,100%{transform:rotateY(-14deg) rotateX(2deg);}50%{transform:rotateY(14deg) rotateX(2deg);}}
+          @keyframes brilloPlaca{0%,100%{background-position:100% 0;}50%{background-position:0 0;}}
+          @keyframes sombraPlaca{0%,100%{transform:translateX(-8px);}50%{transform:translateX(8px);}}
+          @media (prefers-reduced-motion: reduce){.soporte-acrilico,.soporte-acrilico::after,.soporte-sombra{animation:none;}}
+          @media (max-width:700px){.hero-placa{width:175px;}.soporte-base{width:215px;}.soporte-sombra{width:230px;}}
           .tarjeta-menu-titulo{font-family:'Playfair Display',Georgia,serif;font-size:1.5rem;font-weight:700;color:${MARCA.verdeOscuro};margin:18px 0 8px;}
           .tarjeta-menu-linea{width:100%;display:flex;justify-content:space-between;font-size:.72rem;color:${MARCA.texto};padding:4px 0;border-bottom:1px solid ${MARCA.borde};}
           .tarjeta-menu .tarjeta-texto{margin:12px 0 0;}
@@ -7774,7 +7781,11 @@ app.get("/", (req, res) => {
             <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
           </div>
           <div class="tarjeta-wrap">
-            <img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734">
+            <div class="hero-soporte">
+              <div class="soporte-acrilico"><img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734"></div>
+              <div class="soporte-base"></div>
+              <div class="soporte-sombra"></div>
+            </div>
           </div>
         </div>
 
