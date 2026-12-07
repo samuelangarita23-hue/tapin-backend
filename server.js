@@ -6593,7 +6593,8 @@ app.get("/mis-negocios", (req, res) => {
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap">
         <style>
           *{box-sizing:border-box;}
-          body{font-family:'DM Sans','Segoe UI',-apple-system,Arial,sans-serif;margin:0;min-height:100vh;background:#FBF6E9;color:#12291D;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+          body{font-family:'DM Sans','Segoe UI',-apple-system,Arial,sans-serif;margin:0;background:#FBF6E9;color:#12291D;}
+          .pagina{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
           .lado{background:linear-gradient(155deg,#0F5135 0%,${MARCA.verdeOscuro} 55%,#072a1b 100%);color:#fff;padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;}
           .lado::after{content:'';position:absolute;width:460px;height:460px;right:-160px;bottom:-160px;border-radius:50%;background:radial-gradient(circle,rgba(240,168,28,.28),transparent 68%);}
           .lado a{color:#fff;}
@@ -6649,7 +6650,7 @@ app.get("/mis-negocios", (req, res) => {
           .aviso.error{background:#FBEFE9;color:${MARCA.rojo};}
           .aviso.nueva{background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};}
           @media(max-width:860px){
-            body{grid-template-columns:1fr;}
+            .pagina{grid-template-columns:1fr;}
             .lado{display:none;}
             .caja .logo-movil{display:block;}
             .principal{align-items:flex-start;padding:36px 22px;}
@@ -6663,6 +6664,7 @@ app.get("/mis-negocios", (req, res) => {
         </style>
       </head>
       <body>
+        <div class="pagina">
         <aside class="lado">
           <a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 30)}</a>
           <div style="position:relative;z-index:1;">
@@ -6771,6 +6773,7 @@ app.get("/mis-negocios", (req, res) => {
             </section>
           </div>
         </main>
+        </div>
         <script>
           function alternarClave(id) {
             const campo = document.getElementById(id);
