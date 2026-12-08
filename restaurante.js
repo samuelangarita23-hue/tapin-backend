@@ -72,6 +72,10 @@ module.exports = function montarRestaurante(app, deps) {
   // Avisos y pausa por claves equivocadas (si server.js los entrega).
   const anotarFalloClave = deps.anotarFalloClave || (() => {});
   const negocioBloqueado = deps.negocioBloqueado || (() => false);
+  // true si el negocio ya registró su tarjeta (o pagó el año). Lo decide server.js.
+  const pagoAlDia = deps.pagoAlDia || (() => false);
+  const PRECIO_MES = deps.PRECIO_RESTAURANTE_COP || 149900;
+  const cobroFallido = deps.cobroFallido || (() => false);
   // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
   const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
   const ESTILO_SIDEBAR_NEGOCIO = deps.ESTILO_SIDEBAR_NEGOCIO || "";
@@ -231,6 +235,14 @@ module.exports = function montarRestaurante(app, deps) {
   }
   function guardarRestaurante(slug, rest) {
     guardarConCache(RESTAURANTES_FILE, { ...todosRestaurantes(), [slug]: copia(rest) });
+  }
+  // Prueba gratis: solo los restaurantes que se registraron solos tienen
+  // pruebaHasta. Los que creó Tapin a mano no se ven afectados.
+  // null = no está en prueba (o ya tiene tarjeta).
+  function estadoPrueba(slug, rest) {
+    if (!rest || !rest.pruebaHasta || pagoAlDia(slug)) return null;
+    const falta = Date.parse(rest.pruebaHasta) - Date.now();
+    return { hasta: rest.pruebaHasta, vencida: !(falta > 0), dias: Math.max(0, Math.ceil(falta / (24 * 60 * 60 * 1000))) };
   }
   function leerComandas(slug) {
     const c = comandasDe(slug);
@@ -1050,6 +1062,8 @@ module.exports = function montarRestaurante(app, deps) {
     const negocio = obtenerNegocio(req.params.slug);
     if (!negocio) return null;
     const rest = leerRestaurante(req.params.slug);
+    // Prueba terminada sin tarjeta: el menú no se muestra ni recibe pedidos.
+    if ((estadoPrueba(req.params.slug, rest) || {}).vencida) rest.habilitado = false;
     if (req.params.codigo === GENERAL) {
       return { negocio, rest, mesa: { codigo: GENERAL, nombre: "Menú" }, general: rest.general || "menu" };
     }
@@ -1105,7 +1119,7 @@ module.exports = function montarRestaurante(app, deps) {
 
   app.get("/mesa/:slug/:codigo", (req, res) => {
     const ctx = buscarMesa(req);
-    if (!ctx || ctx.general === "no") {
+    if (!ctx || ctx.general === "no" || (estadoPrueba(req.params.slug, leerRestaurante(req.params.slug)) || {}).vencida) {
       return paginaMensaje(res, 404, ctx ? "Menú no disponible" : "Mesa no encontrada", "Este enlace no está activo. Pide ayuda en la caja.");
     }
     const { negocio, rest, mesa } = ctx;
@@ -2082,6 +2096,18 @@ module.exports = function montarRestaurante(app, deps) {
     if (!esAdmin && !leerRestaurante(slug).habilitado) {
       return paginaMensaje(res, 402, "Servicio no activado", "Escríbele a Tapin para activar los menús y pedidos en tu negocio.");
     }
+    // Terminó la prueba gratis y no hay tarjeta: el dueño solo ve cómo seguir.
+    if (!esAdmin && (estadoPrueba(slug, leerRestaurante(slug)) || {}).vencida) {
+      const paraPagar = `/suscripcion/${encodeURIComponent(slug)}?key=${encodeURIComponent(clave)}`;
+      const fallo = cobroFallido(slug);
+      return res.status(402).send(pagina(fallo ? "Falta el pago" : "Tu prueba terminó", "", `
+        <div class="content" style="max-width:480px;text-align:center;">
+          <h1 class="titulo-pagina">${fallo ? "No pudimos cobrar tu mensualidad" : "Tus 30 días gratis terminaron"}</h1>
+          <p class="r-suave">${fallo ? "Tu tarjeta fue rechazada varias veces y tu menú quedó en pausa." : "Tu menú, tus mesas y tus pedidos siguen guardados."} ${fallo ? "No se borró nada. Pon otra tarjeta" : "Agrega tu tarjeta"} para seguir usando Tapin: $${PRECIO_MES.toLocaleString("es-CO")} al mes, sin permanencia.</p>
+          <p style="margin-top:22px;"><a class="r-btn" href="${escaparHtml(paraPagar)}">${fallo ? "Cambiar mi tarjeta" : "Agregar tarjeta y seguir"}</a></p>
+          <p class="r-suave" style="margin-top:16px;">¿Dudas? Escríbenos por <a href="https://wa.me/573003489609" target="_blank" rel="noopener">WhatsApp</a>.</p>
+        </div>`));
+    }
     req.esAdmin = esAdmin;
     req.negocio = negocio;
     req.claveDueno = clave;
@@ -2566,6 +2592,17 @@ module.exports = function montarRestaurante(app, deps) {
         <h1 class="titulo-pagina">Tu restaurante hoy</h1>
         <p class="subtitulo">Mira tus mesas en vivo, lo que piden y lo que falta cobrar.</p>
         ${req.query.error === "vacio" ? `<div class="r-error" role="alert">Antes de abrir el menú, agrega al menos un producto y una mesa.</div>` : ""}
+        ${(() => {
+          const pr = estadoPrueba(slug, rest);
+          if (!pr || pr.vencida) return "";
+          const bienvenida = req.query.bienvenida === "1"
+            ? `<p style="margin:0 0 6px;"><b>¡Bienvenido a Tapin!</b> Empieza agregando tus platos en <a href="#menu">Menú</a> y tus mesas en <a href="#mesas">Mesas</a>.</p>` : "";
+          return `<div class="r-caja" style="border-left:4px solid ${MARCA.verde};">
+            ${bienvenida}
+            <p style="margin:0;">Prueba gratis: te ${pr.dias === 1 ? "queda <b>1 día</b>" : `quedan <b>${pr.dias} días</b>`}.
+            Para seguir después, <a href="/suscripcion/${s}?key=${e(encodeURIComponent(req.claveDueno))}">agrega tu tarjeta</a>. No se cobra nada hasta que termine la prueba.</p>
+          </div>`;
+        })()}
 
         ${req.esAdmin ? `
         <form class="r-caja" method="POST" action="${url("/habilitar")}">
@@ -3765,6 +3802,22 @@ ${lectorLocal.prepararTextoLeido.toString()}
     },
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
+    },
+    // Restaurante que se registró solo: queda activado con N días gratis.
+    iniciarPrueba(slug, dias) {
+      const rest = leerRestaurante(slug);
+      rest.habilitado = true;
+      rest.pruebaHasta = new Date(Date.now() + dias * 24 * 60 * 60 * 1000).toISOString();
+      guardarRestaurante(slug, rest);
+      return rest.pruebaHasta;
+    },
+    // { hasta, vencida, dias } o null si no está en prueba.
+    estadoPrueba(slug) {
+      try { return estadoPrueba(slug, leerRestaurante(slug)); } catch { return null; }
+    },
+    // Todos los restaurantes que tienen fecha de prueba (para los avisos por correo).
+    enPrueba() {
+      return Object.keys(todosRestaurantes()).filter((slug) => !!(todosRestaurantes()[slug] || {}).pruebaHasta);
     },
     // Cifras cortas para la tarjeta del panel principal. null si algo falla.
     resumen(slug, zona) {

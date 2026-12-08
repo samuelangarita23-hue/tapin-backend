@@ -2058,6 +2058,11 @@ app.get("/r/:slug", (req, res) => {
     return res.status(404).send("Negocio no encontrado. Revisa el enlace de la tarjeta NFC.");
   }
 
+  // Restaurante recién registrado que aún no pone su enlace de Google.
+  if (!negocio.googleUrl) {
+    return res.status(404).send(`<p style="font-family:sans-serif;padding:40px;text-align:center;">Este negocio todavía no tiene su enlace de reseñas de Google.</p>`);
+  }
+
   registrarToque(slug, req, negocio, origen);
 
   // Sin filtro de calificación — todos los negocios mandan al cliente
@@ -8347,7 +8352,7 @@ app.get("/", (req, res) => {
                 <h3>Tengo restaurante o cafetería</h3>
                 <p>Menú, pedidos, cocina y reseñas en Google. 30 días gratis.</p>
                 <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                  <a class="perfil-btn principal" href="/registro">Probar 30 días gratis</a>
                   <a class="perfil-btn" href="/demo-menu">Probar el menú demo</a>
                 </div>
               </div>
@@ -8373,7 +8378,7 @@ app.get("/", (req, res) => {
               <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>Tu mismo equipo atiende más mesas en la hora pico.</p></div>
             </div>
             <div class="hero-cta-row">
-              <a class="hero-cta-main" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+              <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
               <a class="hero-cta-alt" href="/demo-menu">Probar la demo</a>
               <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona</a>
             </div>
@@ -8400,7 +8405,7 @@ app.get("/", (req, res) => {
                   <span>NFC + QR, lista para cada mesa · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
                   <span class="para-mesas-nota">¿Ya tienes tus QR? Los conectamos a Tapin sin costo.</span>
                 </div>
-                <a class="cta" style="margin-top:20px;" href="${WA_PRUEBA}" target="_blank" rel="noopener">Probar 30 días gratis</a>
+                <a class="cta" style="margin-top:20px;" href="/registro">Probar 30 días gratis</a>
                 <p class="plan-nota">Sin tarjeta de crédito. Mensual sin permanencia: cancelas cuando quieras.<br>Anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} (pagas 10 meses, usas 12), hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses usados a precio mensual, descontando lo que ya diste.</p>
               </div>
             </div>
@@ -9353,7 +9358,9 @@ app.get("/suscripcion/:slug", (req, res) => {
   const activa = !!(sus && sus.activa && sus.paymentSourceId);
   const cancelada = !!(sus && !sus.activa && sus.vigenteHasta);
   const esAnual = negocio.billingType === "anual";
-  const precioProAplicable = precioProSegunLocales(negocio.email, todosLosNegocios());
+  const precioProAplicable = precioMensualDe(slug, negocio);
+  const prueba = pedidosRestaurante.estadoPrueba(slug);
+  const esRestaurante = !!negocio.planRestaurante;
 
   res.send(`
     <html>
@@ -9385,8 +9392,11 @@ app.get("/suscripcion/:slug", (req, res) => {
       <body>
         <div class="box">
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 34)}</div>
-          <h1>Suscripción Plan Pro</h1>
-          <p style="margin-top:-6px;">${negocio.nombre}</p>
+          <h1>${esRestaurante ? "Tu plan Tapin" : "Suscripción Plan Pro"}</h1>
+          <p style="margin-top:-6px;">${escaparHtml(negocio.nombre)}</p>
+          ${prueba && !prueba.vencida ? `<div class="estado ok">Estás en tu prueba gratis hasta el <b>${new Date(prueba.hasta).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}</b>. El primer cobro se hace ese día, no antes.</div>` : ""}
+          ${prueba && prueba.vencida ? `<div class="estado cancelada">${cobroFallido(slug) ? "No pudimos cobrar con tu tarjeta. Pon otra para volver a usar Tapin." : "Tu prueba gratis terminó. Agrega tu tarjeta para volver a usar Tapin."}</div>` : ""}
+          ${sus && sus.activa && sus.ultimoError && !cobroFallido(slug) ? `<div class="estado cancelada">Tu último cobro fue rechazado. Lo volvemos a intentar en unos días; si quieres, pon otra tarjeta abajo.</div>` : ""}
 
           ${esAnual ? `
             <div class="estado ok">Plan Pro anual — pago único, sin cobros automáticos.</div>
@@ -9471,8 +9481,16 @@ app.post("/suscripcion/:slug/registrar", async (req, res) => {
       return res.status(502).send("Wompi no pudo guardar la tarjeta. Intenta de nuevo o revisa que la tarjeta sea válida.");
     }
 
+    // En prueba: el primer cobro es el día que termina la prueba. Si ya
+    // terminó: se cobra en la próxima pasada del cobro mensual (hoy mismo).
+    // Si cambia de tarjeta estando al día, se mantiene la fecha que ya tenía.
+    const prueba = pedidosRestaurante.estadoPrueba(slug);
+    const anterior = negocio.suscripcion;
+    const proximoCobro = prueba
+      ? (prueba.vencida ? new Date().toISOString() : prueba.hasta)
+      : (anterior && anterior.activa && anterior.proximoCobro) || sumarUnMes();
     guardarCambiosNegocio(slug, negocio, {
-      suscripcion: { paymentSourceId, activa: true, proximoCobro: sumarUnMes(), ultimoCobro: null, ultimoError: null },
+      suscripcion: { paymentSourceId, activa: true, proximoCobro, ultimoCobro: (anterior && anterior.ultimoCobro) || null, ultimoError: null },
     });
 
     res.redirect(`/suscripcion/${slug}?key=${req.query.key}`);
@@ -9539,73 +9557,162 @@ function precioProSegunLocales(email, todosNegocios) {
   return (escalon || ESCALONES_PRO[ESCALONES_PRO.length - 1]).precio;
 }
 
-app.get("/cobrar-suscripciones", limitarIntentosAdmin, async (req, res) => {
-  if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) return res.status(401).send("No autorizado.");
-  if (!process.env.WOMPI_PRIVATE_KEY) {
-    return res.status(500).send("Falta configurar WOMPI_PRIVATE_KEY en Render.");
-  }
+// Restaurantes que se registraron con la prueba gratis: plan único de
+// restaurantes. Los negocios de antes siguen con su precio de siempre.
+function precioMensualDe(slug, negocio, todos) {
+  if (negocio.planRestaurante) return PRECIO_RESTAURANTE_COP;
+  return precioProSegunLocales(negocio.email, todos || todosLosNegocios());
+}
 
-  const negocios = todosLosNegocios();
-  const base = baseWompi();
-  const hoy = new Date();
+// ---------- Cobro mensual automático ----------
+// Tapin cobra solo, una vez al día (desde las 9 a. m. de Colombia), a quien
+// le toque ese día, con la tarjeta que dejó guardada en Wompi.
+// Para no cobrar nunca dos veces:
+//  - cada cobro lleva una referencia fija por período (negocio + fecha del
+//    cobro). Si algo se cae justo después de cobrar y se vuelve a intentar,
+//    Wompi rechaza la referencia repetida en vez de cobrar otra vez;
+//  - el día ya revisado queda anotado en el disco, así un reinicio no repite.
+// Si la tarjeta es rechazada (no se cobró nada): se reintenta a los 3 y a los
+// 6 días con una referencia nueva; al dueño y a ti les llega UN aviso.
+// Después de 7 días sin poder cobrar, el restaurante queda en pausa hasta que
+// ponga otra tarjeta (ver pagoAlDia).
+const COBROS_ESTADO_FILE = path.join(DATA_DIR, "cobros-estado.json");
+const REINTENTOS_COBRO_DIAS = [3, 6];
+let cobroCorriendo = false;
+
+const fechaBogota = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }); // AAAA-MM-DD
+const horaBogota = (d = new Date()) => Number(d.toLocaleString("en-US", { timeZone: "America/Bogota", hour: "numeric", hour12: false })) % 24;
+
+async function cobrarSuscripcionesDelDia() {
+  if (!process.env.WOMPI_PRIVATE_KEY) return { ok: false, motivo: "Falta WOMPI_PRIVATE_KEY en Render." };
+  if (cobroCorriendo) return { ok: false, motivo: "Ya hay un cobro corriendo." };
+  cobroCorriendo = true;
   const resultado = [];
+  try {
+    const negocios = todosLosNegocios();
+    const base = baseWompi();
+    const ahora = new Date();
+    const sitio = (process.env.TAPIN_URL || "https://tapincol.com").replace(/\/$/, "");
 
-  for (const slug in negocios) {
-    const negocio = negocios[slug];
-    if (!esPro(negocio)) continue;
-    const sus = negocio.suscripcion;
-    if (!sus || !sus.activa || !sus.paymentSourceId) continue;
-    if (sus.proximoCobro && new Date(sus.proximoCobro) > hoy) continue; // todavía no toca
+    for (const slug in negocios) {
+      const negocio = negocios[slug];
+      const sus = negocio.suscripcion;
+      if (!sus || !sus.activa || !sus.paymentSourceId || !sus.proximoCobro) continue;
+      if (new Date(sus.proximoCobro) > ahora) continue; // todavía no toca
+      if (sus.reintentarDesde && new Date(sus.reintentarDesde) > ahora) continue; // esperando el reintento
+      const intento = sus.intentos || 0;
+      if (intento > REINTENTOS_COBRO_DIAS.length) continue; // ya se intentó todo: espera una tarjeta nueva
 
-    const precioAplicable = precioProSegunLocales(negocio.email, negocios);
-    const referencia = `tapin-sub-${slug}-${hoy.getFullYear()}${String(hoy.getMonth() + 1).padStart(2, "0")}`;
-    const montoCentavos = precioAplicable * 100;
-    const firma = firmaIntegridadWompi(referencia, montoCentavos, "COP");
+      const precio = precioMensualDe(slug, negocio, negocios);
+      const periodo = fechaBogota(new Date(sus.proximoCobro)).replace(/-/g, "");
+      // Misma tarjeta + mismo período = misma referencia (Wompi no cobra dos
+      // veces). Tarjeta nueva o reintento tras un rechazo = referencia nueva.
+      const tarjeta = String(sus.paymentSourceId).replace(/[^A-Za-z0-9]/g, "").slice(-8);
+      const referencia = `tapin-sub-${slug}-${periodo}-${tarjeta}${intento ? `-r${intento}` : ""}`;
+      const montoCentavos = precio * 100;
 
-    try {
-      const resp = await fetch(`${base}/transactions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.WOMPI_PRIVATE_KEY}` },
-        body: JSON.stringify({
-          amount_in_cents: montoCentavos,
-          currency: "COP",
-          customer_email: negocio.email,
-          payment_method: { type: "CARD", installments: 1 },
-          payment_source_id: sus.paymentSourceId,
-          reference: referencia,
-          signature: firma,
-        }),
-      });
-      const data = await resp.json();
-      const estado = data?.data?.status || "ERROR";
+      let estado = "ERROR";
+      try {
+        const resp = await fetch(`${base}/transactions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.WOMPI_PRIVATE_KEY}` },
+          body: JSON.stringify({
+            amount_in_cents: montoCentavos,
+            currency: "COP",
+            customer_email: negocio.email,
+            payment_method: { type: "CARD", installments: 1 },
+            payment_source_id: sus.paymentSourceId,
+            reference: referencia,
+            signature: firmaIntegridadWompi(referencia, montoCentavos, "COP"),
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        estado = (data && data.data && data.data.status) || "ERROR";
+      } catch (err) {
+        // Sin respuesta de Wompi no sabemos si cobró: no se toca nada y se
+        // vuelve a revisar mañana con la MISMA referencia (no puede cobrar doble).
+        console.error(`[cobro] sin respuesta de Wompi para ${slug}:`, err.message);
+        resultado.push({ slug, estado: "SIN_RESPUESTA" });
+        continue;
+      }
 
       if (estado === "APPROVED" || estado === "PENDING") {
         guardarCambiosNegocio(slug, negocio, {
-          suscripcion: { ...sus, ultimoCobro: new Date().toISOString(), proximoCobro: sumarUnMes(sus.proximoCobro), ultimoError: null },
+          suscripcion: { ...sus, ultimoCobro: ahora.toISOString(), ultimaReferencia: referencia, proximoCobro: sumarUnMes(sus.proximoCobro),
+            ultimoError: null, intentos: 0, reintentarDesde: null, falloDesde: null, avisoFallo: null },
         });
-        resultado.push({ slug, estado, precioAplicado: precioAplicable });
-      } else {
-        // No reintentamos solos ni desactivamos el plan automáticamente —
-        // solo avisamos, para que decidas manualmente si le das un plazo o no.
-        guardarCambiosNegocio(slug, negocio, {
-          suscripcion: { ...sus, ultimoCobro: new Date().toISOString(), ultimoError: estado },
-        });
-        resultado.push({ slug, estado: `FALLÓ (${estado})` });
-        const tokenSuscripcion = generarLinkAccesoNegocio(slug, 10);
+        resultado.push({ slug, estado, precio });
+        continue;
+      }
+
+      if (estado === "ERROR") {
+        // Respuesta rara (p. ej. referencia repetida porque ya se cobró): no
+        // se reintenta solo; te llega el aviso para que lo mires en Wompi.
+        guardarCambiosNegocio(slug, negocio, { suscripcion: { ...sus, ultimoError: "ERROR", intentos: REINTENTOS_COBRO_DIAS.length + 1, falloDesde: sus.falloDesde || ahora.toISOString() } });
+        resultado.push({ slug, estado: "REVISAR_EN_WOMPI", referencia });
+        continue;
+      }
+
+      // Rechazada (DECLINED / VOIDED): no se cobró nada.
+      const siguiente = REINTENTOS_COBRO_DIAS[intento];
+      const yaAvisado = !!sus.avisoFallo;
+      guardarCambiosNegocio(slug, negocio, {
+        suscripcion: { ...sus, ultimoError: estado, intentos: intento + 1, falloDesde: sus.falloDesde || ahora.toISOString(),
+          reintentarDesde: siguiente != null ? new Date(new Date(sus.proximoCobro).getTime() + siguiente * 86400000).toISOString() : null,
+          avisoFallo: sus.avisoFallo || ahora.toISOString() },
+      });
+      resultado.push({ slug, estado: `RECHAZADA (${estado})`, intento: intento + 1 });
+      if (!yaAvisado && negocio.email) {
+        const link = `${sitio}/suscripcion/${slug}?key=${generarLinkAccesoNegocio(slug, 10)}`;
         await enviarEmail(
           negocio.email,
-          "No pudimos procesar tu suscripción Pro de Tapin",
-          `<p>Intentamos cobrar tu mensualidad del Plan Pro y la tarjeta registrada fue rechazada (estado: ${estado}).</p>
-           <p>Por favor registra una tarjeta válida aquí: ${req.protocol}://${req.get("host")}/suscripcion/${slug}?key=${tokenSuscripcion}</p>`
-        );
+          "No pudimos cobrar tu mensualidad de Tapin",
+          `<div style="font-family:-apple-system,Arial,sans-serif;max-width:440px;">
+            <p>Intentamos cobrar la mensualidad de <b>${escaparHtml(negocio.nombre)}</b> ($${precio.toLocaleString("es-CO")}) y la tarjeta fue rechazada. No se te cobró nada.</p>
+            <p>Lo volvemos a intentar en unos días. Para evitar que tu menú se pause, revisa tu tarjeta o pon otra:</p>
+            <a href="${link}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:14px 24px;border-radius:10px;font-weight:700;margin:16px 0;">Cambiar mi tarjeta</a>
+          </div>`
+        ).catch(() => {});
       }
-    } catch (err) {
-      console.error(`[cobrar-suscripciones] Error con ${slug}:`, err.message);
-      resultado.push({ slug, estado: "ERROR_SERVIDOR" });
     }
+  } finally {
+    cobroCorriendo = false;
   }
 
-  res.json({ ok: true, procesados: resultado.length, detalle: resultado });
+  // Resumen para ti, solo si pasó algo.
+  const destino = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
+  if (destino && resultado.length) {
+    const filas = resultado.map((r) => `<li>${escaparHtml(r.slug)}: ${escaparHtml(r.estado)}${r.precio ? ` — $${r.precio.toLocaleString("es-CO")}` : ""}${r.referencia ? ` (ref. ${escaparHtml(r.referencia)})` : ""}</li>`).join("");
+    enviarEmail(destino, `Cobros de Tapin de hoy (${resultado.length})`, `<p>Esto pasó con los cobros mensuales de hoy:</p><ul>${filas}</ul>`).catch(() => {});
+  }
+  return { ok: true, procesados: resultado.length, detalle: resultado };
+}
+
+// Una vez al día. Se anota el día ANTES de cobrar: si el servidor se cae en
+// medio, ese día no se repite (lo pendiente queda para mañana, sin duplicar).
+async function revisarCobroDiario() {
+  if (!process.env.WOMPI_PRIVATE_KEY) return;
+  if (horaBogota() < 9) return;
+  const hoy = fechaBogota();
+  const estado = leerJsonSeguro(COBROS_ESTADO_FILE, {});
+  if (estado.ultimoDia === hoy) return;
+  escribirJsonSeguro(COBROS_ESTADO_FILE, { ...estado, ultimoDia: hoy, empezo: new Date().toISOString() });
+  try {
+    const r = await cobrarSuscripcionesDelDia();
+    console.log(`[cobro] ${hoy}: ${r.ok ? `${r.procesados} revisados` : r.motivo}`);
+  } catch (err) {
+    avisarErrorCritico("cobro mensual automático", err);
+  }
+}
+setTimeout(() => revisarCobroDiario().catch(() => {}), 2 * 60 * 1000);
+setInterval(() => revisarCobroDiario().catch(() => {}), 30 * 60 * 1000);
+
+// Para correrlo a mano (con tu sesión de administrador). Usa las mismas
+// protecciones: nunca cobra dos veces el mismo período.
+app.get("/cobrar-suscripciones", limitarIntentosAdmin, async (req, res) => {
+  if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) return res.status(401).send("No autorizado.");
+  const r = await cobrarSuscripcionesDelDia();
+  res.status(r.ok ? 200 : 500).json(r);
 });
 
 // ---------- SEO técnico ----------
@@ -9842,14 +9949,261 @@ function avisarErrorCritico(origen, err) {
 process.on("uncaughtException", (err) => avisarErrorCritico("uncaughtException", err));
 process.on("unhandledRejection", (err) => avisarErrorCritico("unhandledRejection", err));
 
+// ---------- Prueba gratis de 30 días (registro sin WhatsApp) ----------
+// 1. El dueño llena /registro. 2. Le llega un correo para confirmar (así nadie
+// crea negocios con correos ajenos ni llena Tapin de negocios falsos).
+// 3. Al confirmar se crea su restaurante con 30 días gratis y entra directo a
+// su panel. 4. Antes de que termine le llega un aviso; al terminar, el panel
+// le pide la tarjeta para seguir. No se pide tarjeta para empezar.
+const DIAS_PRUEBA = 30;
+const REGISTROS_FILE = path.join(DATA_DIR, "registros-pendientes.json");
+const VIGENCIA_REGISTRO_MS = 24 * 60 * 60 * 1000;
+
+// true si la mensualidad lleva más de 7 días sin poder cobrarse.
+function cobroFallido(slug) {
+  const n = obtenerNegocio(slug);
+  const sus = n && n.suscripcion;
+  return !!(sus && sus.falloDesde && Date.now() - Date.parse(sus.falloDesde) > 7 * 24 * 60 * 60 * 1000);
+}
+
+// true si ya dejó su tarjeta (o pagó el año): la prueba deja de importar.
+function pagoAlDia(slug) {
+  const n = obtenerNegocio(slug);
+  if (!n) return false;
+  const sus = n.suscripcion;
+  // Tarjeta guardada: al día, salvo que lleve más de 7 días sin poder cobrarse.
+  if (sus && sus.activa && sus.paymentSourceId) return !cobroFallido(slug);
+  if (sus && sus.vigenteHasta && Date.parse(sus.vigenteHasta) > Date.now()) return true;
+  if (n.billingType === "anual" && n.proAnualHasta && Date.parse(n.proAnualHasta) > Date.now()) return true;
+  return false;
+}
+
+function leerRegistrosPendientes() {
+  const todos = leerJsonSeguro(REGISTROS_FILE, {});
+  const ahora = Date.now();
+  for (const k of Object.keys(todos)) {
+    if (!(ahora - Date.parse(todos[k].creado) < VIGENCIA_REGISTRO_MS)) delete todos[k];
+  }
+  return todos;
+}
+
+function paginaRegistro(titulo, cuerpo) {
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex"><title>${escaparHtml(titulo)} — Tapin</title>
+    <style>${ESTILO_BASE}
+      .reg{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:460px;margin:0 auto;box-shadow:0 8px 24px rgba(11,61,44,0.06);}
+      .reg label{font-size:0.85rem;font-weight:600;color:${MARCA.textoSuave};display:block;margin:14px 0 6px;}
+      .reg input{width:100%;box-sizing:border-box;padding:12px 13px;border:1px solid ${MARCA.borde};border-radius:9px;font-size:1rem;font-family:inherit;}
+      .reg button,.reg .boton{display:block;text-align:center;text-decoration:none;margin-top:22px;width:100%;box-sizing:border-box;background:${MARCA.verdeOscuro};color:#fff;border:none;border-radius:9px;padding:14px;font-size:1rem;font-weight:700;cursor:pointer;}
+      .reg .nota{font-size:0.82rem;color:${MARCA.textoSuave};}
+      .reg .error{background:#fdecea;color:#a83a2b;border-radius:9px;padding:10px 12px;font-size:0.88rem;}
+      .reg .trampa{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;}
+    </style></head><body>
+    <div class="topbar"><a href="/" aria-label="Inicio de Tapin">${logoSvg("#FFFFFF", 30)}</a></div>
+    <div class="content">${cuerpo}</div></body></html>`;
+}
+
+function formularioRegistro(error, v = {}) {
+  const e = escaparHtml;
+  return paginaRegistro("Prueba gratis", `
+    <div class="eyebrow" style="text-align:center;">30 días gratis · sin tarjeta</div>
+    <h1 class="titulo-pagina" style="text-align:center;">Prueba Tapin en tu restaurante</h1>
+    <div class="subtitulo" style="text-align:center;">Menú con fotos, pedidos desde la mesa, cocina y meseros. Llenas esto y entras ya.</div>
+    <form class="reg" method="POST" action="/registro">
+      ${error ? `<p class="error" role="alert">${e(error)}</p>` : ""}
+      <label for="r-nombre">Nombre del restaurante</label>
+      <input id="r-nombre" name="nombre" required maxlength="80" placeholder="Ej: Restaurante La 21" value="${e(v.nombre || "")}">
+      <label for="r-dueno">Tu nombre</label>
+      <input id="r-dueno" name="dueno" required maxlength="80" autocomplete="name" value="${e(v.dueno || "")}">
+      <label for="r-email">Tu correo</label>
+      <input id="r-email" name="email" type="email" required maxlength="120" autocomplete="email" placeholder="tu@correo.com" value="${e(v.email || "")}">
+      <label for="r-tel">Tu celular (WhatsApp)</label>
+      <input id="r-tel" name="telefono" type="tel" required maxlength="20" autocomplete="tel" inputmode="tel" placeholder="300 123 4567" value="${e(v.telefono || "")}">
+      <label for="r-ciudad">Ciudad</label>
+      <input id="r-ciudad" name="ciudad" required maxlength="60" value="${e(v.ciudad || "")}">
+      <div class="trampa" aria-hidden="true"><label>No llenar<input name="sitio" tabindex="-1" autocomplete="off"></label></div>
+      <button type="submit">Empezar mis 30 días gratis</button>
+      <p class="nota" style="margin-top:14px;">Te llega un correo para confirmar. No pedimos tarjeta para empezar. Después de los 30 días cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, sin permanencia. Al registrarte aceptas los <a href="/terminos" target="_blank" rel="noopener">términos</a> y la <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
+    </form>
+    <p class="nota" style="text-align:center;margin-top:18px;">¿Ya tienes cuenta? <a href="/mis-negocios">Entrar</a></p>`);
+}
+
+app.get("/registro", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.send(formularioRegistro());
+});
+
+app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
+  const limpio = (x, max) => String(x || "").replace(/\s+/g, " ").trim().slice(0, max);
+  const v = {
+    nombre: limpio(req.body.nombre, 80),
+    dueno: limpio(req.body.dueno, 80),
+    email: limpio(req.body.email, 120).toLowerCase(),
+    telefono: limpio(req.body.telefono, 20),
+    ciudad: limpio(req.body.ciudad, 60),
+  };
+  const listo = () => res.send(paginaRegistro("Revisa tu correo", `
+    <div class="reg" style="text-align:center;">
+      <h1 class="titulo-pagina">Revisa tu correo</h1>
+      <p>Te mandamos un enlace a <b>${escaparHtml(v.email)}</b> para confirmar y entrar a tu panel.</p>
+      <p class="nota">El enlace sirve por 24 horas. Si no lo ves, busca en "Spam" o "Promociones".</p>
+    </div>`));
+
+  // Los robots llenan el campo escondido: se les responde igual, sin crear nada.
+  if (req.body.sitio) return listo();
+  if (!v.nombre || !v.dueno || !v.email || !v.telefono || !v.ciudad) {
+    return res.status(400).send(formularioRegistro("Llena todos los datos.", v));
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.email)) {
+    return res.status(400).send(formularioRegistro("Ese correo no parece válido. Revísalo.", v));
+  }
+  if (v.telefono.replace(/\D/g, "").length < 7) {
+    return res.status(400).send(formularioRegistro("Escribe un número de celular válido.", v));
+  }
+
+  const pendientes = leerRegistrosPendientes();
+  // Máximo 3 correos de confirmación al día para el mismo correo.
+  const delMismo = Object.values(pendientes).filter((p) => p.email === v.email).length;
+  if (delMismo >= 3) return listo();
+
+  const token = generarToken();
+  pendientes[huellaToken(token)] = { ...v, ip: req.ip, creado: new Date().toISOString() };
+  escribirJsonSeguro(REGISTROS_FILE, pendientes);
+
+  const link = `${req.protocol}://${req.get("host")}/registro/confirmar/${token}`;
+  await enviarEmail(
+    v.email,
+    "Confirma tu prueba gratis de Tapin",
+    `<div style="font-family:-apple-system,Arial,sans-serif;max-width:440px;">
+      <h2 style="color:${MARCA.verdeOscuro};">Hola ${escaparHtml(v.dueno)}</h2>
+      <p>Toca el botón para activar los 30 días gratis de <b>${escaparHtml(v.nombre)}</b> en Tapin.</p>
+      <a href="${link}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:14px 24px;border-radius:10px;font-weight:700;margin:16px 0;">Activar mi prueba gratis</a>
+      <p style="font-size:0.8rem;color:#888;">El enlace sirve por 24 horas. Si no pediste esto, ignora este correo.</p>
+    </div>`
+  ).catch((err) => console.error("[registro] no se pudo mandar el correo:", err.message));
+  listo();
+});
+
+// El GET solo muestra un botón: algunos correos abren los enlaces solos para
+// revisarlos, y eso no debe crear el negocio.
+app.get("/registro/confirmar/:token", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const p = leerRegistrosPendientes()[huellaToken(req.params.token)];
+  if (!p) {
+    return res.status(404).send(paginaRegistro("Enlace vencido", `
+      <div class="reg" style="text-align:center;">
+        <h1 class="titulo-pagina">Este enlace ya no sirve</h1>
+        <p>Puede que ya lo hayas usado o que hayan pasado más de 24 horas.</p>
+        <a class="boton" href="/registro">Registrarme de nuevo</a>
+        <p class="nota" style="margin-top:14px;">¿Ya lo activaste? <a href="/mis-negocios">Entra aquí</a>.</p>
+      </div>`));
+  }
+  res.send(paginaRegistro("Activar prueba", `
+    <form class="reg" method="POST" action="/registro/confirmar/${encodeURIComponent(req.params.token)}" style="text-align:center;">
+      <h1 class="titulo-pagina">${escaparHtml(p.nombre)}</h1>
+      <p>Todo listo para empezar tus ${DIAS_PRUEBA} días gratis.</p>
+      <button type="submit">Activar y entrar a mi panel</button>
+    </form>`));
+});
+
+app.post("/registro/confirmar/:token", limitarIntentos(10, 15), async (req, res) => {
+  const pendientes = leerRegistrosPendientes();
+  const huella = huellaToken(req.params.token);
+  const p = pendientes[huella];
+  if (!p) return res.redirect(303, `/registro/confirmar/${encodeURIComponent(req.params.token)}`);
+  // Se borra antes de crear: el mismo enlace no crea dos negocios.
+  delete pendientes[huella];
+  escribirJsonSeguro(REGISTROS_FILE, pendientes);
+
+  const codigos = leerCodigos();
+  let slug;
+  do { slug = generarCodigo(); } while (codigos[slug] || NEGOCIOS[slug]);
+  // Clave larga al azar que nadie ve: el dueño entra con su correo (enlace o
+  // Google) y puede ponerse una clave propia desde su panel.
+  const { salt, hash } = hashClaveNegocio(crypto.randomBytes(24).toString("hex"));
+  const ahora = new Date().toISOString();
+  codigos[slug] = {
+    activado: true,
+    creado: ahora,
+    activadoEl: ahora,
+    origen: "registro-web",
+    negocio: {
+      nombre: p.nombre,
+      googleUrl: "",
+      categoria: "restaurante",
+      pais: "colombia",
+      claveAccesoHash: hash,
+      claveAccesoSalt: salt,
+      email: p.email,
+      dueno: p.dueno,
+      telefono: p.telefono,
+      ciudad: p.ciudad,
+      plan: "basico",
+      planRestaurante: true,
+      direccion: "",
+    },
+  };
+  guardarCodigos(codigos);
+  const hasta = pedidosRestaurante.iniciarPrueba(slug, DIAS_PRUEBA);
+  registrarAuditoriaGlobal("registro_prueba", `"${p.nombre}" (${slug}) se registró solo con ${DIAS_PRUEBA} días gratis`, req);
+
+  const destino = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
+  if (destino) {
+    enviarEmail(
+      destino,
+      `🎉 Nuevo restaurante en prueba: ${p.nombre}`,
+      `<p><b>${escaparHtml(p.nombre)}</b> (${escaparHtml(slug)}) empezó su prueba gratis.</p>
+       <p>Dueño: ${escaparHtml(p.dueno)}<br>Correo: ${escaparHtml(p.email)}<br>Celular: ${escaparHtml(p.telefono)}<br>Ciudad: ${escaparHtml(p.ciudad)}</p>
+       <p>La prueba termina el ${new Date(hasta).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}.</p>`
+    ).catch(() => {});
+  }
+
+  ponerCookieSesion(res, slug);
+  res.set("Cache-Control", "no-store");
+  res.redirect(303, `/mi-panel/${encodeURIComponent(slug)}/restaurante?bienvenida=1`);
+});
+
+// Avisos por correo: 5 días antes de que termine la prueba, y el día que termina.
+// Se revisa cada 6 horas; cada aviso se manda una sola vez.
+async function avisarPruebasPorVencer() {
+  for (const slug of pedidosRestaurante.enPrueba()) {
+    try {
+      const pr = pedidosRestaurante.estadoPrueba(slug);
+      const negocio = obtenerNegocio(slug);
+      if (!pr || !negocio || !negocio.email) continue;
+      const avisos = negocio.avisosPrueba || {};
+      const tipo = pr.vencida ? "fin" : pr.dias <= 5 ? "cinco" : null;
+      if (!tipo || avisos[tipo]) continue;
+      guardarCambiosNegocio(slug, negocio, { avisosPrueba: { ...avisos, [tipo]: new Date().toISOString() } });
+      const base = process.env.TAPIN_URL || "https://tapincol.com";
+      const link = `${base.replace(/\/$/, "")}/suscripcion/${slug}?key=${generarLinkAccesoNegocio(slug, 10)}`;
+      const asunto = tipo === "fin" ? "Tu prueba gratis de Tapin terminó" : `Te quedan ${pr.dias} días de prueba en Tapin`;
+      const texto = tipo === "fin"
+        ? `Tus 30 días gratis de <b>${escaparHtml(negocio.nombre)}</b> terminaron. Tu menú y tus pedidos siguen guardados: agrega tu tarjeta para seguir usando Tapin.`
+        : `A <b>${escaparHtml(negocio.nombre)}</b> le quedan ${pr.dias} días de prueba gratis. Si quieres seguir sin cortes, agrega tu tarjeta ahora: no se cobra nada hasta que termine la prueba.`;
+      await enviarEmail(negocio.email, asunto, `
+        <div style="font-family:-apple-system,Arial,sans-serif;max-width:440px;">
+          <p>${texto}</p>
+          <p>Precio: $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, sin permanencia.</p>
+          <a href="${link}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:14px 24px;border-radius:10px;font-weight:700;margin:16px 0;">Agregar mi tarjeta</a>
+        </div>`);
+    } catch (err) {
+      console.error(`[prueba] aviso de ${slug}:`, err.message);
+    }
+  }
+}
+
 // ---------- Menús y pedidos desde la mesa ----------
 // Todo vive en restaurante.js; aquí solo le pasamos lo que necesita.
 const pedidosRestaurante = require("./restaurante")(app, {
   DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
   generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
-  anotarFalloClave, negocioBloqueado,
+  anotarFalloClave, negocioBloqueado, pagoAlDia, cobroFallido, PRECIO_RESTAURANTE_COP,
 });
+setTimeout(() => avisarPruebasPorVencer().catch(() => {}), 60 * 1000);
+setInterval(() => avisarPruebasPorVencer().catch(() => {}), 6 * 60 * 60 * 1000);
 
 // Debe ir DESPUÉS de todas las rutas — Express solo la usa cuando algo
 // lanza un error dentro de una ruta y nadie lo atrapó explícitamente.
