@@ -73,6 +73,29 @@ setInterval(() => {
 
 app.set("trust proxy", 1);
 
+// Solo se aceptan las direcciones reales de Tapin. Varias páginas y correos
+// arman enlaces con la dirección que dice traer la visita; sin esto, una
+// visita falsa podría hacer que un correo de Tapin lleve a un sitio ajeno.
+function direccionesPermitidas() {
+  const lista = new Set(["tapincol.com", "www.tapincol.com", "tapin.page", "www.tapin.page"]);
+  for (const v of [process.env.TAPIN_URL, process.env.RENDER_EXTERNAL_URL]) {
+    try { if (v) lista.add(new URL(v).host.toLowerCase()); } catch (_) {}
+  }
+  if (process.env.RENDER_EXTERNAL_HOSTNAME) lista.add(process.env.RENDER_EXTERNAL_HOSTNAME.toLowerCase());
+  return lista;
+}
+app.use((req, res, next) => {
+  const host = String(req.headers.host || "").toLowerCase();
+  if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) && !direccionesPermitidas().has(host)) {
+    let principal = "tapincol.com";
+    try { if (process.env.TAPIN_URL) principal = new URL(process.env.TAPIN_URL).host; } catch (_) {}
+    req.headers.host = principal;
+  }
+  // Ignora X-Forwarded-Host: lo podría escribir cualquiera.
+  delete req.headers["x-forwarded-host"];
+  next();
+});
+
 // Encabezados de seguridad básicos en cada respuesta — sin librerías extra.
 // No cambian nada visual ni de comportamiento, solo le dicen al navegador
 // que sea más estricto (no dejar que Tapin se cargue dentro de un iframe
@@ -94,6 +117,92 @@ app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|import
 // Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
 // existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
 if (process.env.TAPIN_SOLO_PRUEBAS === "si") require("./pruebas")(app);
+
+// ---------- Las claves no viajan en la dirección de la página ----------
+// Antes, la clave del negocio (y la de administrador) iba en cada enlace
+// (?key=...), y quedaba en el historial, en los registros y en capturas.
+// Ahora: 1) si alguien abre una página con ?key= válida, se cambia por una
+// sesión (cookie) y se quita de la dirección; 2) sin ?key=, se usa la sesión;
+// 3) la clave de la sesión se borra de todo lo que el servidor envía.
+function segmentosDeRuta(ruta) {
+  return ruta.split("/").filter(Boolean).slice(0, 3).map((s) => {
+    try { return decodeURIComponent(s); } catch { return s; }
+  });
+}
+function esNavegacion(req) {
+  const modo = req.get("sec-fetch-mode");
+  if (modo) return modo === "navigate";
+  return /text\/html/.test(req.get("accept") || "");
+}
+function quitarSecretos(texto, secretos) {
+  for (const v of secretos) {
+    for (const forma of new Set([v, encodeURIComponent(v), escaparHtml(v)])) texto = texto.split(forma).join("");
+  }
+  return texto;
+}
+// Enlaces que HACEN algo (cobrar, mandar correos, agregar tarjeta...). Si se
+// abren desde otro sitio (un enlace trampa), la sesión guardada no vale: hay
+// que entrar desde Tapin o escribir la clave.
+const ACCIONES_POR_ENLACE = /^\/(enviar-reportes-mensuales|verificar-links-google|enviar-resumenes-quejas|avisar-vencimiento-anual|cobrar-suscripciones|test-email|respaldo|respaldo-correo|notificar\/[^/]+|export\/[^/]+|mi-panel\/[^/]+\/agregar-tarjeta)$/i;
+app.use((req, res, next) => {
+  const key = typeof req.query.key === "string" ? req.query.key : "";
+  // La clave que de verdad vino en la dirección (antes de usar la sesión).
+  req.claveEscrita = key;
+  const sitio = req.get("sec-fetch-site");
+  if ((sitio === "cross-site" || sitio === "same-site") && ACCIONES_POR_ENLACE.test(req.path)) req.sinSesionCookie = true;
+  // 1) Página abierta con la clave en la dirección.
+  if (key && req.method === "GET" && esNavegacion(req)) {
+    let valida = false;
+    if (esClaveAdmin(key)) {
+      iniciarSesionAdmin(res);
+      valida = true;
+    } else {
+      for (const s of segmentosDeRuta(req.path)) {
+        const negocio = obtenerNegocio(s);
+        if (negocio && claveNegocioValida(negocio, s, key)) {
+          ponerCookieSesion(res, s, key);
+          valida = true;
+          break;
+        }
+      }
+    }
+    if (valida) {
+      const u = new URL(req.originalUrl, "http://tapin.local");
+      u.searchParams.delete("key");
+      res.setHeader("Cache-Control", "no-store");
+      return res.redirect(303, u.pathname + u.search);
+    }
+    return next();
+  }
+  // 2) Sin clave en la dirección: se usa la sesión guardada.
+  const secretos = [];
+  if (!key && !req.sinSesionCookie) {
+    const cookies = leerCookies(req);
+    for (const s of segmentosDeRuta(req.path)) {
+      const c = cookies[`tapin_sesion_${s}`];
+      if (!c) continue;
+      req.query.key = c;
+      secretos.push(c);
+      // Cookies viejas guardaban la clave misma: se cambian por una sesión.
+      if (!c.startsWith("tok_")) {
+        const negocio = obtenerNegocio(s);
+        if (negocio && claveNegocioValida(negocio, s, c)) ponerCookieSesion(res, s);
+      }
+      break;
+    }
+    if (!secretos.length && adminSesionValida(req)) req.query.key = ADMIN_KEY;
+  }
+  if (adminSesionValida(req)) secretos.push(ADMIN_KEY);
+  // 3) Lo que se envía nunca lleva esas claves.
+  const utiles = secretos.filter((v) => v && v.length >= 6);
+  if (utiles.length) {
+    const enviar = res.send.bind(res);
+    res.send = (x) => enviar(typeof x === "string" ? quitarSecretos(x, utiles) : x);
+    const ubicar = res.location.bind(res);
+    res.location = (u) => ubicar(typeof u === "string" ? quitarSecretos(u, utiles) : u);
+  }
+  next();
+});
 
 // Selector de tema disponible en todas las páginas HTML. Solo cambia la
 // apariencia y recuerda la preferencia en el navegador; no altera datos,
@@ -388,6 +497,17 @@ async function generarConIA(prompt, maxTokens = 300) {
 
 // Clave simple para proteger /stats, /historial y /export (cámbiala por la tuya)
 const ADMIN_KEY = process.env.ADMIN_KEY || "cambia-esta-clave";
+// En Render nunca se arranca con la clave de ejemplo.
+if (process.env.RENDER && !process.env.ADMIN_KEY) {
+  console.error("Falta ADMIN_KEY en Render: Tapin no arranca con la clave de ejemplo.");
+  process.exit(1);
+}
+// Compara con la clave de administrador en tiempo constante.
+function esClaveAdmin(valor) {
+  if (typeof valor !== "string" || !valor) return false;
+  const h = (v) => crypto.createHash("sha256").update(v).digest();
+  return crypto.timingSafeEqual(h(valor), h(ADMIN_KEY));
+}
 
 // Zona horaria de Colombia para mostrar fecha/hora legibles
 // Zonas horarias soportadas por país. Cada negocio guarda cuál le corresponde
@@ -891,7 +1011,8 @@ function guardarTokens(tokens) {
 function generarToken() {
   const chars = "abcdefghijkmnpqrstuvwxyz23456789";
   let t = "";
-  for (let i = 0; i < 24; i++) t += chars[Math.floor(Math.random() * chars.length)];
+  // Azar criptográfico: Math.random se puede predecir.
+  for (let i = 0; i < 24; i++) t += chars[require("crypto").randomInt(chars.length)];
   return t;
 }
 
@@ -939,6 +1060,11 @@ function leerSesionesClientes() {
 function guardarSesionesClientes(sesiones) {
   escribirJsonSeguro(SESIONES_FILE, sesiones);
 }
+// Sesiones y enlaces de acceso se guardan por su huella, nunca tal cual: si
+// alguien copia el archivo o un respaldo, no le sirven para entrar.
+function huellaToken(token) {
+  return "h_" + crypto.createHash("sha256").update(String(token)).digest("hex");
+}
 
 // Hashea la contraseña con scrypt (nativo de Node, no necesita librerías externas
 // como bcrypt). Cada cuenta tiene su propia "sal" aleatoria.
@@ -976,8 +1102,8 @@ function claveNegocioValida(negocio, slug, intento) {
   // o navegación entre sedes) — no es la clave real, es un token aparte.
   if (typeof intento === "string" && intento.startsWith("tok_")) {
     const tokens = leerTokensAccesoNegocio();
-    const entrada = tokens[intento];
-    return !!(entrada && entrada.slug === slug && new Date(entrada.expiraEl) > new Date());
+    const entrada = tokens[huellaToken(intento)];
+    return !!(entrada && !entrada.tipo && entrada.slug === slug && new Date(entrada.expiraEl) > new Date());
   }
   if (negocio.claveAccesoHash && negocio.claveAccesoSalt) {
     // Verificar la clave es lento a propósito (~60 ms). El panel pregunta cada
@@ -1002,6 +1128,37 @@ function claveNegocioValida(negocio, slug, intento) {
     return true;
   }
   return false;
+}
+// Claves equivocadas por negocio (de cualquier conexión). Con 10 en una hora se
+// le avisa al dueño por correo; con 20, ese negocio no acepta claves escritas
+// por 15 minutos (las sesiones ya abiertas siguen funcionando).
+const fallosPorNegocio = new Map();
+function negocioBloqueado(slug) {
+  const f = fallosPorNegocio.get(String(slug));
+  return !!(f && f.n >= 20 && Date.now() - f.ultimo < 15 * 60 * 1000);
+}
+function anotarFalloClave(slug, negocio) {
+  slug = String(slug);
+  const ahora = Date.now();
+  let f = fallosPorNegocio.get(slug);
+  if (!f || ahora - f.desde > 60 * 60 * 1000) f = { n: 0, desde: ahora, avisado: f ? f.avisado : 0 };
+  f.n++;
+  f.ultimo = ahora;
+  fallosPorNegocio.set(slug, f);
+  if (fallosPorNegocio.size > 5000) fallosPorNegocio.clear();
+  if (f.n === 10 && negocio && negocio.email && ahora - (f.avisado || 0) > 6 * 60 * 60 * 1000) {
+    f.avisado = ahora;
+    enviarEmail(
+      negocio.email,
+      `Aviso de seguridad: intentos de entrar a tu panel — ${negocio.nombre || "Tapin"}`,
+      `<div style="font-family:-apple-system,Arial,sans-serif;max-width:480px;">
+        <h2 style="color:#0B3D2C;">Alguien intentó entrar a tu panel</h2>
+        <p>En la última hora hubo <b>10 intentos con una clave equivocada</b> en el panel de <b>${escaparHtml(negocio.nombre || "")}</b>.</p>
+        <p>Si fuiste tú, no pasa nada. Si no fuiste tú, cambia tu clave desde tu panel (Mi negocio → Clave) y no la compartas.</p>
+        <p style="font-size:0.85rem;color:#888;">Por seguridad, si siguen los intentos, el panel deja de aceptar claves por 15 minutos.</p>
+      </div>`
+    ).catch(() => {});
+  }
 }
 // Genera la pareja {hash, salt} para guardar una clave de negocio nueva —
 // se usa al activar una tarjeta, al crear un negocio a mano, o al cambiar
@@ -1031,10 +1188,36 @@ function generarLinkAccesoNegocio(slug, diasValidez = 7) {
     if (new Date(tokens[t].expiraEl).getTime() < ahora) delete tokens[t];
   }
   const token = "tok_" + generarToken();
-  tokens[token] = { slug, expiraEl: new Date(ahora + diasValidez * 24 * 60 * 60 * 1000).toISOString() };
+  tokens[huellaToken(token)] = { slug, expiraEl: new Date(ahora + diasValidez * 24 * 60 * 60 * 1000).toISOString() };
   guardarTokensAccesoNegocio(tokens);
   return token;
 }
+// Al cambiar la clave se cierran todas las sesiones y enlaces de ese negocio.
+function cerrarSesionesNegocio(slug) {
+  const tokens = leerTokensAccesoNegocio();
+  let cambio = false;
+  for (const t in tokens) if (tokens[t].slug === slug && !tokens[t].tipo) { delete tokens[t]; cambio = true; }
+  if (cambio) guardarTokensAccesoNegocio(tokens);
+}
+// Una sola vez: los archivos viejos guardaban los tokens tal cual.
+function pasarTokensAHuella(leer, guardar) {
+  try {
+    const todo = leer();
+    let cambio = false;
+    for (const t of Object.keys(todo)) {
+      if (t.startsWith("h_")) continue;
+      todo[huellaToken(t)] = todo[t];
+      delete todo[t];
+      cambio = true;
+    }
+    if (cambio) guardar(todo);
+  } catch (err) {
+    console.error("[seguridad] no se pudieron pasar los tokens a huella:", err.message);
+  }
+}
+pasarTokensAHuella(leerTokensAccesoNegocio, guardarTokensAccesoNegocio);
+pasarTokensAHuella(leerSesionesClientes, guardarSesionesClientes);
+pasarTokensAHuella(leerTokens, guardarTokens);
 
 // Lee cookies manualmente del header (sin depender de cookie-parser).
 function leerCookies(req) {
@@ -1060,12 +1243,13 @@ function firmaSesionAdmin(valor) {
 function iniciarSesionAdmin(res) {
   const payload = `${Date.now()}.${generarToken()}`;
   const valor = `${payload}.${firmaSesionAdmin(payload)}`;
-  res.setHeader(
+  res.append(
     "Set-Cookie",
     `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(valor)}; Max-Age=${ADMIN_SESSION_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Lax`
   );
 }
 function adminSesionValida(req) {
+  if (req.sinSesionCookie) return false; // enlace trampa desde otro sitio
   const valor = leerCookies(req)[ADMIN_SESSION_COOKIE];
   if (!valor) return false;
   const partes = valor.split(".");
@@ -1085,7 +1269,7 @@ function clienteActual(req) {
   const token = cookies.tapin_sesion;
   if (!token) return null;
   const sesiones = leerSesionesClientes();
-  const clienteId = sesiones[token];
+  const clienteId = sesiones[huellaToken(token)];
   if (!clienteId) return null;
   const clientes = leerClientes();
   return clientes[clienteId] ? { id: clienteId, ...clientes[clienteId] } : null;
@@ -1094,7 +1278,7 @@ function clienteActual(req) {
 function iniciarSesionCliente(res, clienteId, recordar = true) {
   const sesiones = leerSesionesClientes();
   const token = generarToken() + generarToken(); // más largo que los magic links, es persistente
-  sesiones[token] = clienteId;
+  sesiones[huellaToken(token)] = clienteId;
   guardarSesionesClientes(sesiones);
   // Si "recordar" está marcado, la sesión dura 30 días. Si no, es una cookie
   // de sesión normal — se borra sola al cerrar el navegador.
@@ -1107,7 +1291,7 @@ function generarCodigo() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sin 0/O/1/I para evitar confusión
   let codigo = "";
   for (let i = 0; i < 6; i++) {
-    codigo += chars[Math.floor(Math.random() * chars.length)];
+    codigo += chars[crypto.randomInt(chars.length)];
   }
   return codigo;
 }
@@ -1198,17 +1382,20 @@ function leerCookie(req, nombre) {
   }
   return null;
 }
-function ponerCookieSesion(res, slug, clave) {
-  const valor = encodeURIComponent(clave);
-  res.setHeader(
+// La cookie guarda una sesión de 30 días (tok_...), nunca la clave del negocio.
+function ponerCookieSesion(res, slug, token) {
+  const valor = token && String(token).startsWith("tok_") ? String(token) : generarLinkAccesoNegocio(slug, 30);
+  res.append(
     "Set-Cookie",
-    `tapin_sesion_${slug}=${valor}; Max-Age=${60 * 60 * 24 * 30}; Path=/; HttpOnly; Secure; SameSite=Lax`
+    `tapin_sesion_${slug}=${encodeURIComponent(valor)}; Max-Age=${60 * 60 * 24 * 30}; Path=/; HttpOnly; Secure; SameSite=Lax`
   );
+  return valor;
 }
 // Da la clave efectiva a usar: la de la URL si vino, si no la de la cookie de
 // esa sesión — así una vez que entraste una vez con el link completo, las
 // visitas siguientes no necesitan la clave visible en la URL.
 function claveEfectiva(req, slug) {
+  if (req.sinSesionCookie) return req.query.key || null; // enlace trampa desde otro sitio
   return req.query.key || leerCookie(req, `tapin_sesion_${slug}`) || null;
 }
 
@@ -1218,7 +1405,7 @@ function claveEfectiva(req, slug) {
 // pueda entrar directamente con su clave de panel.
 function autorizadoProNegocio(req, negocio, slug) {
   const key = slug ? claveEfectiva(req, slug) : req.query.key;
-  if (key === ADMIN_KEY) return true;
+  if (adminSesionValida(req) || esClaveAdmin(key)) return true;
   if (!tieneClaveConfigurada(negocio)) return false;
   return claveNegocioValida(negocio, slug, key) && esPro(negocio);
 }
@@ -1887,6 +2074,8 @@ app.get("/r/:slug", (req, res) => {
 // Página para crear y editar negocios directamente desde el navegador,
 // sin tener que tocar el código ni redesplegar en Render.
 // Visítalo así: https://tu-dominio.com/editar?key=TU_CLAVE
+// Claves de negocios recién creados, para mostrarlas una vez (solo en memoria).
+const avisosClaveNueva = new Map();
 app.get("/editar", limitarIntentosAdmin, (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.status(401).send("No autorizado. Agrega ?key=TU_CLAVE a la URL.");
@@ -1894,6 +2083,9 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
   // Nunca se copia ?key= de la URL al HTML: solo vale la clave real.
   const key = ADMIN_KEY;
   const todos = todosLosNegocios();
+  const avisoNuevo = avisosClaveNueva.get(String(req.query.aviso || ""));
+  if (avisoNuevo) avisosClaveNueva.delete(String(req.query.aviso));
+  if (avisoNuevo && avisoNuevo.hasta < Date.now()) avisoNuevo.clave = "(ya venció: cámbiala desde Editar)";
 
   const filas = Object.entries(todos)
     .map(([slug, n]) => {
@@ -1936,9 +2128,9 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
 
           <a class="btn-nuevo" href="/editar/nuevo?key=${key}">+ Agregar negocio nuevo</a>
 
-          ${req.query.claveNueva ? `
+          ${avisoNuevo ? `
           <div style="background:${MARCA.verdeClaro};color:${MARCA.verdeOscuro};border-radius:10px;padding:14px 18px;margin-bottom:20px;font-size:0.86rem;">
-            <b>Negocio "${escaparHtml(req.query.slugNuevo)}" creado.</b> Su clave de panel es: <code style="background:#fff;padding:2px 8px;border-radius:6px;">${escaparHtml(req.query.claveNueva)}</code>
+            <b>Negocio "${escaparHtml(avisoNuevo.slug)}" creado.</b> Su clave de panel es: <code style="background:#fff;padding:2px 8px;border-radius:6px;">${escaparHtml(avisoNuevo.clave)}</code>
             — apúntala ahora, no se vuelve a mostrar (queda cifrada de aquí en adelante).
           </div>
           ` : ""}
@@ -2002,7 +2194,10 @@ app.post("/editar/nuevo", limitarIntentosAdmin, (req, res) => {
   guardarCodigos(codigos);
   registrarAuditoriaGlobal("crear_negocio", `Negocio "${nombre}" (${slug}) creado directamente desde /editar/nuevo`, req);
 
-  res.redirect(`/editar?key=${req.query.key}&claveNueva=${encodeURIComponent(claveGenerada)}&slugNuevo=${slug}`);
+  // La clave se muestra una sola vez, sin pasar por la dirección de la página.
+  const aviso = generarToken();
+  avisosClaveNueva.set(aviso, { slug, clave: claveGenerada, hasta: Date.now() + 10 * 60 * 1000 });
+  res.redirect(`/editar?aviso=${aviso}`);
 });
 
 // Editar un negocio dinámico existente (creado por código de activación o desde /editar/nuevo).
@@ -2481,7 +2676,19 @@ app.post("/mi-panel/:slug/tarjeta/:codigo/renombrar", limitarIntentos(20, 15), (
   return volver("renombrada");
 });
 
-app.get("/activar/:codigo", (req, res) => {
+// Nadie puede probar códigos de tarjeta sin parar: 15 códigos inexistentes
+// en 15 minutos y esa conexión queda en pausa. Un código real nunca cuenta.
+const codigosMalosPorIP = new Map();
+function limitarCodigosMalos(req, res, next) {
+  const ahora = Date.now();
+  for (const [ip, f] of codigosMalosPorIP) if (f.hasta < ahora) codigosMalosPorIP.delete(ip);
+  const f = codigosMalosPorIP.get(req.ip);
+  if (f && f.n >= 15) return res.status(429).send("Demasiados códigos que no existen. Espera 15 minutos y revisa el código de tu tarjeta.");
+  const codigo = req.params.codigo || String((req.body && req.body.codigo) || "").trim().toUpperCase();
+  if (!codigo || !leerCodigos()[codigo]) codigosMalosPorIP.set(req.ip, { n: (f ? f.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
+  next();
+}
+app.get("/activar/:codigo", limitarCodigosMalos, (req, res) => {
   const { codigo } = req.params;
   const codigos = leerCodigos();
   const entrada = codigos[codigo];
@@ -2561,8 +2768,8 @@ app.get("/activar/:codigo", (req, res) => {
               <input type="email" name="email" required placeholder="dueno@negocio.com">
 
               <label>Crea la clave de acceso a tu panel</label>
-              <input type="text" name="claveAcceso" required minlength="6"
-                     placeholder="Mínimo 6 caracteres — la vas a necesitar para entrar a tu panel">
+              <input type="text" name="claveAcceso" required minlength="8"
+                     placeholder="Mínimo 8 caracteres — la vas a necesitar para entrar a tu panel">
 
               <label>Departamento</label>
               <select name="departamento" id="sel-departamento" required>
@@ -2667,7 +2874,7 @@ app.get("/activar/:codigo", (req, res) => {
 });
 
 // Procesa la activación: guarda los datos del negocio y marca el código como usado.
-app.post("/activar/:codigo", (req, res) => {
+app.post("/activar/:codigo", limitarCodigosMalos, (req, res) => {
   const { codigo } = req.params;
   const codigos = leerCodigos();
   const entrada = codigos[codigo];
@@ -2686,8 +2893,8 @@ app.post("/activar/:codigo", (req, res) => {
     );
   }
   const claveLimpia = (claveAcceso || "").trim();
-  if (claveLimpia.length < 6) {
-    return res.status(400).send("La clave de acceso debe tener al menos 6 caracteres. Regresa e inténtalo de nuevo.");
+  if (claveLimpia.length < 8) {
+    return res.status(400).send("La clave de acceso debe tener al menos 8 caracteres. Regresa e inténtalo de nuevo.");
   }
   entrada.activado = true;
   entrada.activadoEl = new Date().toISOString();
@@ -3427,8 +3634,13 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
   const claveUsada = adminAutorizado
     ? generarLinkAccesoNegocio(slug, 1)
     : claveEfectiva(req, slug);
+  const escritaAMano = typeof claveUsada === "string" && claveUsada && !claveUsada.startsWith("tok_");
+  if (!adminAutorizado && escritaAMano && negocioBloqueado(slug)) {
+    return res.status(429).send("Por seguridad, este panel está en pausa 15 minutos por muchos intentos con clave equivocada.");
+  }
   const autorizado = adminAutorizado || claveNegocioValida(negocio, slug, claveUsada) ||
     (negocio.claveSoloLectura && claveUsada === negocio.claveSoloLectura);
+  if (!autorizado && escritaAMano) anotarFalloClave(slug, negocio);
   if (!tieneClaveConfigurada(negocio) || !autorizado) {
     return res.status(401).send("No autorizado. Verifica el enlace que te dio Tapin, debe incluir tu clave personal (?key=...).");
   }
@@ -4302,8 +4514,8 @@ app.get("/mi-panel/:slug/clave", (req, res) => {
           <h1 class="titulo-pagina">Cambiar mi clave de acceso</h1>
           <div class="form-card">
             <form method="POST" action="/mi-panel/${slug}/clave?key=${req.query.key}">
-              <label>Nueva clave (mínimo 6 caracteres)</label>
-              <input type="text" name="claveNueva" required minlength="6">
+              <label>Nueva clave (mínimo 8 caracteres)</label>
+              <input type="text" name="claveNueva" required minlength="8">
               <button type="submit">Enviarme la confirmación por correo</button>
             </form>
           </div>
@@ -4327,8 +4539,8 @@ app.post("/mi-panel/:slug/clave", limitarIntentos(6, 15), async (req, res) => {
     return res.status(401).send("No autorizado.");
   }
   const claveNueva = (req.body.claveNueva || "").trim();
-  if (claveNueva.length < 6) {
-    return res.status(400).send("La clave debe tener al menos 6 caracteres.");
+  if (claveNueva.length < 8) {
+    return res.status(400).send("La clave debe tener al menos 8 caracteres.");
   }
   if (!negocio.email) {
     return res.status(400).send("Este negocio no tiene correo registrado — no podemos mandarte la confirmación. Agrega un correo en \"Editar mi negocio\" primero.");
@@ -4342,10 +4554,12 @@ app.post("/mi-panel/:slug/clave", limitarIntentos(6, 15), async (req, res) => {
     if (new Date(tokens[t].expiraEl).getTime() < ahora) delete tokens[t];
   }
   const token = "cclave_" + generarToken();
-  tokens[token] = {
+  const pendiente = hashClaveNegocio(claveNueva); // la clave nueva tampoco se guarda tal cual
+  tokens[huellaToken(token)] = {
     tipo: "cambio-clave",
     slug,
-    claveNuevaPendiente: claveNueva,
+    claveNuevaHash: pendiente.hash,
+    claveNuevaSalt: pendiente.salt,
     expiraEl: new Date(ahora + 30 * 60 * 1000).toISOString(),
   };
   guardarTokensAccesoNegocio(tokens);
@@ -4394,14 +4608,14 @@ app.get("/mi-panel/:slug/clave/confirmar", (req, res) => {
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
 
-  const token = req.query.token || "";
+  const token = String(req.query.token || "");
   const tokens = leerTokensAccesoNegocio();
-  const entrada = tokens[token];
+  const entrada = tokens[huellaToken(token)];
   if (!entrada || entrada.tipo !== "cambio-clave" || entrada.slug !== slug) {
     return res.status(400).send("Este link de confirmación no es válido o ya se usó.");
   }
   if (new Date(entrada.expiraEl).getTime() < Date.now()) {
-    delete tokens[token];
+    delete tokens[huellaToken(token)];
     guardarTokensAccesoNegocio(tokens);
     return res.status(400).send("Este link de confirmación ya expiró — pide el cambio de clave de nuevo desde tu panel.");
   }
@@ -4443,25 +4657,28 @@ app.post("/mi-panel/:slug/clave/confirmar", (req, res) => {
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
 
-  const token = req.body.token || "";
+  const token = String(req.body.token || "");
   const tokens = leerTokensAccesoNegocio();
-  const entrada = tokens[token];
+  const entrada = tokens[huellaToken(token)];
   if (!entrada || entrada.tipo !== "cambio-clave" || entrada.slug !== slug) {
     return res.status(400).send("Este link de confirmación no es válido o ya se usó.");
   }
   if (new Date(entrada.expiraEl).getTime() < Date.now()) {
-    delete tokens[token];
+    delete tokens[huellaToken(token)];
     guardarTokensAccesoNegocio(tokens);
     return res.status(400).send("Este link de confirmación ya expiró — pide el cambio de clave de nuevo desde tu panel.");
   }
 
-  const claveNueva = entrada.claveNuevaPendiente;
-  delete tokens[token];
+  delete tokens[huellaToken(token)];
   guardarTokensAccesoNegocio(tokens);
 
-  const { salt: saltCambio, hash: hashCambio } = hashClaveNegocio(claveNueva);
-  guardarCambiosNegocio(slug, negocio, { claveAccesoHash: hashCambio, claveAccesoSalt: saltCambio, claveAcceso: undefined });
-  ponerCookieSesion(res, slug, claveNueva);
+  // Pedidos viejos (antes de este cambio) guardaban la clave tal cual.
+  const cambio = entrada.claveNuevaHash
+    ? { hash: entrada.claveNuevaHash, salt: entrada.claveNuevaSalt }
+    : hashClaveNegocio(entrada.claveNuevaPendiente || "");
+  guardarCambiosNegocio(slug, negocio, { claveAccesoHash: cambio.hash, claveAccesoSalt: cambio.salt, claveAcceso: undefined });
+  cerrarSesionesNegocio(slug);
+  ponerCookieSesion(res, slug);
   registrarAuditoria(slug, negocio, "Confirmó el cambio de su clave de acceso por correo");
 
   res.send(`
@@ -6034,7 +6251,8 @@ app.get("/respaldo", limitarIntentosAdmin, (req, res) => {
 // Todo lo que hay que guardar para poder reconstruir Tapin. Las comandas ya
 // no están en un solo archivo (una por negocio), pero aquí salen juntas como antes.
 function armarRespaldo() {
-  const archivos = ["data.json", "codigos.json", "clientes.json", "sesiones-clientes.json", "pedidos.json", "tokens.json", "tokens-acceso-negocio.json", "restaurantes.json", "auditoria-global.json"];
+  // Sin sesiones ni enlaces de acceso: un respaldo no debe servir para entrar.
+  const archivos = ["data.json", "codigos.json", "clientes.json", "pedidos.json", "restaurantes.json", "auditoria-global.json"];
   const respaldo = { generadoEl: new Date().toISOString() };
   for (const archivo of archivos) {
     const ruta = path.join(DATA_DIR, archivo);
@@ -6056,13 +6274,15 @@ function armarRespaldo() {
 // pensado para programarlo en cron-job.org una vez a la semana, así el
 // respaldo te llega solo sin que tengas que acordarte de entrar a bajarlo.
 // Visítalo así: https://tu-dominio.com/respaldo-correo?key=TU_CLAVE
+// Seguridad: solo con la clave (no basta la sesión del navegador, así un enlace
+// trampa no puede dispararlo) y solo al correo del administrador en Render.
 app.get("/respaldo-correo", limitarIntentosAdmin, async (req, res) => {
-  if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
+  if (!esClaveAdmin(req.claveEscrita)) {
     return res.status(401).send("No autorizado.");
   }
-  const destino = req.query.a || process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
+  const destino = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
   if (!destino) {
-    return res.status(400).send("Falta a quién mandarlo — agrega &a=tu@correo.com o configura ADMIN_EMAIL/EMAIL_USER en Render.");
+    return res.status(400).send("Falta a quién mandarlo: configura ADMIN_EMAIL en Render.");
   }
   const respaldo = armarRespaldo();
   const contenido = Buffer.from(JSON.stringify(respaldo, null, 2), "utf8");
@@ -6527,10 +6747,18 @@ app.get("/descubre", (req, res) => {
 // entra directo al panel — así el navegador puede guardar la clave como
 // cualquier contraseña normal (el campo es type="password" con
 // autocomplete), en vez de depender de un link mágico por correo.
-app.get("/mi-panel-entrar", limitarIntentos(15, 15), (req, res) => {
-  const entrada = (req.query.slug || "").trim().toLowerCase().replace(/^https?:\/\/[^/]+\//, "").replace(/\/.*$/, "");
-  const key = req.query.key || "";
-  if (!entrada || !key) return res.redirect(302, "/mis-negocios");
+// El formulario manda la clave oculta (POST); el GET queda para enlaces viejos.
+// Al acertar se abre una sesión y se entra al panel sin la clave en la dirección.
+app.all("/mi-panel-entrar", limitarIntentos(15, 15), (req, res) => {
+  if (req.method !== "GET" && req.method !== "POST") return res.status(405).end();
+  const datos = req.method === "POST" ? req.body || {} : req.query;
+  const entrada = String(datos.slug || "").trim().toLowerCase().replace(/^https?:\/\/[^/]+\//, "").replace(/\/.*$/, "");
+  const key = String(datos.key || "");
+  if (!entrada || !key) return res.redirect(303, "/mis-negocios");
+  const entrarA = (slug) => {
+    ponerCookieSesion(res, slug);
+    res.redirect(303, `/mi-panel/${encodeURIComponent(slug)}`);
+  };
 
   // Si lo que escribieron es un correo (en vez del nombre del negocio),
   // buscamos entre TODOS sus negocios cuál abre con esa clave — así no
@@ -6540,17 +6768,29 @@ app.get("/mi-panel-entrar", limitarIntentos(15, 15), (req, res) => {
     const susSlugs = Object.keys(todos).filter(
       (s) => (todos[s].email || "").trim().toLowerCase() === entrada
     );
-    const slugQueAbre = susSlugs.find((s) => claveNegocioValida(todos[s], s, key));
-    if (slugQueAbre) {
-      return res.redirect(302, `/mi-panel/${encodeURIComponent(slugQueAbre)}?key=${encodeURIComponent(key)}`);
-    }
+    const abiertos = susSlugs.filter((s) => !negocioBloqueado(s));
+    if (susSlugs.length && !abiertos.length) return res.redirect(303, "/mis-negocios?error=bloqueado");
+    const slugQueAbre = abiertos.find((s) => claveNegocioValida(todos[s], s, key));
+    if (slugQueAbre) return entrarA(slugQueAbre);
     if (susSlugs.length > 0) {
-      return res.redirect(302, "/mis-negocios?error=clave");
+      for (const s of abiertos) anotarFalloClave(s, todos[s]);
+      return res.redirect(303, "/mis-negocios?error=clave");
     }
-    return res.redirect(302, "/mis-negocios?error=correo");
+    return res.redirect(303, "/mis-negocios?error=correo");
   }
 
-  res.redirect(302, `/mi-panel/${encodeURIComponent(entrada)}?key=${encodeURIComponent(key)}`);
+  // El código puede estar en mayúsculas (CAFE7X) o en minúsculas (cafe-la-esquina).
+  const escrito = String(datos.slug || "").trim().replace(/^https?:\/\/[^/]+\//, "").replace(/\/.*$/, "");
+  const slug = [escrito, entrada, entrada.toUpperCase()].find((s) => s && obtenerNegocio(s));
+  const negocio = slug ? obtenerNegocio(slug) : null;
+  if (negocio && negocioBloqueado(slug)) return res.redirect(303, "/mis-negocios?error=bloqueado");
+  if (negocio && tieneClaveConfigurada(negocio) && claveNegocioValida(negocio, slug, key)) return entrarA(slug);
+  // La clave de solo lectura sigue entrando como antes.
+  if (negocio && negocio.claveSoloLectura && key === negocio.claveSoloLectura) {
+    return res.redirect(303, `/mi-panel/${encodeURIComponent(slug)}?key=${encodeURIComponent(key)}`);
+  }
+  if (negocio) anotarFalloClave(slug, negocio);
+  res.redirect(303, "/mis-negocios?error=negocio");
 });
 
 // ---------- Dashboard de dueños: login mágico por correo, sin contraseña ----------
@@ -6572,6 +6812,10 @@ app.get("/mis-negocios", (req, res) => {
     equipo: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c1.8.6 3 2.4 3.5 5.2"/>'),
     estrella: ic('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>'),
   };
+  const LOGO_G = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.7 6c4.5-4.2 6.9-10.3 6.9-17.7z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.7-6c-2.2 1.5-5 2.3-8.2 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
+  const botonGoogle = (para) => googleListo() ? `
+              <a class="google-login" href="/auth/google?para=${para}">${LOGO_G}<span>Continuar con Google</span></a>
+              <div class="separador"><span>o con tu ${para === "cliente" ? "correo" : "clave"}</span></div>` : "";
   const botonRol = (rol, icono, titulo, detalle, activo) => `
               <button type="button" role="tab" class="rol" data-rol="${rol}" aria-selected="${activo}">
                 <span class="rol-icono">${icono}</span>
@@ -6581,6 +6825,8 @@ app.get("/mis-negocios", (req, res) => {
   const error =
     req.query.error === "clave" ? "Ese correo sí lo tenemos, pero la clave no coincide con ninguno de tus negocios."
     : req.query.error === "correo" ? "No encontramos ningún negocio con ese correo. Revisa que esté bien escrito, o escribe el nombre de tu negocio."
+    : req.query.error === "negocio" ? "El nombre del negocio o la clave no coinciden. Revisa e inténtalo de nuevo."
+    : req.query.error === "bloqueado" ? "Por seguridad, este panel tuvo muchos intentos con clave equivocada y está en pausa 15 minutos. Si olvidaste tu clave, usa \"¿Olvidaste tu clave?\"."
     : "";
 
   res.send(`
@@ -6644,6 +6890,10 @@ app.get("/mis-negocios", (req, res) => {
           .explica{margin:0 0 20px;color:#4F6B5C;font-size:.93rem;line-height:1.5;}
           .nota{margin:14px 0 0;color:#6B8275;font-size:.86rem;line-height:1.5;}
           .enlace{color:${MARCA.verde};font-weight:700;}
+          .google-login{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:14px;border:1.5px solid #D9DED6;border-radius:12px;background:#fff;color:#1f2a24;font-weight:700;font-size:.98rem;text-decoration:none;transition:border-color .15s,box-shadow .15s;}
+          .google-login:hover{border-color:#9DB7A6;box-shadow:0 4px 12px rgba(0,0,0,.06);}
+          .separador{display:flex;align-items:center;gap:12px;margin:18px 0;color:#6B8275;font-size:.82rem;}
+          .separador::before,.separador::after{content:'';flex:1;height:1px;background:#E3E5DD;}
           .check{display:flex;align-items:center;gap:8px;font-weight:500;font-size:.88rem;margin:-6px 0 18px;cursor:pointer;}
           .check input{width:auto;margin:0;}
           .aviso{border-radius:12px;padding:12px 16px;font-size:.9rem;font-weight:600;margin-bottom:20px;}
@@ -6700,6 +6950,7 @@ app.get("/mis-negocios", (req, res) => {
             <section class="panel-rol" data-panel="cliente" hidden>
               <h3>Mi cuenta</h3>
               <p class="explica">Guarda tus restaurantes favoritos y tu historial de reseñas. Para ver el menú, pedir y pagar en la mesa no necesitas cuenta.</p>
+              ${botonGoogle("cliente")}
               <form method="POST" action="/cliente/login">
                 <label for="correo-cliente">Correo</label>
                 <input type="email" id="correo-cliente" name="email" required autocomplete="email" placeholder="tu@correo.com">
@@ -6741,7 +6992,8 @@ app.get("/mis-negocios", (req, res) => {
             <section class="panel-rol" data-panel="dueno">
             <h3>Panel del negocio</h3>
             <p class="explica">Pedidos, mesas, menú, equipo, cobros, ventas y reseñas.</p>
-            <form method="GET" action="/mi-panel-entrar">
+            ${botonGoogle("dueno")}
+            <form method="POST" action="/mi-panel-entrar">
               <label for="negocio">Nombre de tu negocio o tu correo</label>
               <input type="text" id="negocio" name="slug" required autocomplete="username" placeholder="Ej: cafe-la-esquina">
               <label for="clave-negocio">Clave</label>
@@ -6802,7 +7054,7 @@ app.get("/mis-negocios", (req, res) => {
 
 // Valida el código antes de mandarlo a /activar/:codigo, para dar un mensaje
 // claro si lo escribieron mal en vez de un 404 genérico.
-app.post("/mis-negocios/ir-a-codigo", (req, res) => {
+app.post("/mis-negocios/ir-a-codigo", limitarCodigosMalos, (req, res) => {
   const codigo = (req.body.codigo || "").trim().toUpperCase();
   const codigos = leerCodigos();
   if (!codigo || !codigos[codigo]) {
@@ -6814,7 +7066,10 @@ app.post("/mis-negocios/ir-a-codigo", (req, res) => {
   res.redirect(`/activar/${codigo}`);
 });
 
-app.post("/mis-negocios/solicitar", async (req, res) => {
+// Pocas solicitudes por conexión, y un solo correo por dueño cada 10 minutos:
+// así nadie puede llenarle el correo a un restaurante.
+const ultimoEnlacePorCorreo = new Map();
+app.post("/mis-negocios/solicitar", limitarIntentos(5, 15), async (req, res) => {
   const email = (req.body.email || "").trim().toLowerCase();
   if (!email) return res.status(400).send("Falta el correo.");
 
@@ -6838,7 +7093,7 @@ app.post("/mis-negocios/solicitar", async (req, res) => {
     }
 
     const token = generarToken();
-    tokens[token] = { email, creado: new Date().toISOString() };
+    tokens[huellaToken(token)] = { email, creado: new Date().toISOString() };
     guardarTokens(tokens);
 
     const link = `${req.protocol}://${req.get("host")}/mis-negocios/${token}`;
@@ -6982,8 +7237,8 @@ app.get("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
           <div class="form-card">
             <form method="POST" action="/restablecer-clave/${slug}">
               <input type="hidden" name="token" value="${escaparHtml(req.query.token)}">
-              <label>Nueva clave (mínimo 6 caracteres)</label>
-              <input type="password" name="claveNueva" required minlength="6" autocomplete="new-password">
+              <label>Nueva clave (mínimo 8 caracteres)</label>
+              <input type="password" name="claveNueva" required minlength="8" autocomplete="new-password">
               <button type="submit">Guardar y entrar a mi panel</button>
             </form>
           </div>
@@ -7001,21 +7256,22 @@ app.post("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
     return res.status(401).send("Este link no es válido o ya expiró. Pide uno nuevo en /mis-negocios.");
   }
   const claveNueva = (req.body.claveNueva || "").trim();
-  if (claveNueva.length < 6) {
-    return res.status(400).send("La clave debe tener al menos 6 caracteres.");
+  if (claveNueva.length < 8) {
+    return res.status(400).send("La clave debe tener al menos 8 caracteres.");
   }
 
   const { salt, hash } = hashClaveNegocio(claveNueva);
   guardarCambiosNegocio(slug, negocio, { claveAccesoHash: hash, claveAccesoSalt: salt, claveAcceso: undefined });
-  ponerCookieSesion(res, slug, claveNueva);
+  cerrarSesionesNegocio(slug); // el enlace de "olvidé mi clave" deja de servir
+  ponerCookieSesion(res, slug);
   registrarAuditoria(slug, negocio, "Restableció su clave desde el link de \"olvidé mi clave\"");
 
-  res.redirect(302, `/mi-panel/${slug}?key=${encodeURIComponent(claveNueva)}`);
+  res.redirect(302, `/mi-panel/${encodeURIComponent(slug)}`);
 });
 
 app.get("/mis-negocios/:token", (req, res) => {
   const tokens = leerTokens();
-  const entrada = tokens[req.params.token];
+  const entrada = tokens[huellaToken(req.params.token)];
   if (!entrada) {
     return res.status(401).send("Este link no es válido o ya expiró. Solicita uno nuevo en /mis-negocios.");
   }
@@ -7024,7 +7280,7 @@ app.get("/mis-negocios/:token", (req, res) => {
   const VEINTICUATRO_HORAS_MS = 24 * 60 * 60 * 1000;
   const antiguedad = Date.now() - new Date(entrada.creado).getTime();
   if (antiguedad > VEINTICUATRO_HORAS_MS) {
-    delete tokens[req.params.token];
+    delete tokens[huellaToken(req.params.token)];
     guardarTokens(tokens);
     return res.status(401).send(
       `Este link expiró (los links de acceso duran 24 horas por seguridad). ` +
@@ -7033,6 +7289,134 @@ app.get("/mis-negocios/:token", (req, res) => {
   }
 
   res.send(renderizarPaginaNegocios(entrada.email));
+});
+
+// ---------- Entrar con Google (dueños y clientes) ----------
+// Usa el cliente OAuth "Aplicación web" que el dueño de Tapin ya creó en Google
+// Cloud: variables GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en Render, con estas
+// direcciones de regreso autorizadas:
+//   https://tapincol.com/auth/google/callback
+//   https://tapin.page/auth/google/callback
+// Sin las dos variables el botón no aparece.
+const LOGIN_GOOGLE = {
+  id: process.env.GOOGLE_CLIENT_ID || "",
+  secreto: process.env.GOOGLE_CLIENT_SECRET || "",
+};
+const googleListo = () => !!(LOGIN_GOOGLE.id && LOGIN_GOOGLE.secreto);
+const DOMINIOS_GOOGLE = ["tapincol.com", "tapin.page"];
+// La dirección de regreso debe ser una de las registradas en Google; nunca se
+// arma con un Host cualquiera que mande el navegador.
+function volverGoogle(req) {
+  const host = String(req.get("host") || "").toLowerCase();
+  let base;
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)) base = `http://${host}`;
+  else if (DOMINIOS_GOOGLE.includes(host)) base = `https://${host}`;
+  else base = process.env.TAPIN_URL || "https://tapincol.com";
+  return base.replace(/\/+$/, "") + "/auth/google/callback";
+}
+const COOKIE_GOOGLE = "tapin_google";
+const b64url = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+app.get("/auth/google", (req, res) => {
+  if (!googleListo()) return res.redirect(302, "/mis-negocios");
+  const para = req.query.para === "cliente" ? "cliente" : "dueno";
+  const estado = b64url(crypto.randomBytes(24));
+  const verificador = b64url(crypto.randomBytes(32));
+  const reto = b64url(crypto.createHash("sha256").update(verificador).digest());
+  const seguro = req.secure ? " Secure;" : "";
+  res.setHeader("Set-Cookie", `${COOKIE_GOOGLE}=${estado}.${para}.${verificador}; HttpOnly;${seguro} Path=/auth/google; Max-Age=600; SameSite=Lax`);
+  const p = new URLSearchParams({
+    client_id: LOGIN_GOOGLE.id,
+    redirect_uri: volverGoogle(req),
+    response_type: "code",
+    scope: "openid email profile",
+    state: estado,
+    code_challenge: reto,
+    code_challenge_method: "S256",
+    prompt: "select_account",
+  });
+  res.redirect(302, "https://accounts.google.com/o/oauth2/v2/auth?" + p.toString());
+});
+
+function paginaErrorGoogle(res, titulo, texto, volver = "/mis-negocios") {
+  res.status(400).send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${titulo} — Tapin</title></head>
+  <body style="margin:0;font-family:'DM Sans','Segoe UI',Arial,sans-serif;background:#FBF6E9;color:#12291D;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;">
+  <div style="background:#fff;border:1px solid #E3E5DD;border-radius:18px;padding:32px 28px;max-width:420px;">
+  <h1 style="font-size:1.3rem;margin:0 0 10px;color:#0D3B26;">${titulo}</h1><p style="color:#4F6B5C;line-height:1.55;margin:0 0 20px;">${texto}</p>
+  <a href="${volver}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:13px 20px;border-radius:12px;font-weight:700;">Volver a Entrar</a></div></body></html>`);
+}
+
+// Enlace de la versión anterior (/auth/google/iniciar?tipo=cliente|negocio).
+app.get("/auth/google/iniciar", (req, res) =>
+  res.redirect(302, "/auth/google?para=" + (req.query.tipo === "cliente" ? "cliente" : "dueno")));
+
+app.get("/auth/google/callback", limitarIntentos(20, 15), async (req, res) => {
+  const galleta = (leerCookies(req)[COOKIE_GOOGLE] || "").split(".");
+  const seguro = req.secure ? " Secure;" : "";
+  res.setHeader("Set-Cookie", `${COOKIE_GOOGLE}=; HttpOnly;${seguro} Path=/auth/google; Max-Age=0; SameSite=Lax`);
+  const [estado, para, verificador] = galleta;
+  const volverA = para === "cliente" ? "/mis-negocios#cliente" : "/mis-negocios";
+  if (!googleListo()) return res.redirect(302, "/mis-negocios");
+  if (req.query.error) return res.redirect(302, volverA); // la persona canceló en Google
+  const code = String(req.query.code || "");
+  if (!estado || !verificador || !code || typeof req.query.state !== "string" ||
+      req.query.state.length !== estado.length ||
+      !crypto.timingSafeEqual(Buffer.from(req.query.state), Buffer.from(estado))) {
+    return paginaErrorGoogle(res, "No pudimos confirmar tu entrada", "Pasó mucho tiempo o se abrió en otra pestaña. Vuelve a tocar «Continuar con Google».", volverA);
+  }
+
+  let datos;
+  try {
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code, client_id: LOGIN_GOOGLE.id, client_secret: LOGIN_GOOGLE.secreto,
+        redirect_uri: volverGoogle(req), grant_type: "authorization_code", code_verifier: verificador,
+      }).toString(),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error("token " + r.status);
+    const cuerpo = await r.json();
+    // El id_token llega directo de Google por HTTPS, así que basta revisar sus datos.
+    datos = JSON.parse(Buffer.from(String(cuerpo.id_token || "").split(".")[1] || "", "base64url").toString("utf8"));
+  } catch (e) {
+    console.error("Entrar con Google falló:", e.message);
+    return paginaErrorGoogle(res, "Google no respondió", "Intenta de nuevo en un momento, o entra con tu clave.", volverA);
+  }
+  const ahora = Math.floor(Date.now() / 1000);
+  const valido = datos && datos.aud === LOGIN_GOOGLE.id &&
+    ["https://accounts.google.com", "accounts.google.com"].includes(datos.iss) &&
+    Number(datos.exp) > ahora && datos.email_verified === true && typeof datos.email === "string";
+  if (!valido) {
+    return paginaErrorGoogle(res, "No pudimos confirmar tu cuenta de Google", "Tu correo de Google debe estar verificado. Intenta con otra cuenta o entra con tu clave.", volverA);
+  }
+  const email = datos.email.trim().toLowerCase();
+
+  if (para === "cliente") {
+    const clientes = leerClientes();
+    let id = Object.keys(clientes).find((k) => (clientes[k].email || "") === email);
+    if (!id) {
+      id = generarToken();
+      clientes[id] = {
+        nombre: String(datos.name || email.split("@")[0]).slice(0, 80),
+        email, salt: null, hash: null, google: true,
+        favoritos: [], historial: [], creado: new Date().toISOString(),
+      };
+      guardarClientes(clientes);
+    }
+    iniciarSesionCliente(res, id, true);
+    res.append("Set-Cookie", `${COOKIE_GOOGLE}=; HttpOnly;${seguro} Path=/auth/google; Max-Age=0; SameSite=Lax`);
+    return res.redirect(302, "/cuenta");
+  }
+
+  const todos = todosLosNegocios();
+  const tiene = Object.keys(todos).some((s) => (todos[s].email || "").trim().toLowerCase() === email);
+  if (!tiene) {
+    return paginaErrorGoogle(res, "No encontramos tu negocio",
+      `Ningún negocio de Tapin está registrado con <b>${email.replace(/[<>&"]/g, "")}</b>. Entra con el nombre de tu negocio y tu clave, o escríbenos para cambiar el correo del negocio.`);
+  }
+  res.send(renderizarPaginaNegocios(email));
 });
 
 // ---------- Páginas de cliente: registro / login / cuenta ----------
@@ -7105,7 +7489,7 @@ app.get("/cliente", (req, res) => {
               <input type="text" name="nombre" required placeholder="Tu nombre">
               <input type="email" name="email" required placeholder="Correo electrónico">
               <div class="campo-clave">
-                <input type="password" id="clave-registro" name="password" required minlength="6" placeholder="Contraseña (mínimo 6 caracteres)">
+                <input type="password" id="clave-registro" name="password" required minlength="8" placeholder="Contraseña (mínimo 8 caracteres)">
                 <button type="button" class="ver-clave" id="boton-clave-registro" onclick="alternarClave('clave-registro')">${ICONO_OJO_ABIERTO}</button>
               </div>
               <button type="submit">Crear cuenta</button>
@@ -7137,7 +7521,7 @@ app.post("/cliente/registro", limitarIntentos(10, 15), (req, res) => {
   const nombre = (req.body.nombre || "").trim();
   const email = (req.body.email || "").trim().toLowerCase();
   const password = req.body.password || "";
-  if (!nombre || !email || password.length < 6) {
+  if (!nombre || !email || password.length < 8) {
     return res.redirect("/cliente?error=faltan");
   }
 
@@ -7180,7 +7564,7 @@ app.get("/cliente/salir", (req, res) => {
   const cookies = leerCookies(req);
   if (cookies.tapin_sesion) {
     const sesiones = leerSesionesClientes();
-    delete sesiones[cookies.tapin_sesion];
+    delete sesiones[huellaToken(cookies.tapin_sesion)];
     guardarSesionesClientes(sesiones);
   }
   res.setHeader("Set-Cookie", "tapin_sesion=; HttpOnly; Secure; Path=/; Max-Age=0");
@@ -8107,7 +8491,7 @@ app.get("/admin", (req, res) => {
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 34)}</div>
           <h1>Acceso de administrador</h1>
           ${error ? `<div class="error">Clave incorrecta.</div>` : ""}
-          <form method="GET" action="/admin/entrar">
+          <form method="POST" action="/admin/entrar">
             <div class="campo-clave">
               <input type="password" id="clave-admin" name="key" required placeholder="Clave de administrador">
               <button type="button" class="ver-clave" id="boton-clave-admin" onclick="alternarClave('clave-admin')">${ICONO_OJO_ABIERTO}</button>
@@ -8133,7 +8517,14 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
   if (!adminSesionValida(req) && req.query.key !== ADMIN_KEY) {
     return res.redirect("/admin?error=1");
   }
-  res.redirect(`/stats?key=${encodeURIComponent(req.query.key)}`);
+  res.redirect("/stats");
+});
+// El formulario manda la clave oculta (POST), no en la dirección.
+app.post("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
+  if (!esClaveAdmin(req.body && req.body.key)) return res.redirect(303, "/admin?error=1");
+  iniciarSesionAdmin(res);
+  registrarAuditoriaGlobal("entrar_admin", "Entró al panel de administrador", req);
+  res.redirect(303, "/stats");
 });
 
 // ---------- Flujo de compra: pedido → pago con Wompi → confirmación ----------
@@ -9457,6 +9848,7 @@ const pedidosRestaurante = require("./restaurante")(app, {
   DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
   generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
+  anotarFalloClave, negocioBloqueado,
 });
 
 // Debe ir DESPUÉS de todas las rutas — Express solo la usa cuando algo
