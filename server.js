@@ -10043,11 +10043,17 @@ app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
     telefono: limpio(req.body.telefono, 20),
     ciudad: limpio(req.body.ciudad, 60),
   };
-  const listo = () => res.send(paginaRegistro("Revisa tu correo", `
+  // Solo en el servicio de pruebas (que no manda correos): el enlace se
+  // muestra en pantalla. En el sitio real nunca, porque cualquiera podría
+  // registrarse con un correo ajeno.
+  const enPantalla = (link) => (process.env.TAPIN_SOLO_PRUEBAS === "si" && link
+    ? `<p class="nota" style="margin-top:16px;"><b>Solo en pruebas</b> (aquí no se mandan correos): <a href="${escaparHtml(link)}">abrir el enlace del correo</a></p>` : "");
+  const listo = (link) => res.send(paginaRegistro("Revisa tu correo", `
     <div class="reg" style="text-align:center;">
       <h1 class="titulo-pagina">Revisa tu correo</h1>
       <p>Te mandamos un enlace a <b>${escaparHtml(v.email)}</b> para confirmar y entrar a tu panel.</p>
       <p class="nota">El enlace sirve por 24 horas. Si no lo ves, busca en "Spam" o "Promociones".</p>
+      ${enPantalla(link)}
     </div>`));
 
   // Los robots llenan el campo escondido: se les responde igual, sin crear nada.
@@ -10082,7 +10088,7 @@ app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
       <p style="font-size:0.8rem;color:#888;">El enlace sirve por 24 horas. Si no pediste esto, ignora este correo.</p>
     </div>`
   ).catch((err) => console.error("[registro] no se pudo mandar el correo:", err.message));
-  listo();
+  listo(`/registro/confirmar/${token}`);
 });
 
 // El GET solo muestra un botón: algunos correos abren los enlaces solos para

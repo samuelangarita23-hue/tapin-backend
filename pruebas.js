@@ -29,6 +29,11 @@ const PERMITIDAS = [
   /^\/mis-negocios$/, // página "Entrar" (¿Quién eres?)
   /^\/equipo(\/pruebas(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
+  // Prueba gratis: registro, el panel del restaurante recién creado (pide su
+  // propia sesión) y la página de la tarjeta (aquí no hay Wompi: no cobra).
+  /^\/registro(\/confirmar\/[a-z0-9]+)?$/,
+  /^\/mi-panel\/[a-z0-9]+\/restaurante(\/[a-z0-9/-]+)?$/,
+  /^\/suscripcion\/[a-z0-9]+$/,
   /^\/foto-menu\/pruebas\/[a-z0-9_-]+\.jpg$/,
   // Librerías del lector de menús sin IA (lista cerrada dentro de lector-local.js).
   /^\/lector-local\/[a-z0-9_./-]+$/,
