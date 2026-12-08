@@ -69,6 +69,9 @@ module.exports = function montarRestaurante(app, deps) {
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
     generarLinkAccesoNegocio, limitarIntentos,
   } = deps;
+  // Avisos y pausa por claves equivocadas (si server.js los entrega).
+  const anotarFalloClave = deps.anotarFalloClave || (() => {});
+  const negocioBloqueado = deps.negocioBloqueado || (() => false);
   // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
   const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
   const ESTILO_SIDEBAR_NEGOCIO = deps.ESTILO_SIDEBAR_NEGOCIO || "";
@@ -370,8 +373,9 @@ module.exports = function montarRestaurante(app, deps) {
   // Si no hay PAGOS_CLAVE en Render, Tapin crea una al azar la primera vez y la
   // guarda en el disco (DATA_DIR/clave-pagos.key). Nadie tiene que escribirla.
   // No va en /respaldo: un respaldo descargado no sirve para abrir los secretos.
-  // Ojo: si después se pone PAGOS_CLAVE en Render, o se borra este archivo, los
-  // restaurantes tendrán que volver a conectar su cuenta.
+  // Si después se pone PAGOS_CLAVE en Render, las cuentas se pasan solas a esa
+  // llave al arrancar (ver pasarLlaveDePagosARender) y este archivo se borra.
+  // Si se borra este archivo SIN poner PAGOS_CLAVE, hay que reconectar.
   const ARCHIVO_CLAVE_PAGOS = path.join(DATA_DIR, "clave-pagos.key");
   function claveDePagos() {
     if (process.env.PAGOS_CLAVE) {
@@ -399,6 +403,53 @@ module.exports = function montarRestaurante(app, deps) {
     }
   }
   const CLAVE_PAGOS = claveDePagos();
+  // Traspaso: si ya existe PAGOS_CLAVE en Render y todavía está la llave vieja
+  // en el disco, las cuentas conectadas se vuelven a cifrar con la de Render y
+  // la del disco se borra. Así un robo del disco no basta para abrirlas.
+  const CAMPOS_CIFRADOS = {
+    wompi: ["integridad", "eventos"], bold: ["llave"], placetopay: ["secreto"], payu: ["apiKey"],
+    openpay: ["llave"], redeban: ["llave"], mercadopago: ["acceso", "renovacion"],
+  };
+  function abrirCon(clave, slug, valor) {
+    const b = Buffer.from(valor, "base64");
+    const des = crypto.createDecipheriv("aes-256-gcm", clave, b.subarray(0, 12), { authTagLength: 16 });
+    des.setAAD(Buffer.from(slug));
+    des.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([des.update(b.subarray(28)), des.final()]).toString("utf8");
+  }
+  function pasarLlaveDePagosARender() {
+    if (!process.env.PAGOS_CLAVE || !CLAVE_PAGOS || SOLO_PRUEBAS || !fs.existsSync(ARCHIVO_CLAVE_PAGOS)) return;
+    try {
+      const guardada = fs.readFileSync(ARCHIVO_CLAVE_PAGOS, "utf8").trim();
+      if (!/^[0-9a-f]{64}$/.test(guardada)) return console.error("[pagos] clave-pagos.key dañada: no se hizo el traspaso.");
+      const vieja = crypto.createHash("sha256").update(guardada).digest();
+      const todos = todosRestaurantes();
+      let pasados = 0, perdidos = 0;
+      for (const slug of Object.keys(todos)) {
+        const rest = copia(todos[slug]);
+        let cambio = false;
+        for (const [sistema, campos] of Object.entries(CAMPOS_CIFRADOS)) {
+          const x = rest[sistema];
+          if (!x || typeof x !== "object") continue;
+          for (const campo of campos) {
+            if (typeof x[campo] !== "string" || !x[campo]) continue;
+            try { abrirCon(CLAVE_PAGOS, slug, x[campo]); continue; } catch { /* aún con la llave vieja */ }
+            try {
+              x[campo] = cifrar(slug, abrirCon(vieja, slug, x[campo]));
+              cambio = true;
+              pasados++;
+            } catch { perdidos++; }
+          }
+        }
+        if (cambio) guardarRestaurante(slug, rest);
+      }
+      fs.unlinkSync(ARCHIVO_CLAVE_PAGOS);
+      console.log(`[pagos] llave de pagos pasada a Render: ${pasados} datos cifrados de nuevo${perdidos ? `, ${perdidos} ya estaban dañados` : ""}.`);
+    } catch (err) {
+      console.error("[pagos] no se pudo hacer el traspaso de la llave de pagos:", err.message);
+    }
+  }
+  pasarLlaveDePagosARender();
   // El slug va autenticado: un secreto copiado a otro negocio no se puede abrir.
   function cifrar(slug, valor) {
     const iv = crypto.randomBytes(12);
@@ -2017,9 +2068,14 @@ module.exports = function montarRestaurante(app, deps) {
     let clave = claveEfectiva(req, slug);
     if (typeof clave !== "string") clave = "";
     const esAdmin = adminSesionValida(req);
+    const escritaAMano = clave && !clave.startsWith("tok_");
+    if (!esAdmin && escritaAMano && negocioBloqueado(slug)) {
+      return paginaMensaje(res, 429, "Panel en pausa", "Por seguridad, hubo muchos intentos con clave equivocada. Espera 15 minutos.");
+    }
     const valida = clave && tieneClaveConfigurada(negocio) && claveNegocioValida(negocio, slug, clave);
     if (!valida && !esAdmin) {
       if (clave) fallosPorIP.set(req.ip, { n: (fallos ? fallos.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
+      if (escritaAMano) anotarFalloClave(slug, negocio);
       return paginaMensaje(res, 401, "No autorizado", "Entra primero a tu panel de Tapin.");
     }
     if (!valida) clave = generarLinkAccesoNegocio(slug, 1);
