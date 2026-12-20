@@ -18,6 +18,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { montarCarga, CODIGO_CAMARA, ESTILO_CAMARA } = require("./inventario-cargar"); // lista, factura del proveedor y escáner
 
 const MAX_MOVIMIENTOS = 500;
 const MAX_RECIBIDAS = 3000; // ventas del programa de caja que se recuerdan para no repetirlas
@@ -308,7 +309,9 @@ function montar(app, alm, d) {
     res.send(pagina(`Caja — ${nombreDe(slug)}`, `
       .content{max-width:1180px;padding:18px 16px 60px;}
       .c-dos{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start;}
-      .c-buscar{font-size:1.15rem;min-height:54px;margin:0 0 12px;}
+      .c-escanear{display:flex;gap:8px;margin:0 0 12px;}
+      .c-buscar{font-size:1.15rem;min-height:54px;margin:0;flex:1;min-width:0;}
+      .c-escanear .r-btn{margin:0;white-space:nowrap;}${ESTILO_CAMARA}
       .c-lista{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;}
       .c-prod{font:inherit;text-align:left;background:var(--r-caja);color:var(--r-texto);border:1px solid var(--r-borde);border-radius:12px;padding:12px;min-height:92px;cursor:pointer;display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere;}
       .c-prod:hover{border-color:${MARCA.verde};}
@@ -340,7 +343,7 @@ function montar(app, alm, d) {
         <p class="r-suave">Registra aquí lo que se vende en el mostrador. Los pedidos hechos desde el celular ya están descontados: no los pases por aquí.</p>
         <div class="c-dos">
           <section aria-label="Productos">
-            <input class="r-campo c-buscar" id="c-buscar" autocomplete="off" maxlength="80" placeholder="Pasa el código de barras o escribe el nombre" aria-label="Código de barras o nombre del producto">
+            <div class="c-escanear"><input class="r-campo c-buscar" id="c-buscar" autocomplete="off" maxlength="80" placeholder="Pasa el código de barras o escribe el nombre" aria-label="Código de barras o nombre del producto"><button type="button" class="r-btn claro" id="c-camara">Cámara</button></div>
             <div class="c-lista" id="c-lista"></div>
             <p class="r-suave" id="c-mas" hidden></p>
           </section>
@@ -357,7 +360,7 @@ function montar(app, alm, d) {
         </div>
         <section class="r-caja" style="margin-top:18px;" aria-label="Últimas ventas"><b>Últimas ventas en caja</b><div id="c-ventas"></div></section>
       </main>
-      <script>(${clienteCaja.toString()})(${jsonScript({ base, clave, ...cajaDe(slug) })});</script>`));
+      <script>${CODIGO_CAMARA}(${clienteCaja.toString()})(${jsonScript({ base, clave, ...cajaDe(slug) })});</script>`));
   }
 
   app.get("/cocina/:slug/caja", (req, res) => {
@@ -482,6 +485,7 @@ function montar(app, alm, d) {
     if (typeof x.stock !== "number") x.stock = 0;
     alm.mover(inv, { id: p.id, nombre: p.nombre, delta: redondo(n - x.stock), motivo, quien });
   }
+  montarCarga(app, alm, { ...d, texto, cantidadValida, tiene, redondo, contar, conInventario });
 
   // Instrucciones públicas para el proveedor del programa. No traen datos de nadie.
   app.get("/conectar-inventario", (req, res) => {
@@ -650,7 +654,7 @@ function montar(app, alm, d) {
         <div class="r-caja">
           <p><b>Al activarlo:</b></p>
           <ul><li>Cada pedido desde el celular descuenta lo que se llevaron.</li>
-            <li>Lo que vendes en el mostrador se registra en la caja de Tapin, a mano o con lector de código de barras.</li>
+            <li>Lo que vendes en el mostrador se registra en la caja de Tapin, a mano, con lector de código de barras o con la cámara del celular.</li>
             <li>Cuando algo se acaba, sale “Agotado” y nadie más lo puede pedir.</li>
             <li>Ves en una lista lo que falta comprar.</li></ul>
           <p class="r-suave">Solo se controla lo que tú cuentes. Lo demás se sigue vendiendo como siempre.</p>
@@ -692,7 +696,7 @@ function montar(app, alm, d) {
     [l.length - sinContar, "productos contados"],
     [sinContar, "sin contar"],
   ], "Cifras del inventario")}
-        <p><a class="r-btn" style="text-decoration:none;" href="${url("/caja")}">Abrir la caja</a></p>
+        <p class="i-acciones"><a class="r-btn" href="${url("/caja")}">Abrir la caja</a><a class="r-btn claro" href="${url("/inventario/cargar")}">Cargar productos</a><a class="r-btn claro" href="${url("/inventario/cargar")}&amp;ver=factura">Llegó mercancía</a></p>
         ${inv.desconocidos.length ? `<div class="r-error" role="alert">Tu programa de caja vendió códigos que no están en Tapin: ${e(inv.desconocidos.join(", "))}. Escríbelos abajo en su producto y corrige cuántos quedan.
           <form method="POST" action="${url("/inventario/desconocidos")}" style="margin-top:8px;"><button type="submit" class="r-btn claro">Ya los revisé</button></form></div>` : ""}
         <h3 class="p-sub">Lo que falta</h3>
@@ -711,7 +715,7 @@ function montar(app, alm, d) {
           <p class="r-suave" id="i-nada" hidden>Ningún producto coincide.</p>
           <div class="r-error" id="i-error" role="alert" hidden></div>
           <div class="i-guardar"><button type="submit" class="r-btn" id="i-guardar" disabled>Guardar inventario</button><span class="r-suave" id="i-cuenta" role="status">Sin cambios</span></div>
-        </form>` : `<div class="r-caja"><p>Primero agrega tus productos en <a href="#menu">Menú</a>.</p></div>`}
+        </form>` : `<div class="r-caja"><p>Todavía no tienes productos. Súbelos de una vez desde tu Excel o escaneándolos: <a href="${url("/inventario/cargar")}">Cargar productos</a>. También puedes agregarlos uno a uno en <a href="#menu">Menú</a>.</p></div>`}
         <details class="r-caja"><summary><b>Entradas y salidas</b></summary>
           ${inv.movimientos.length ? `<ul class="i-falta">${inv.movimientos.slice(0, 40).map((m) => `<li><span>${e(m.nombre)}<small>${e(fecha(m.cuando))}, ${e(m.motivo)}${m.quien ? `, ${e(m.quien)}` : ""}</small></span><b>${m.delta > 0 ? "+" : "−"}${num(Math.abs(m.delta))}<small>quedan ${num(m.queda)}</small></b></li>`).join("")}</ul>`
     : `<p class="r-suave">Aquí verás cada venta, devolución, conteo y entrada de mercancía.</p>`}
@@ -735,6 +739,8 @@ function montar(app, alm, d) {
       .i-fila{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.7fr);gap:4px 10px;border-top:1px solid var(--r-borde);padding:12px 0 4px;}
       .i-nombre{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;overflow-wrap:anywhere;}
       .i-nombre small{flex:1 1 100%;color:var(--r-suave);}
+      .i-acciones{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 6px;}
+      .i-acciones .r-btn{text-decoration:none;margin:0;}
       .i-cada{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;}
       .i-cada .r-campo{width:76px;margin:0 4px;text-align:center;}
       .i-fila label span{font-size:.8rem;color:var(--r-suave);}
@@ -926,18 +932,25 @@ function clienteCaja(D) {
 
   $("c-buscar").oninput = pintarLista;
   // El lector de códigos escribe el número y "oprime" Enter.
+  // Devuelve lo que pasó, para mostrarlo también sobre la cámara.
+  function pasar() {
+    const q = $("c-buscar").value.trim();
+    if (!q || enviando) return "";
+    const l = encontrados();
+    const p = D.productos.find((x) => x.codigos.some((c) => c.toLowerCase() === q.toLowerCase())) || (l.length === 1 && !/^\d{6,}$/.test(q) ? l[0] : null);
+    if (p) { sumar(p); $("c-buscar").value = ""; pintarLista(); return p.nombre + ": " + venta.get(p.id) + " en la venta."; }
+    aviso("");
+    const m = l.length ? "Hay varios productos parecidos. Toca el que es." : "No encontramos “" + q + "”. Si es un código nuevo, agrégalo en Inventario, en Cargar productos.";
+    error(m);
+    $("c-buscar").select();
+    return m;
+  }
   $("c-buscar").onkeydown = (ev) => {
     if (ev.key !== "Enter") return;
     ev.preventDefault();
-    const q = $("c-buscar").value.trim();
-    if (!q || enviando) return;
-    const l = encontrados();
-    const p = D.productos.find((x) => x.codigos.some((c) => c.toLowerCase() === q.toLowerCase())) || (l.length === 1 && !/^\d{6,}$/.test(q) ? l[0] : null);
-    if (p) { sumar(p); $("c-buscar").value = ""; pintarLista(); return; }
-    aviso("");
-    error(l.length ? "Hay varios productos parecidos. Toca el que es." : "No encontramos “" + q + "”. Si es un código nuevo, escríbelo en Inventario.");
-    $("c-buscar").select();
+    pasar();
   };
+  $("c-camara").onclick = () => abrirCamara((c) => { $("c-buscar").value = c; return pasar(); });
   $("c-vaciar").onclick = () => { if (!enviando) { venta.clear(); intento = ""; error(""); pintarVenta(); $("c-buscar").focus(); } };
   $("c-registrar").onclick = async () => {
     if (enviando || !venta.size) return;

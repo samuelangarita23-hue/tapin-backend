@@ -2734,6 +2734,7 @@ module.exports = function montarRestaurante(app, deps) {
   const panelInventario = modInventario.montar(app, inventario, {
     leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
     exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
+    datosProducto, MAX_PRODUCTOS,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
   });
   app.get(rutaPanel, exigirDueno, (req, res) => {
