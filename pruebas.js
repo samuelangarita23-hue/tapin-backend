@@ -42,6 +42,9 @@ const PERMITIDAS = [
   /^\/conectar\/mercadopago\/volver$/,
   /^\/webhook\/wompi\/restaurante\/pruebas$/,
   /^\/webhook\/redeban\/restaurante\/pruebas$/,
+  // Conexión con el programa de facturación del negocio (pide su clave).
+  /^\/conectar-facturacion$/,
+  /^\/api\/facturacion\/v1\/ventas(\/[a-f0-9]+\/(factura|error|anulacion))?$/,
 ];
 
 function comprobarEntorno(env) {

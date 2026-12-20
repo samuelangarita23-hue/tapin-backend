@@ -330,6 +330,17 @@ app.use((req, res, next) => {
 // Selector de tema disponible en todas las páginas HTML. Solo cambia la
 // apariencia y recuerda la preferencia en el navegador; no altera datos,
 // sesiones, rutas ni la lógica de negocio.
+// Celular de la portada: un ejemplo por tipo de negocio (los mismos de /demo-menu).
+const EJEMPLOS_PORTADA = [
+  ["tienda", "Tienda", "Minimercado de ejemplo", "Pide y recoge", [["Arroz 1 kg", 5200], ["Aceite 900 ml", 12900], ["Leche entera 1 L", 4800]]],
+  ["restaurante", "Restaurante", "Café de ejemplo", "Mesa 1", [["Capuchino", 8500], ["Limonada de coco", 11000], ["Sándwich de pollo", 18500]]],
+  ["hotel", "Hotel", "Hotel de ejemplo", "Habitación 204", [["Desayuno americano", 28000], ["Club sándwich", 32000], ["Kit de aseo", 15000]]],
+  ["servicios", "Peluquería", "Barbería de ejemplo", "Silla 2", [["Corte clásico", 25000], ["Corte y barba", 38000], ["Perfilado de barba", 15000]]],
+  ["bar", "Bar", "Bar de ejemplo", "Mesa 4", [["Cerveza artesanal", 14000], ["Mojito", 24000], ["Picada para dos", 38000]]],
+  ["otro", "Otro negocio", "Negocio de ejemplo", "Punto 1", [["Producto 1", 10000], ["Producto 2", 15000], ["Servicio 1", 30000]]],
+];
+const pesosPortada = (n) => "$" + n.toLocaleString("es-CO");
+
 const CONTROL_TEMA_GLOBAL = `
   <style>
     #tapin-theme-toggle{position:fixed;right:16px;bottom:16px;z-index:99999;width:48px;height:48px;border:1px solid rgba(255,255,255,.45);border-radius:50%;padding:0;background:#0d432b;color:#fff;font:700 21px/1 'Segoe UI Emoji','Segoe UI',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;display:flex;align-items:center;justify-content:center;}
@@ -3727,6 +3738,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               ${sub("menu", "Menú")}
               ${sub("mesas", "Mesas y QR")}
               ${sub("pagos", "Cobros")}
+              ${sub("facturacion", "Facturación")}
               ${sub("cocina", "Equipo")}
               ${sub("atencion", "Atención")}
               <div class="sb-grupo">Reseñas</div>` : ""}
@@ -3927,14 +3939,14 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
               </div>
             </div>` : ""}
             <a href="${enlacePedidos}" class="pedidos-boton">Abrir mi panel de pedidos →</a>
-          </div>` : !soloLectura && /restaur|caf|bar|panad|comida|heladeri|pizz|pasteler|reposter|bebida|cocina/i.test(String(negocio.categoria || "").normalize("NFD").replace(/[̀-ͯ]/g, "")) ? `
+          </div>` : !soloLectura ? `
           <div class="seccion" id="pedidos">
             <div class="chart-card pedidos-promo">
               <div>
-                <div class="card-titulo" style="margin:0 0 4px;">Nuevo: menú y pedidos desde la mesa</div>
-                <div class="suave" style="font-size:0.84rem;">Tus clientes ven el menú en el celular, piden a la cocina y pagan directo a tu cuenta. Aquí verías tus ventas, lo más vendido y tus horas pico.</div>
+                <div class="card-titulo" style="margin:0 0 4px;">Nuevo: menú o catálogo y pedidos desde el celular</div>
+                <div class="suave" style="font-size:0.84rem;">Tus clientes ven lo que vendes en su celular, piden y te pagan directo a ti. Aquí verías tus ventas, lo más vendido y tus horas pico.</div>
               </div>
-              <a href="https://wa.me/573003489609?text=${encodeURIComponent(`Hola, quiero activar menú y pedidos en Tapin para ${negocio.nombre}`)}" target="_blank" rel="noopener noreferrer" class="pedidos-boton">Quiero activarlo</a>
+              <a href="https://wa.me/573003489609?text=${encodeURIComponent(`Hola, quiero activar el catálogo y los pedidos en Tapin para ${negocio.nombre}`)}" target="_blank" rel="noopener noreferrer" class="pedidos-boton">Quiero activarlo</a>
             </div>
           </div>` : "";
 
@@ -8196,18 +8208,18 @@ app.get("/", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Tapin — Reseñas de Google, menús y pedidos con un toque</title>
-        <meta name="description" content="Tapin ayuda a los negocios en Colombia a conseguir más reseñas en Google y, en restaurantes y cafeterías, a mostrar su menú y recibir pedidos desde la mesa.">
+        <title>Tapin — Pedidos desde el celular para cualquier negocio</title>
+        <meta name="description" content="Tapin ayuda a restaurantes, tiendas, hoteles, peluquerías y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
         <meta name="google-site-verification" content="H7LUjIzom1urhBIS-T8yWBsUl1T2-o6NBbVAiEZf-Nw" />
         <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d432b'/%3E%3Ctext x='32' y='46' text-anchor='middle' font-family='Arial,sans-serif' font-size='42' font-weight='700' fill='%23fbf6e9'%3ET%3C/text%3E%3C/svg%3E">
-        <meta property="og:title" content="Tapin — Reseñas de Google, menús y pedidos con un toque">
-        <meta property="og:description" content="Tapin ayuda a los negocios en Colombia a conseguir más reseñas en Google y, en restaurantes y cafeterías, a mostrar su menú y recibir pedidos desde la mesa.">
+        <meta property="og:title" content="Tapin — Pedidos desde el celular para cualquier negocio">
+        <meta property="og:description" content="Tapin ayuda a restaurantes, tiendas, hoteles, peluquerías y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
         <meta property="og:type" content="website">
         <meta property="og:url" content="https://tapincol.com">
         <meta property="og:locale" content="es_CO">
         <meta name="twitter:card" content="summary">
-        <meta name="twitter:title" content="Tapin — Reseñas de Google, menús y pedidos con un toque">
-        <meta name="twitter:description" content="Reseñas de Google, menús digitales y pedidos desde la mesa para tu negocio.">
+        <meta name="twitter:title" content="Tapin — Pedidos desde el celular para cualquier negocio">
+        <meta name="twitter:description" content="Muestra tu menú o catálogo, recibe pedidos desde el celular y consigue más reseñas en Google.">
         <link rel="canonical" href="https://tapincol.com">
         <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
         <style>
@@ -8248,18 +8260,39 @@ app.get("/", (req, res) => {
           .tarjeta-texto{font-size:0.68rem;color:${MARCA.textoSuave};text-align:center;line-height:1.3;margin-bottom:10px;}
           .tarjeta-mano{width:26px;height:26px;opacity:0.75;}
           .tarjeta-menu{animation-delay:-2.2s;}
-          .tarjeta-wrap:has(.hero-placa){height:auto;margin:22px auto 0;}
-          .hero-soporte{position:relative;perspective:900px;display:flex;flex-direction:column;align-items:center;}
-          .soporte-acrilico{position:relative;z-index:2;padding:7px;border-radius:16px;background:linear-gradient(135deg,rgba(255,255,255,.38),rgba(255,255,255,.08) 40%,rgba(255,255,255,.18));box-shadow:inset 0 0 0 1px rgba(255,255,255,.45),0 24px 44px rgba(0,0,0,.35);transform-origin:50% 100%;animation:girarPlaca 7s ease-in-out infinite;}
-          .soporte-acrilico::after{content:'';position:absolute;inset:0;border-radius:16px;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.22) 45%,transparent 58%);background-size:250% 100%;animation:brilloPlaca 7s ease-in-out infinite;pointer-events:none;}
-          .hero-placa{display:block;width:205px;height:auto;border-radius:11px;}
-          .soporte-base{position:relative;z-index:1;width:250px;height:16px;margin-top:-6px;border-radius:5px;background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.14));box-shadow:inset 0 0 0 1px rgba(255,255,255,.4);transform:perspective(300px) rotateX(48deg);}
-          .soporte-sombra{width:270px;height:18px;margin-top:4px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.45),transparent 70%);animation:sombraPlaca 7s ease-in-out infinite;}
-          @keyframes girarPlaca{0%,100%{transform:rotateY(-14deg) rotateX(2deg);}50%{transform:rotateY(14deg) rotateX(2deg);}}
-          @keyframes brilloPlaca{0%,100%{background-position:100% 0;}50%{background-position:0 0;}}
-          @keyframes sombraPlaca{0%,100%{transform:translateX(-8px);}50%{transform:translateX(8px);}}
-          @media (prefers-reduced-motion: reduce){.soporte-acrilico,.soporte-acrilico::after,.soporte-sombra{animation:none;}}
-          @media (max-width:700px){.hero-placa{width:175px;}.soporte-base{width:215px;}.soporte-sombra{width:230px;}}
+          .inicio{position:relative;z-index:1;max-width:1120px;margin:0 auto;display:grid;grid-template-columns:1.1fr .9fr;gap:56px;align-items:center;text-align:left;}
+          .inicio .hero-kicker{font-size:.9rem;}
+          .inicio h1{font-size:clamp(2.3rem,4.4vw,3.6rem);margin:16px 0 18px;line-height:1.08;}
+          .inicio p{margin:0;}
+          .inicio .hero-cta-row{justify-content:flex-start;}
+          .inicio .hero-entrar{margin-top:20px;}
+          .inicio-demo{min-width:0;}
+          .rubros-titulo{font-weight:700;font-size:1.08rem;margin-bottom:12px;text-align:center;}
+          .rubros{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-bottom:20px;}
+          .rubro{font:inherit;font-size:1rem;font-weight:600;min-height:44px;padding:9px 16px;border-radius:999px;border:1.5px solid rgba(255,255,255,.55);background:transparent;color:#fff;cursor:pointer;}
+          .rubro:hover{background:rgba(255,255,255,.14);}
+          .rubro[aria-pressed="true"]{background:#fff;border-color:#fff;color:#062e1e;}
+          .rubro:focus-visible,.celular-boton:focus-visible{outline:3px solid #f3d576;outline-offset:3px;}
+          .celular{max-width:330px;margin:0 auto;background:#fffefd;color:#062e1e;border:9px solid #04190f;border-radius:34px;overflow:hidden;box-shadow:0 26px 50px rgba(0,0,0,.35);}
+          .celular[hidden]{display:none;}
+          .celular-cabeza{background:#146542;color:#fff;padding:20px 20px 16px;display:flex;flex-direction:column;gap:2px;}
+          .celular-cabeza b{font-size:1.2rem;}
+          .celular-cabeza span{font-size:1rem;color:#e3efe8;}
+          .celular-item{display:flex;justify-content:space-between;gap:14px;padding:17px 20px;border-bottom:1px solid #e6e4d8;font-size:1.05rem;}
+          .celular-item b{white-space:nowrap;}
+          .celular-boton{display:block;margin:18px;padding:15px;border-radius:14px;background:#e8a623;color:#062e1e;text-align:center;text-decoration:none;font-weight:700;font-size:1.02rem;}
+          @media(max-width:860px){.inicio{grid-template-columns:1fr;gap:44px;text-align:center;}.inicio p{margin:0 auto;}.inicio .hero-cta-row{justify-content:center;}}
+          html.tapin-dark body[data-tapin-page="principal"] :is(.celular-item,.celular-item *,.celular-boton,.rubro[aria-pressed="true"]){color:#062e1e!important;}
+          html.tapin-dark body[data-tapin-page="principal"] .site-entrar{color:#fff!important;border-color:#cfe3d8!important;}
+          #donde,#como-funciona,#precios,#preguntas{scroll-margin-top:90px;}
+          @media(max-width:860px){.hero{padding:40px 20px 48px;}.inicio{gap:32px;}.inicio .hero-cta-row{margin-top:22px;}.inicio .hero-cta-alt,.inicio .hero-entrar,.kicker-pais{display:none;}}
+          #donde{padding:68px 40px;border-radius:34px;margin-bottom:76px;background:rgba(232,239,230,.62);border:1px solid rgba(202,218,202,.8);}
+          html.tapin-dark body[data-tapin-page="principal"] #donde{background:rgba(8,43,29,.72)!important;border:1px solid #416c55!important;}
+          .donde-placa{display:grid;grid-template-columns:150px 1fr;gap:26px;align-items:center;max-width:680px;margin:34px auto 0;}
+          .donde-placa img{width:100%;height:auto;border-radius:12px;display:block;}
+          .donde-placa h3{font-size:1.2rem;margin:0 0 6px;}
+          .donde-placa p{margin:0;font-size:1.04rem;line-height:1.6;color:var(--muted);}
+          @media(max-width:760px){#donde{padding:46px 20px;border-radius:24px;margin-bottom:48px;}.donde-placa{grid-template-columns:96px 1fr;gap:18px;}}
           .tarjeta-menu-titulo{font-family:'Playfair Display',Georgia,serif;font-size:1.5rem;font-weight:700;color:${MARCA.verdeOscuro};margin:18px 0 8px;}
           .tarjeta-menu-linea{width:100%;display:flex;justify-content:space-between;font-size:.72rem;color:${MARCA.texto};padding:4px 0;border-bottom:1px solid ${MARCA.borde};}
           .tarjeta-menu .tarjeta-texto{margin:12px 0 0;}
@@ -8347,6 +8380,17 @@ app.get("/", (req, res) => {
           @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
           .empezar .perfiles{grid-template-columns:1fr;max-width:520px;margin:0 auto;}
           @media(max-width:760px){.empezar .perfiles{grid-template-columns:1fr;}}
+          #negocios{scroll-margin-top:90px;}
+          .negocios{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:30px 0;}
+          .negocio{display:flex;flex-direction:column;background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:22px;color:var(--ink);text-decoration:none;}
+          .negocio:hover{border-color:currentColor;}
+          .negocio:focus-visible{outline:3px solid #e8a623;outline-offset:2px;}
+          .negocio-icono{font-size:1.7rem;line-height:1;}
+          .negocio h3{font-size:1.2rem;line-height:1.25;margin:12px 0 6px;color:var(--ink);}
+          .negocio p{font-size:1rem;line-height:1.5;color:var(--muted);margin:0 0 14px;}
+          .negocio b{margin-top:auto;font-size:1rem;}
+          @media(max-width:900px){.negocios{grid-template-columns:repeat(2,1fr);}}
+          @media(max-width:560px){.negocios{grid-template-columns:1fr;gap:12px;}}
           .ya-uso{text-align:center;font-size:1rem;line-height:1.9;margin:22px 0 0;color:var(--muted,#5b6b62);}
           .ya-uso a{color:inherit;font-weight:700;}
           .para-mesas{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:14px 16px;border-radius:14px;background:rgba(201,151,47,.12);font-size:1rem;}
@@ -8452,22 +8496,38 @@ app.get("/", (req, res) => {
         </header>
 
         <div class="hero">
-          <div class="hero-kicker">HECHO EN COLOMBIA · PARA RESTAURANTES Y CAFETERÍAS</div>
-          <h1>Menú, pedidos y reseñas en Google, con un toque.</h1>
-          <p>Tu cliente toca la placa de la mesa o escanea el código QR. Ve el menú y pide desde su celular. Al terminar, te deja una reseña en Google.</p>
-          <div class="hero-cta-row">
-            <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
-            <a class="hero-cta-alt" href="/demo-menu">Ver un menú de ejemplo</a>
-          </div>
-          <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios" style="white-space:nowrap">Entra a tu panel&nbsp;→</a></p>
-          <div class="tarjeta-wrap">
-            <div class="hero-soporte">
-              <div class="soporte-acrilico"><img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734"></div>
-              <div class="soporte-base"></div>
-              <div class="soporte-sombra"></div>
+          <div class="inicio">
+            <div class="inicio-texto">
+              <div class="hero-kicker">PARA CUALQUIER NEGOCIO<span class="kicker-pais"> · HECHO EN COLOMBIA</span></div>
+              <h1>Tengas el negocio que tengas, recibe pedidos desde el celular.</h1>
+              <p>Tus clientes ven lo que vendes, piden y te pagan directo a ti. Al terminar, los invitamos a dejarte una reseña en Google.</p>
+              <div class="hero-cta-row">
+                <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
+                <a class="hero-cta-alt" href="#como-funciona">Cómo funciona</a>
+              </div>
+              <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios" style="white-space:nowrap">Entra a tu panel&nbsp;→</a></p>
+            </div>
+            <div class="inicio-demo">
+              <div class="rubros-titulo" id="rubros-titulo">Elige tu negocio y mira cómo se ve</div>
+              <div class="rubros" role="group" aria-labelledby="rubros-titulo">
+                ${EJEMPLOS_PORTADA.map(([tipo, nombre], i) => `<button type="button" class="rubro" data-rubro="${tipo}" aria-pressed="${i === 0}">${nombre}</button>`).join("")}
+              </div>
+              ${EJEMPLOS_PORTADA.map(([tipo, , negocio, lugar, productos], i) => `<div class="celular" data-celular="${tipo}"${i ? " hidden" : ""}>
+                <div class="celular-cabeza"><b>${negocio}</b><span>${lugar}</span></div>
+                ${productos.map(([producto, precio]) => `<div class="celular-item"><span>${producto}</span><b>${pesosPortada(precio)}</b></div>`).join("")}
+                <a class="celular-boton" href="/demo-menu?tipo=${tipo}">Hacer un pedido de prueba</a>
+              </div>`).join("")}
             </div>
           </div>
         </div>
+        <script>
+          document.querySelectorAll("[data-rubro]").forEach(function (boton) {
+            boton.addEventListener("click", function () {
+              document.querySelectorAll("[data-rubro]").forEach(function (b) { b.setAttribute("aria-pressed", String(b === boton)); });
+              document.querySelectorAll("[data-celular]").forEach(function (c) { c.hidden = c.dataset.celular !== boton.dataset.rubro; });
+            });
+          });
+        </script>
 
         <div class="contenido">
           <div class="stats-strip">
@@ -8477,36 +8537,52 @@ app.get("/", (req, res) => {
           </div>
 
           <div class="empezar" id="empezar">
-            <div class="perfiles">
-              <div class="perfil perfil-1">
-                <div class="perfil-icono" aria-hidden="true">✦</div>
-                <h3>Tengo restaurante o cafetería</h3>
-                <p>Tus clientes ven el menú y piden desde la mesa. Los pedidos llegan solos a la cocina. Pruébalo 30 días gratis, sin tarjeta.</p>
-                <div class="perfil-botones">
-                  <a class="perfil-btn principal" href="/registro">Probar 30 días gratis</a>
-                  <a class="perfil-btn" href="/demo-menu">Ver un menú de ejemplo</a>
-                </div>
+            <div id="negocios">
+              <div class="seccion-titulo">¿Qué negocio tienes?</div>
+              <div class="seccion-sub">Tapin se adapta a cómo atiendes y usa las palabras de tu negocio.</div>
+              <div class="negocios">
+              <a class="negocio" href="/demo-menu?tipo=restaurante"><span class="negocio-icono" aria-hidden="true">🍽️</span><h3>Restaurantes y cafeterías</h3><p>Piden desde la mesa y el pedido llega a la cocina.</p><b>Ver ejemplo →</b></a>
+              <a class="negocio" href="/demo-menu?tipo=bar"><span class="negocio-icono" aria-hidden="true">🍹</span><h3>Bares y discotecas</h3><p>Piden otra ronda sin hacer fila ni buscar al mesero.</p><b>Ver ejemplo →</b></a>
+              <a class="negocio" href="/demo-menu?tipo=hotel"><span class="negocio-icono" aria-hidden="true">🛎️</span><h3>Hoteles y hostales</h3><p>Piden desde la habitación, sin llamar a recepción.</p><b>Ver ejemplo →</b></a>
+              <a class="negocio" href="/demo-menu?tipo=tienda"><span class="negocio-icono" aria-hidden="true">🛒</span><h3>Tiendas, minimercados y droguerías</h3><p>Ven el catálogo, piden y pasan a recoger.</p><b>Ver ejemplo →</b></a>
+              <a class="negocio" href="/demo-menu?tipo=servicios"><span class="negocio-icono" aria-hidden="true">💈</span><h3>Peluquerías, barberías y spas</h3><p>Ven los servicios con su precio y los piden al llegar.</p><b>Ver ejemplo →</b></a>
+              <a class="negocio" href="/demo-menu?tipo=otro"><span class="negocio-icono" aria-hidden="true">✨</span><h3>Otro negocio</h3><p>Si vendes productos o servicios, muéstralos y recibe pedidos.</p><b>Ver ejemplo →</b></a>
               </div>
+              <div class="hero-cta-row" style="justify-content:center;"><a class="hero-cta-main" href="/registro">Probar 30 días gratis</a></div>
             </div>
-            <p class="ya-uso">¿Ya usas Tapin? Entra como: <a href="/mis-negocios">Dueño</a> · <a href="/mis-negocios#cocina">Cocina o caja</a> · <a href="/mis-negocios#mesero">Mesero</a> · <a href="/mis-negocios#cliente">Cliente</a></p>
+            <p class="ya-uso">¿Ya usas Tapin? Entra como: <a href="/mis-negocios">Dueño</a> · <a href="/mis-negocios#cocina">Preparación o caja</a> · <a href="/mis-negocios#mesero">Quien atiende</a> · <a href="/mis-negocios#cliente">Cliente</a></p>
           </div>
 
           <div id="como-funciona">
             <div class="seccion-titulo">Así funciona</div>
             <div class="seccion-sub">Tres pasos para tu cliente. Nadie instala nada.</div>
             <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>Abre el menú</h3><p>Toca la placa de su mesa o escanea el código QR con la cámara.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>Pide</h3><p>El pedido llega a la cocina con su número y el de la mesa.</p></div>
+              <div class="paso"><div class="paso-num">1</div><h3>Abre tu menú o catálogo</h3><p>Escanea tu código QR con la cámara o abre el enlace que le envías.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide</h3><p>El pedido te llega con su número y el lugar donde está el cliente.</p></div>
               <div class="paso"><div class="paso-num">3</div><h3>Te califica en Google</h3><p>Al terminar, Tapin lo invita a dejarte una reseña con un solo toque.</p></div>
+            </div>
+          </div>
+
+          <div id="donde">
+            <div class="seccion-titulo">Pon tu código donde está tu cliente</div>
+            <div class="seccion-sub">El sistema es el mismo. Solo cambia el lugar donde lo encuentran.</div>
+            <div class="pasos">
+              <div class="paso"><h3>Donde se sientan</h3><p>En la mesa, la barra, la habitación o la silla de la peluquería.</p></div>
+              <div class="paso"><h3>Donde compran</h3><p>En el mostrador, la vitrina, las canastas o las bolsas.</p></div>
+              <div class="paso"><h3>Donde te escriben</h3><p>Envía tu enlace por WhatsApp o ponlo en tu perfil de Instagram.</p></div>
+            </div>
+            <div class="donde-placa">
+              <img src="${FOTO_PLACA_PLANA}" alt="Placa Tapin para la mesa de un restaurante, con código QR" width="560" height="734" loading="lazy">
+              <div><h3>¿Tienes mesas o mostrador?</h3><p>La placa Tapin es opcional. Se abre acercando el celular o con la cámara. Cuesta $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una. Si ya tienes tus QR, los conectamos sin costo.</p></div>
             </div>
           </div>
 
           <div id="menus">
             <h3 class="menus-opciones">Elige cómo usarlo. Todo está incluido.</h3>
             <div class="pasos">
-              <div class="paso"><h3>Solo menú</h3><p>Para empezar: tus clientes ven la carta en su celular.</p></div>
-              <div class="paso"><h3>Pedir y recoger</h3><p>Para cafeterías y comida rápida: piden y recogen en la barra.</p></div>
-              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>En la hora pico, tu mismo equipo atiende más mesas.</p></div>
+              <div class="paso"><h3>Solo mostrar</h3><p>Para empezar: tus clientes ven tus productos y precios en su celular.</p></div>
+              <div class="paso"><h3>Pedir y recoger</h3><p>Para tiendas, cafeterías y comida rápida: piden y recogen cuando está listo.</p></div>
+              <div class="paso"><h3>Pedir y recibir en su lugar</h3><p>Para restaurantes, bares y hoteles: se lo llevas a la mesa o a la habitación.</p></div>
             </div>
             <div class="hero-cta-row">
               <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
@@ -8519,22 +8595,17 @@ app.get("/", (req, res) => {
             <div class="seccion-sub">Un solo plan, todo incluido. Sin comisiones por pedido.</div>
             <div class="planes">
               <div class="plan pro" style="max-width:460px;margin:0 auto;">
-                <div class="plan-nombre">Restaurantes y cafeterías · Todo incluido</div>
+                <div class="plan-nombre">Para cualquier negocio · Todo incluido</div>
                 <div class="plan-precio">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> /mes</span></div>
                 <ul>
-                  <li><span class="check">✓</span> Menú con QR por mesa, o usa tu QR actual</li>
-                  <li><span class="check">✓</span> Pedidos para recoger o en la mesa</li>
-                  <li><span class="check">✓</span> Pantalla para la cocina, todas tus mesas a la vista y avisos a los meseros</li>
+                  <li><span class="check">✓</span> Menú o catálogo con tus códigos QR, o usa tu QR actual</li>
+                  <li><span class="check">✓</span> Pedidos para recoger o para llevar a la mesa o habitación</li>
+                  <li><span class="check">✓</span> Pantalla para quien prepara y avisos para quien atiende</li>
                   <li><span class="check">✓</span> El cliente te paga directo a ti: $0 de comisión</li>
-                  <li><span class="check">✓</span> Te montamos el menú desde fotos o PDF</li>
+                  <li><span class="check">✓</span> Te montamos el menú o catálogo desde fotos o PDF</li>
                   <li><span class="check">✓</span> Al terminar, invita al cliente a dejar su reseña en Google</li>
                 </ul>
-                <div class="para-mesas">
-                  ${FOTO_PLACA ? `<img src="${FOTO_PLACA}" alt="Placa de mesa Tapin con código QR y zona NFC para acercar el celular" loading="lazy" width="1024" height="1280">` : ""}
-                  <b>Placas para tus mesas (opcional)</b>
-                  <span>Se leen acercando el celular o con la cámara · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
-                  <span class="para-mesas-nota">¿Ya tienes tus QR? Los conectamos a Tapin sin costo.</span>
-                </div>
+                <p class="plan-nota">Son unos $${(Math.round(PRECIO_RESTAURANTE_COP / 30 / 100) * 100).toLocaleString("es-CO")} al día. Pagas lo mismo aunque vendas más. Las placas son opcionales y se compran aparte.</p>
                 <a class="cta" style="margin-top:20px;" href="/registro">Probar 30 días gratis</a>
                 <p class="plan-nota"><b>Sin tarjeta de crédito para empezar.</b><br>Plan mensual: sin permanencia, cancelas cuando quieras.<br>Plan anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")}. Pagas 10 meses y usas 12. Puedes pagarlo hasta en 3 cuotas.<br>Si cancelas el anual antes de terminar las cuotas, pagas solo los meses que usaste, a precio mensual, menos lo que ya pagaste.</p>
               </div>
@@ -8545,24 +8616,28 @@ app.get("/", (req, res) => {
             <div class="seccion-titulo">Preguntas frecuentes</div>
             <div class="faq-list">
               <details class="faq-item">
+                <summary>¿Sirve para mi negocio?</summary>
+                <p>Sí, si vendes productos o servicios con precio. Al registrarte eliges tu tipo de negocio y Tapin cambia las palabras: en un hotel dice "habitación" y en una tienda, "catálogo". Todavía no maneja citas ni inventario.</p>
+              </details>
+              <details class="faq-item">
                 <summary>¿Cobran comisión por cada pedido?</summary>
                 <p>No. Tus clientes te pagan directamente a ti, en tu caja o en tu propia cuenta de pagos. Tapin no recibe ni retiene tu dinero.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Cómo paga el cliente?</summary>
-                <p>Tú eliges si paga al pedir o al final, como en cualquier restaurante. Al final puede pagarle al mesero o, si conectas tu cuenta de pagos, pagar desde su celular. Si son varios, pueden dividir la cuenta y cada uno paga su parte.</p>
+                <p>Tú eliges si paga al pedir o al final. Al final puede pagarle a tu equipo o, si conectas tu cuenta de pagos, pagar desde su celular. Si son varios, pueden dividir la cuenta y cada uno paga su parte.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Hay contrato de permanencia?</summary>
                 <p>No. El plan mensual se puede cancelar en cualquier momento.</p>
               </details>
               <details class="faq-item">
-                <summary>Ya tengo un QR con mi menú. ¿Puedo seguir usándolo?</summary>
+                <summary>Ya tengo un código QR. ¿Puedo seguir usándolo?</summary>
                 <p>En la mayoría de los casos, sí. Si tu QR permite cambiar el enlace, lo conectamos a Tapin sin necesidad de imprimirlo de nuevo.</p>
               </details>
               <details class="faq-item">
-                <summary>¿Quién se encarga de montar el menú?</summary>
-                <p>Nosotros. Envíanos fotos o el PDF de tu carta y lo dejamos listo. Después puedes cambiar precios y productos desde tu panel.</p>
+                <summary>¿Quién monta el menú o catálogo?</summary>
+                <p>Nosotros. Envíanos fotos o el PDF de tu menú o lista de precios y lo dejamos listo. Después puedes cambiar precios y productos desde tu panel.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Necesito comprar equipos o instalar algo?</summary>
@@ -8574,7 +8649,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Funciona con todos los celulares?</summary>
-                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, abren el menú con solo acercarlos a la placa. Y cualquier celular con cámara puede escanear el código QR.</p>
+                <p>Sirve en cualquier celular con cámara e internet: escanean el código QR o abren tu enlace. Si usas la placa, la mayoría de celulares actuales, incluidos los iPhone, también la abren con solo acercarse.</p>
               </details>
             </div>
           </div>
@@ -9968,7 +10043,7 @@ app.get("/privacidad", (req, res) => {
           <ul>
             <li><b>De los negocios:</b> nombre del negocio, correo electrónico, dirección, categoría, enlace de reseñas de Google, y datos de facturación procesados por nuestro proveedor de pagos (Wompi).</li>
             <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario o hacer un pedido.</li>
-            <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador).</li>
+            <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador). Si pides factura a tu nombre, también guardamos tu documento, nombre y correo: los usan el negocio y su programa de facturación para hacerla, y Tapin los borra a los 30 días de cerrado el pedido.</li>
             <li><b>De usuarios registrados (clientes con cuenta):</b> nombre, correo, y contraseña (guardada de forma cifrada, nunca en texto plano).</li>
           </ul>
 
@@ -10088,6 +10163,10 @@ process.on("uncaughtException", (err) => avisarErrorCritico("uncaughtException",
 process.on("unhandledRejection", (err) => avisarErrorCritico("unhandledRejection", err));
 
 // ---------- Prueba gratis de 30 días (registro sin WhatsApp) ----------
+const TIPOS_NEGOCIO = require("./vocabulario").TIPOS;
+const esTipoNegocio = (x) => Object.prototype.hasOwnProperty.call(TIPOS_NEGOCIO, x);
+// Categoría del panel de reseñas (esa lista es más corta que la de tipos).
+const CATEGORIA_DE_TIPO = { restaurante: "restaurante", bar: "restaurante", tienda: "tienda", servicios: "peluqueria" };
 // 1. El dueño llena /registro. 2. Le llega un correo para confirmar (así nadie
 // crea negocios con correos ajenos ni llena Tapin de negocios falsos).
 // 3. Al confirmar se crea su restaurante con 30 días gratis y entra directo a
@@ -10132,7 +10211,7 @@ function paginaRegistro(titulo, cuerpo) {
     <style>${ESTILO_BASE}
       .reg{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:460px;margin:0 auto;box-shadow:0 8px 24px rgba(11,61,44,0.06);}
       .reg label{font-size:0.85rem;font-weight:600;color:${MARCA.textoSuave};display:block;margin:14px 0 6px;}
-      .reg input{width:100%;box-sizing:border-box;padding:12px 13px;border:1px solid ${MARCA.borde};border-radius:9px;font-size:1rem;font-family:inherit;}
+      .reg input,.reg select{width:100%;box-sizing:border-box;background:#fff;color:#1c2b22;padding:12px 13px;border:1px solid ${MARCA.borde};border-radius:9px;font-size:1rem;font-family:inherit;}
       .reg button,.reg .boton{display:block;text-align:center;text-decoration:none;margin-top:22px;width:100%;box-sizing:border-box;background:${MARCA.verdeOscuro};color:#fff;border:none;border-radius:9px;padding:14px;font-size:1rem;font-weight:700;cursor:pointer;}
       .reg .nota{font-size:0.82rem;color:${MARCA.textoSuave};}
       .reg .error{background:#fdecea;color:#a83a2b;border-radius:9px;padding:10px 12px;font-size:0.88rem;}
@@ -10146,12 +10225,17 @@ function formularioRegistro(error, v = {}) {
   const e = escaparHtml;
   return paginaRegistro("Prueba gratis", `
     <div class="eyebrow" style="text-align:center;">30 días gratis · sin tarjeta</div>
-    <h1 class="titulo-pagina" style="text-align:center;">Prueba Tapin en tu restaurante</h1>
-    <div class="subtitulo" style="text-align:center;">Menú con fotos, pedidos desde la mesa, cocina y meseros. Llenas esto y entras ya.</div>
+    <h1 class="titulo-pagina" style="text-align:center;">Prueba Tapin en tu negocio</h1>
+    <div class="subtitulo" style="text-align:center;">Tu menú o catálogo con fotos y pedidos desde el celular. Llenas esto y entras ya.</div>
     <form class="reg" method="POST" action="/registro">
       ${error ? `<p class="error" role="alert">${e(error)}</p>` : ""}
-      <label for="r-nombre">Nombre del restaurante</label>
-      <input id="r-nombre" name="nombre" required maxlength="80" placeholder="Ej: Restaurante La 21" value="${e(v.nombre || "")}">
+      <label for="r-tipo">¿Qué tipo de negocio tienes?</label>
+      <select id="r-tipo" name="tipo" required>
+        <option value="">Elige uno</option>
+        ${Object.entries(TIPOS_NEGOCIO).map(([k, x]) => `<option value="${k}"${v.tipo === k ? " selected" : ""}>${e(x.nombre)}</option>`).join("")}
+      </select>
+      <label for="r-nombre">Nombre del negocio</label>
+      <input id="r-nombre" name="nombre" required maxlength="80" placeholder="Ej: La 21" value="${e(v.nombre || "")}">
       <label for="r-dueno">Tu nombre</label>
       <input id="r-dueno" name="dueno" required maxlength="80" autocomplete="name" value="${e(v.dueno || "")}">
       <label for="r-email">Tu correo</label>
@@ -10169,7 +10253,7 @@ function formularioRegistro(error, v = {}) {
 
 app.get("/registro", (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.send(formularioRegistro());
+  res.send(formularioRegistro("", { tipo: String(req.query.tipo || "") }));
 });
 
 app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
@@ -10180,6 +10264,7 @@ app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
     email: limpio(req.body.email, 120).toLowerCase(),
     telefono: limpio(req.body.telefono, 20),
     ciudad: limpio(req.body.ciudad, 60),
+    tipo: limpio(req.body.tipo, 20),
   };
   // Solo en el servicio de pruebas (que no manda correos): el enlace se
   // muestra en pantalla. En el sitio real nunca, porque cualquiera podría
@@ -10198,6 +10283,9 @@ app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
   if (req.body.sitio) return listo();
   if (!v.nombre || !v.dueno || !v.email || !v.telefono || !v.ciudad) {
     return res.status(400).send(formularioRegistro("Llena todos los datos.", v));
+  }
+  if (!esTipoNegocio(v.tipo)) {
+    return res.status(400).send(formularioRegistro("Elige qué tipo de negocio tienes.", v));
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.email)) {
     return res.status(400).send(formularioRegistro("Ese correo no parece válido. Revísalo.", v));
@@ -10275,7 +10363,7 @@ app.post("/registro/confirmar/:token", limitarIntentos(10, 15), async (req, res)
     negocio: {
       nombre: p.nombre,
       googleUrl: "",
-      categoria: "restaurante",
+      categoria: CATEGORIA_DE_TIPO[p.tipo || "restaurante"] || "otro",
       pais: "colombia",
       claveAccesoHash: hash,
       claveAccesoSalt: salt,
@@ -10289,15 +10377,15 @@ app.post("/registro/confirmar/:token", limitarIntentos(10, 15), async (req, res)
     },
   };
   guardarCodigos(codigos);
-  const hasta = pedidosRestaurante.iniciarPrueba(slug, DIAS_PRUEBA);
+  const hasta = pedidosRestaurante.iniciarPrueba(slug, DIAS_PRUEBA, p.tipo);
   registrarAuditoriaGlobal("registro_prueba", `"${p.nombre}" (${slug}) se registró solo con ${DIAS_PRUEBA} días gratis`, req);
 
   const destino = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
   if (destino) {
     enviarEmail(
       destino,
-      `🎉 Nuevo restaurante en prueba: ${p.nombre}`,
-      `<p><b>${escaparHtml(p.nombre)}</b> (${escaparHtml(slug)}) empezó su prueba gratis.</p>
+      `🎉 Nuevo negocio en prueba: ${p.nombre}`,
+      `<p><b>${escaparHtml(p.nombre)}</b> (${escaparHtml(slug)}) empezó su prueba gratis. Tipo: ${escaparHtml((TIPOS_NEGOCIO[p.tipo] || TIPOS_NEGOCIO.restaurante).nombre)}.</p>
        <p>Dueño: ${escaparHtml(p.dueno)}<br>Correo: ${escaparHtml(p.email)}<br>Celular: ${escaparHtml(p.telefono)}<br>Ciudad: ${escaparHtml(p.ciudad)}</p>
        <p>La prueba termina el ${new Date(hasta).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}.</p>`
     ).catch(() => {});

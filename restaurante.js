@@ -34,6 +34,8 @@ const crypto = require("crypto");
 const lectorMenu = require("./lector-menu");
 const enlaceMenu = require("./enlace-menu");
 const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el navegador
+const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
+const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -65,16 +67,22 @@ const MAX_PRODUCTOS = 300;
 const MAX_IMPORTAR = 300; // por vez (= MAX_PRODUCTOS); esa ruta tiene su propio límite de tamaño
 const MAX_LECTURAS_DIA = 25; // lecturas de fotos/PDF por negocio al día (cada una cuesta)
 const MAX_CERRADAS = 1000; // comandas terminadas que se guardan por negocio
+const MAX_POR_FACTURAR = 5000; // ventas sin facturar que se conservan por negocio
 const MAX_NUEVAS_POR_MESA = 10; // freno a pedidos falsos
 
 module.exports = function montarRestaurante(app, deps) {
   // Aquí y no arriba: las funciones sueltas (leerMenuPegado, leerPrecioCOP) se pueden usar sin Express.
   const express = require("express");
   const {
-    DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
+    DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml: escaparHtmlBase, obtenerNegocio, zonaDe,
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
     generarLinkAccesoNegocio, limitarIntentos,
   } = deps;
+  // Lo que escribe el dueño (nombres, productos, mesas) va entre marcas
+  // invisibles para que el cambio de palabras por tipo de negocio no lo toque.
+  // Las marcas se quitan siempre antes de mandar la respuesta (ver abajo).
+  const { DATO } = vocabulario;
+  const escaparHtml = (x) => DATO + escaparHtmlBase(x) + DATO;
   // Avisos y pausa por claves equivocadas (si server.js los entrega).
   const anotarFalloClave = deps.anotarFalloClave || (() => {});
   const negocioBloqueado = deps.negocioBloqueado || (() => false);
@@ -258,10 +266,13 @@ module.exports = function montarRestaurante(app, deps) {
   // Si hay dinero por devolver, tampoco se cierra hasta que la caja lo confirme.
   const abierta = (o) => !!o.devolver || o.estado !== "cancelado" && !(o.estado === "entregado" && o.pagado);
   function guardarComandas(slug, datos) {
-    const sobran = datos.ordenes.filter((o) => !abierta(o)).length - MAX_CERRADAS;
+    // Las ventas por facturar no se recortan (hasta MAX_POR_FACTURAR, para que no crezca sin fin).
+    const conservar = datos.ordenes.length < MAX_POR_FACTURAR
+      ? (o) => abierta(o) || ["pendiente", "anular"].includes(facturacion.estadoFactura(o)) : abierta;
+    const sobran = datos.ordenes.filter((o) => !conservar(o)).length - MAX_CERRADAS;
     if (sobran > 0) {
       let quitadas = 0;
-      datos.ordenes = datos.ordenes.filter((o) => abierta(o) || quitadas++ >= sobran);
+      datos.ordenes = datos.ordenes.filter((o) => conservar(o) || quitadas++ >= sobran);
     }
     // Cuentas por partes: se guardan mientras exista alguno de sus pedidos, o 2 días.
     if (datos.cuentas || datos.partes) {
@@ -287,6 +298,7 @@ module.exports = function montarRestaurante(app, deps) {
     for (const o of datos.ordenes || []) {
       if (o.datosBorrados || abierta(o) || !(Date.parse(o.creadaEl) < limite)) continue;
       o.nombre = "";
+      delete o.clienteFactura;
       for (const it of o.items || []) if (it.nota) it.nota = "";
       o.datosBorrados = true;
       cambio = true;
@@ -409,7 +421,8 @@ module.exports = function montarRestaurante(app, deps) {
     };
   }
   // JSON seguro dentro de <script>: sin "<" no se puede cerrar la etiqueta.
-  const jsonScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
+  // Va entre marcas DATO: son datos, y el cambio de palabras no los toca.
+  const jsonScript = (v) => DATO + JSON.stringify(v).replace(/</g, "\\u003c") + DATO;
   function iguales(a, b) {
     const x = Buffer.from(String(a || ""));
     const y = Buffer.from(String(b || ""));
@@ -1225,10 +1238,39 @@ module.exports = function montarRestaurante(app, deps) {
   function paginaMensaje(res, codigo, titulo, detalle) {
     res.status(codigo).send(pagina(titulo, "", `
       <div class="content" style="max-width:460px;text-align:center;">
-        <h1 class="titulo-pagina">${escaparHtml(titulo)}</h1>
-        <p class="r-suave">${escaparHtml(detalle)}</p>
+        <h1 class="titulo-pagina">${escaparHtmlBase(titulo)}</h1>
+        <p class="r-suave">${escaparHtmlBase(detalle)}</p>
       </div>`));
   }
+
+  // ---------- Palabras según el tipo de negocio ----------
+  // Tipo del negocio de esta dirección ("restaurante" si no tiene).
+  function tipoDeRuta(req) {
+    if (req.path === "/demo-menu") return vocabulario.tipoValido(String(req.query.tipo || ""));
+    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
+    if (!m) return "restaurante";
+    let slug = m[1];
+    try { slug = decodeURIComponent(slug); } catch (_) { return "restaurante"; }
+    const r = propio(todosRestaurantes(), slug);
+    return vocabulario.tipoValido(r && r.tipoLocal);
+  }
+  // Toda respuesta pasa por aquí: se cambian las palabras (solo en páginas de
+  // un negocio que no es restaurante) y siempre se quitan las marcas DATO.
+  app.use((req, res, next) => {
+    const enviar = res.send.bind(res);
+    res.send = (x) => {
+      if (typeof x === "string") {
+        if (/^\s*<!doctype html/i.test(x)) {
+          let tipo = "restaurante";
+          try { tipo = tipoDeRuta(req); } catch (_) { /* sin cambio de palabras */ }
+          if (tipo !== "restaurante") x = vocabulario.cambiarPagina(x, tipo);
+        }
+        x = vocabulario.quitarMarcas(x);
+      }
+      return enviar(x);
+    };
+    next();
+  });
 
   // Nada de esto debe quedar en caché, y las claves de los enlaces no deben
   // salir en el encabezado Referer.
@@ -1291,6 +1333,7 @@ module.exports = function montarRestaurante(app, deps) {
       cobro: rest.cobro,
       propina: propinaActiva(rest),
       propinas: PROPINAS_SUGERIDAS,
+      factura: facturacion.activa(rest),
       enLinea: EN_LINEA,
       alFinal: AL_FINAL,
       maxPartes: MAX_PARTES,
@@ -1334,17 +1377,53 @@ module.exports = function montarRestaurante(app, deps) {
   app.get("/demo-menu", (req, res) => {
     const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
       ({ id, categoria, nombre, precio, descripcion, disponible });
-    res.send(paginaMesa("Café de ejemplo", "Mesa 1", {
-      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: "Café de ejemplo",
-      entrega: "mesa", cobro: "despues", propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
-      maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
-      productos: [
+    // Un ejemplo por tipo de negocio (/demo-menu?tipo=tienda). Las palabras de
+    // la pantalla las cambia el middleware de vocabulario.
+    const EJEMPLOS = {
+      restaurante: { negocio: "Café de ejemplo", mesa: "Mesa 1", entrega: "mesa", cobro: "despues", productos: [
         p("d1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
         p("d2", "Bebidas", "Limonada de coco", 11000),
         p("d3", "Bebidas", "Chocolate caliente", 9000, "Con queso", false),
         p("d4", "Para comer", "Croissant de almendras", 11000),
         p("d5", "Para comer", "Sándwich de pollo", 18500, "Pan artesanal, pollo, lechuga y tomate"),
-      ],
+      ] },
+      bar: { negocio: "Bar de ejemplo", mesa: "Mesa 4", entrega: "mesa", cobro: "despues", productos: [
+        p("d1", "Cervezas", "Cerveza nacional", 7000),
+        p("d2", "Cervezas", "Cerveza artesanal", 14000, "Rubia o roja"),
+        p("d3", "Cócteles", "Mojito", 24000, "Ron, hierbabuena y limón"),
+        p("d4", "Para picar", "Picada para dos", 38000, "Chorizo, papa criolla y arepitas"),
+      ] },
+      hotel: { negocio: "Hotel de ejemplo", mesa: "Habitación 204", entrega: "mesa", cobro: "despues", productos: [
+        p("d1", "Desayunos", "Desayuno americano", 28000, "Huevos, pan, fruta y café"),
+        p("d2", "A la habitación", "Club sándwich", 32000),
+        p("d3", "Servicios", "Kit de aseo", 15000, "Cepillo, crema dental y jabón"),
+        p("d4", "Servicios", "Salida tarde (hasta las 3 p. m.)", 60000),
+      ] },
+      tienda: { negocio: "Minimercado de ejemplo", mesa: "Caja 1", entrega: "recoger", cobro: "antes", productos: [
+        p("d1", "Despensa", "Arroz 1 kg", 5200),
+        p("d2", "Despensa", "Aceite 900 ml", 12900),
+        p("d3", "Lácteos", "Leche entera 1 L", 4800),
+        p("d4", "Aseo", "Jabón para ropa 1 kg", 11500, "", false),
+        p("d5", "Bebidas", "Gaseosa 1.5 L", 6500),
+      ] },
+      servicios: { negocio: "Barbería de ejemplo", mesa: "Silla 2", entrega: "recoger", cobro: "despues", productos: [
+        p("d1", "Cortes", "Corte clásico", 25000, "Incluye lavado"),
+        p("d2", "Cortes", "Corte y barba", 38000),
+        p("d3", "Barba", "Perfilado de barba", 15000),
+        p("d4", "Productos", "Cera para el cabello", 22000),
+      ] },
+      otro: { negocio: "Negocio de ejemplo", mesa: "Punto 1", entrega: "recoger", cobro: "antes", productos: [
+        p("d1", "Lo más pedido", "Producto 1", 10000),
+        p("d2", "Lo más pedido", "Producto 2", 15000),
+        p("d3", "Servicios", "Servicio 1", 30000),
+      ] },
+    };
+    const ej = EJEMPLOS[vocabulario.tipoValido(String(req.query.tipo || ""))];
+    res.send(paginaMesa(ej.negocio, ej.mesa, {
+      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: ej.negocio,
+      entrega: ej.entrega, cobro: ej.cobro, propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
+      maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
+      productos: ej.productos,
     }));
   });
 
@@ -1363,6 +1442,7 @@ module.exports = function montarRestaurante(app, deps) {
       .r-caja{border-radius:20px;box-shadow:0 8px 24px rgba(6,46,30,.07);}
       .m-cats{position:sticky;top:0;z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:10px 16px;background:var(--r-fondo);}
       .m-cats::-webkit-scrollbar{display:none;}
+      .m-cats[hidden]+#vista-menu{padding-top:40px;}
       .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
@@ -1400,6 +1480,9 @@ module.exports = function montarRestaurante(app, deps) {
       .m-propina legend{font-weight:800;margin-bottom:8px;padding:0;}
       .m-propina-ops{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;}
       .m-propina .m-pago{padding:10px 12px;gap:10px;border-radius:12px;}
+      .m-factura{border-top:1px solid var(--r-borde);margin-top:14px;padding-top:12px;}
+      .m-factura-si{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;}
+      .m-factura-si input{width:22px;height:22px;margin:0;flex:none;accent-color:${MARCA.verde};}
       .m-subtotal{display:flex;justify-content:space-between;color:var(--r-suave);font-weight:600;margin-top:6px;}
       .m-dividir{margin-top:12px;border:1px dashed var(--r-borde);border-radius:14px;padding:10px 14px;}
       .m-dividir summary{cursor:pointer;font-weight:800;min-height:32px;display:flex;align-items:center;}
@@ -1455,7 +1538,7 @@ module.exports = function montarRestaurante(app, deps) {
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
     `, `
       <header class="m-hero"><div>
-        <div class="m-chips"><span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+        <div class="m-chips"><span class="m-mesa">${nombreMesa === "Menú" ? "Menú" /* enlace general: se cambia según el tipo */ : escaparHtml(nombreMesa)}</span>
           <span class="m-abierto${datos.abierto ? "" : " no"}">${datos.abierto ? "Recibiendo pedidos" : "Solo menú"}</span></div>
         <h1>${escaparHtml(nombreNegocio)}</h1>
         <p>${datos.abierto ? "Elige, toca + y envía tu pedido desde aquí." : "Mira nuestro menú."}</p>
@@ -1487,6 +1570,16 @@ module.exports = function montarRestaurante(app, deps) {
               <div class="m-propina-ops" id="propina-ops"></div>
               <label id="propina-otra-caja" hidden>¿Cuánto quieres dejar?<input class="r-campo" id="propina-otra" inputmode="numeric" maxlength="9" placeholder="Ej: 5000" style="margin-bottom:0;"></label>
             </fieldset>
+            <div id="factura-caja" class="m-factura" hidden>
+              <label class="m-factura-si"><input type="checkbox" id="factura-si" aria-controls="factura-datos"> <b>Quiero factura a mi nombre</b></label>
+              <div id="factura-datos" hidden>
+                <label>Tipo de documento<select class="r-campo" id="factura-tipo">${Object.entries(facturacion.TIPOS_DOCUMENTO).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+                <label>Número de documento<input class="r-campo" id="factura-documento" maxlength="20" autocomplete="off"></label>
+                <label>Nombre completo o empresa<input class="r-campo" id="factura-nombre" maxlength="100" autocomplete="name"></label>
+                <label>Correo para la factura<input class="r-campo" id="factura-correo" type="email" maxlength="120" autocomplete="email"></label>
+                <p class="r-suave">Estos datos los usa el negocio y su programa de facturación para hacer tu factura. Tapin los borra a los ${DIAS_DATOS_CLIENTE} días.</p>
+              </div>
+            </div>
             <div class="m-subtotal" id="fila-subtotal" hidden><span>Productos</span><span id="subtotal"></span></div>
             <div class="m-subtotal" id="fila-propina" hidden><span>Propina</span><span id="propina-valor"></span></div>
             <div class="m-total"><span>Total</span><span id="total"></span></div>
@@ -1551,7 +1644,7 @@ module.exports = function montarRestaurante(app, deps) {
       if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 20) {
         return res.status(400).json({ error: "Puedes pedir entre 1 y 20 unidades de cada producto." });
       }
-      items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140) });
+      items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140), ...(producto.codigo ? { codigo: producto.codigo } : {}) });
     }
     const subtotal = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
     // Propina voluntaria (Ley 1935 de 2018): el cliente elige; el monto lo
@@ -1564,6 +1657,9 @@ module.exports = function montarRestaurante(app, deps) {
     if (body.total !== total) {
       return res.status(409).json({ error: "Los precios cambiaron. Revisa el total antes de pedir.", recargar: true });
     }
+    const conFactura = facturacion.activa(rest);
+    const clienteFactura = conFactura ? facturacion.leerCliente(body.factura) : undefined;
+    if (clienteFactura === null) return res.status(400).json({ error: "Revisa los datos para tu factura: documento, nombre y correo." });
     const nuevas = comandas.ordenes.filter((o) => o.mesaCodigo === mesa.codigo && o.mesa === nombreMesa && o.estado === "nuevo").length;
     if (nuevas >= MAX_NUEVAS_POR_MESA) {
       return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
@@ -1580,6 +1676,8 @@ module.exports = function montarRestaurante(app, deps) {
       mesaCodigo: mesa.codigo, mesa: nombreMesa, mesaElegida: !!ctx.general, nombre, pago: body.pago,
       items, total, estado: "nuevo", pagado: false,
       ...(propina ? { subtotal, propina } : {}),
+      ...(conFactura ? { facturar: true } : {}),
+      ...(clienteFactura ? { clienteFactura } : {}),
       entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
     };
     comandas.ordenes.push(orden);
@@ -2429,7 +2527,7 @@ module.exports = function montarRestaurante(app, deps) {
     revisarPendientes(req.params.slug, cobrables(comandas));
     res.json({
       ordenes: [
-        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, ...o }) =>
           ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })), cuenta: cuentaParaEquipo(comandas, o) })),
         ...partesPorDevolver(comandas).map(({ mesaCodigo, ...p }) => p),
       ],
@@ -2607,6 +2705,11 @@ module.exports = function montarRestaurante(app, deps) {
   const urlPanel = (req, sub = "") =>
     `/mi-panel/${encodeURIComponent(req.params.slug)}/restaurante${sub}?key=${encodeURIComponent(req.claveDueno)}`;
 
+  const panelFacturacion = facturacion.montar(app, {
+    leerRestaurante, guardarRestaurante, todosRestaurantes, leerComandas, guardarComandas, anotar,
+    exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, pesos,
+    nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+  });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
     const rest = leerRestaurante(slug);
@@ -2636,7 +2739,8 @@ module.exports = function montarRestaurante(app, deps) {
       <label>Categoría<input class="r-campo" name="categoria" maxlength="40" required list="categorias" placeholder="Ej: Bebidas calientes" value="${e(p.categoria)}"></label>
       <label>Precio en COP<input class="r-campo" name="precio" data-precio inputmode="decimal" maxlength="14" autocomplete="off" required placeholder="Ej: 75.5 = $75.500" value="${e(p.precio)}"></label>
       <p class="r-suave" data-precio-ver role="status"></p>
-      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>`;
+      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>${facturacion.activa(rest) ? `
+      <label>Código en tu programa de facturación (opcional)<input class="r-campo" name="codigo" maxlength="40" autocomplete="off" value="${e(p.codigo || "")}"></label>` : ""}`;
     const opcion = (valor, actual, nombre) => `<option value="${valor}"${valor === actual ? " selected" : ""}>${nombre}</option>`;
 
     const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
@@ -3011,7 +3115,7 @@ module.exports = function montarRestaurante(app, deps) {
       .v-cifra b{display:block;font-size:1.5rem;line-height:1.15;font-variant-numeric:tabular-nums;}
       .v-cifra span{color:var(--r-suave);font-size:.8rem;}
       .v-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff5d9;border:1px solid ${MARCA.oro};border-radius:14px;padding:12px 14px;margin:0 0 14px;font-weight:700;color:#062e1e;}
-      .v-banner a{color:#062e1e;}
+      .v-banner a:not(.r-btn){color:#062e1e;}
       #v-alertas{display:grid;gap:8px;margin:0 0 14px;}
       #v-alertas:empty{display:none;}
       .v-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 16px;min-height:56px;cursor:pointer;background:${MARCA.verde};color:#fff;}
@@ -3108,6 +3212,7 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
           <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
+          <a href="#facturacion"><b>Facturación</b><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
           <a href="#cocina"><b>Equipo</b><small>${(rest.dispositivos || []).length} equipos</small></a>
         </nav>
         <section class="p-seccion" id="en-vivo" data-seccion>
@@ -3139,6 +3244,9 @@ ${seccionResumen}
           [general === "pedir" ? "Pedir" : general === "no" ? "Apagado" : "Ver menú", "QR general"],
         ], "Cómo atiendes")}
         <form class="r-caja" method="POST" action="${url("/config")}">
+          <label>Tipo de negocio<select class="r-campo" name="tipoLocal">
+            ${Object.entries(vocabulario.TIPOS).map(([k, t]) => opcion(k, vocabulario.tipoValido(rest.tipoLocal), escaparHtml(t.nombre))).join("")}</select></label>
+          <p class="r-suave">${escaparHtml("Cambia las palabras que ven tú, tu equipo y tus clientes. Por ejemplo, en un hotel \"mesa\" pasa a ser \"habitación\"; en una tienda, \"caja\", y \"menú\" pasa a ser \"catálogo\". Tus productos no cambian.")}</p>
           <label>¿Qué puede hacer el cliente?<select class="r-campo" name="activo">
             ${opcion("no", modo, "Nada todavía (cerrado)")}${opcion("menu", modo, "Solo ver el menú")}${opcion("si", modo, "Ver el menú y pedir desde la mesa")}</select></label>
           <p class="r-suave">La entrega y el momento del pago solo se usan si el cliente puede pedir.</p>
@@ -3409,6 +3517,8 @@ ${seccionResumen}
 
         </section>
 
+        ${panelFacturacion.seccion({ slug, rest, url, fecha, tablero })}
+
         <section class="p-seccion" id="cocina" data-seccion>
         <h2>Cocina y equipo</h2>
         <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
@@ -3469,10 +3579,10 @@ ${seccionResumen}
         </section>
       </div>
       ${htmlSidebarNegocio ? `</main></div>` : ""}
-      <script>${leerPrecioCOP.toString()}
+      <script>${DATO}${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 ${lectorLocal.textoDePaginaPdf.toString()}
-${lectorLocal.prepararTextoLeido.toString()}
+${lectorLocal.prepararTextoLeido.toString()}${DATO}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), leerEnlace: urlPanel(req, "/leer-enlace"),
         ia: lectorMenu.disponible(), local: "/lector-local/", leePdf: lectorLocal.leePdf, leeFotos: lectorLocal.leeFotos,
@@ -3802,6 +3912,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
     rest.entrega = req.body.entrega === "mesa" ? "mesa" : "recoger";
     rest.cobro = req.body.cobro === "despues" ? "despues" : "antes";
     rest.propina = req.body.propina === "si" ? "si" : "no";
+    if (req.body.tipoLocal) rest.tipoLocal = vocabulario.tipoValido(req.body.tipoLocal);
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + (quiereActivar && !completo ? "&error=vacio" : "") + "#atencion");
   });
@@ -3814,6 +3925,8 @@ ${lectorLocal.prepararTextoLeido.toString()}
       categoria: texto(p.categoria, 40),
       descripcion: texto(p.descripcion, 200),
       precio: leerPrecioCOP(p.precio),
+      // Opcional: el mismo código que tiene en el programa de facturación.
+      ...(typeof p.codigo === "string" ? { codigo: texto(p.codigo, 40) } : {}),
     };
     return datos.nombre && datos.categoria && datos.precio !== null ? datos : null;
   }
@@ -4180,7 +4293,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
       return m ? m.codigo : null;
     };
-    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, ...o }) =>
       ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })),
         cuenta: cuentaParaEquipo(comandas, { ...o, id: o.id }) });
     const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
@@ -4302,9 +4415,10 @@ ${lectorLocal.prepararTextoLeido.toString()}
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
     },
     // Restaurante que se registró solo: queda activado con N días gratis.
-    iniciarPrueba(slug, dias) {
+    iniciarPrueba(slug, dias, tipoLocal) {
       const rest = leerRestaurante(slug);
       rest.habilitado = true;
+      rest.tipoLocal = vocabulario.tipoValido(tipoLocal);
       rest.pruebaHasta = new Date(Date.now() + dias * 24 * 60 * 60 * 1000).toISOString();
       guardarRestaurante(slug, rest);
       return rest.pruebaHasta;
@@ -4481,6 +4595,25 @@ function clienteMesa(D) {
   let propinaElegida = { tipo: "0", valor: 0 };
   const propinaMonto = () => (propinaAlPedir ? montoPropina(propinaElegida, subtotal()) : 0);
   const total = () => subtotal() + propinaMonto();
+  // Factura a nombre del cliente: no se recuerda en el celular.
+  const quiereFactura = () => !!D.factura && $("factura-si").checked;
+  if (D.factura) {
+    $("factura-caja").hidden = false;
+    $("factura-si").onchange = () => {
+      $("factura-datos").hidden = !$("factura-si").checked;
+      carritoCambio();
+      pintar();
+    };
+    for (const id of ["tipo", "documento", "nombre", "correo"]) $("factura-" + id).onchange = () => { carritoCambio(); pintar(); };
+  }
+  function faltaFactura() {
+    if (!quiereFactura()) return false;
+    const mal = (id, mensaje) => { error(mensaje); $("factura-" + id).focus(); return true; };
+    if (!/^[A-Za-z0-9-]{4,20}$/.test($("factura-documento").value.replace(/[.\s]/g, ""))) return mal("documento", "Revisa el número de documento para la factura.");
+    if ($("factura-nombre").value.trim().length < 3) return mal("nombre", "Escribe el nombre para la factura.");
+    if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/.test($("factura-correo").value.trim())) return mal("correo", "Revisa el correo para la factura.");
+    return false;
+  }
   function armarPropinas() {
     if (!propinaAlPedir) return;
     $("propinas").hidden = false;
@@ -5194,6 +5327,7 @@ function clienteMesa(D) {
     if (faltaMesa()) return;
     const nombre = $("nombre").value.trim();
     if (!nombre) { error("Escribe tu nombre para poder llamarte."); $("nombre").focus(); return; }
+    if (faltaFactura()) return;
     error("");
     if (!intento) {
       intento = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -5204,6 +5338,7 @@ function clienteMesa(D) {
       intento, nombre, mesa: mesaElegida(), pago: pagoElegido(), total: total(),
       propina: propinaAlPedir ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
       items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
+      ...(quiereFactura() ? { factura: { tipo: $("factura-tipo").value, documento: $("factura-documento").value, nombre: $("factura-nombre").value, correo: $("factura-correo").value } } : {}),
     };
     enviando = true;
     pintar();
@@ -5991,7 +6126,7 @@ function clienteEnVivo(D) {
     const grid = $("v-grid");
     if (!d.mesas.length) {
       const vacio = crear("div", "r-caja v-vacio");
-      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién está sentado y qué pidió."));
+      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién pidió y qué falta cobrar."));
       const a = crear("a", "r-btn", "Crear mis mesas");
       a.href = "#mesas";
       vacio.append(a);
