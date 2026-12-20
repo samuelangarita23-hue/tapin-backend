@@ -6541,7 +6541,7 @@ app.get("/conoce", (req, res) => {
           .site-header{height:74px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 max(24px,calc((100vw - 1120px)/2));background:rgba(251,246,233,.94);position:sticky;top:0;z-index:10;backdrop-filter:blur(10px);}
           .site-brand{display:flex;align-items:center;}
           .site-nav{display:flex;gap:34px;align-items:center;}
-          .site-nav a{font-size:.88rem;color:var(--ink);text-decoration:none;font-weight:500;}
+          .site-nav a{font-size:.98rem;color:var(--ink);text-decoration:none;font-weight:500;}
           .site-order{background:var(--forest)!important;color:#fff!important;padding:12px 20px;border-radius:999px;font-weight:700!important;}
           .hero{background:var(--cream);color:var(--ink);padding:92px max(24px,calc((100vw - 1120px)/2)) 84px;text-align:left;min-height:590px;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,.8fr);grid-template-rows:auto auto auto auto;column-gap:74px;align-items:center;position:relative;}
           .hero>div:first-child{grid-column:1;grid-row:1;display:none;}
@@ -6559,7 +6559,7 @@ app.get("/conoce", (req, res) => {
           .seccion-titulo{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2.3rem,4vw,3.7rem);line-height:1.02;letter-spacing:-.055em;text-align:left;margin:102px 0 32px;color:var(--ink);}
           .planes{gap:24px;align-items:stretch;}.plan{border:1px solid #dde1db;border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);}.plan.pro{border:1px solid #dde1db;background:linear-gradient(135deg,#fff 40%,#f9f1dd);}.plan-badge{background:var(--forest);top:26px;right:28px;}.plan-nombre{color:#526f5e;}.plan-precio{font-family:'Playfair Display',Georgia,serif;color:var(--ink);font-size:2.8rem;letter-spacing:-.05em;}.plan li{border-color:#e9e9e2;padding:9px 0;}.plan-anual{background:#f4f6ef;border:2px solid var(--forest);color:var(--ink);}.plan-anual-etiqueta,.plan-anual-precio{color:var(--ink);}.plan-anual-precio span{color:var(--muted);}.plan-anual-badge{background:var(--gold);color:var(--ink);}
           .precios-grid{gap:24px;}.precio-card{border-radius:22px;box-shadow:0 10px 22px rgba(9,49,30,.05);}.precio-card-titulo{background:var(--forest);padding:17px 22px;}.nota{background:#edf2ed;border-radius:20px;padding:24px 28px;color:var(--forest);line-height:1.6;}.cta{background:var(--forest);border-radius:999px;max-width:260px;margin:58px auto 0;padding:15px 22px;box-shadow:0 10px 22px rgba(9,67,43,.16);}
-          .site-footer{border-top:1px solid var(--line);padding:26px max(24px,calc((100vw - 1120px)/2));display:flex;justify-content:space-between;gap:20px;color:#486454;font-size:.84rem;}.site-footer a{color:#345c46;text-decoration:none;}
+          .site-footer{border-top:1px solid var(--line);padding:26px max(24px,calc((100vw - 1120px)/2));display:flex;justify-content:space-between;gap:20px;color:#486454;font-size:.95rem;}.site-footer a{color:#345c46;text-decoration:none;}
           @media(max-width:760px){.site-header{height:64px}.site-nav a:not(.site-order){display:none}.site-order{padding:10px 15px}.hero{display:flex;flex-direction:column;padding:62px 24px 50px;min-height:auto}.hero h1{font-size:3.35rem}.hero p{font-size:1rem}.tarjeta-wrap{height:350px;width:100%;margin-top:34px}.tarjeta-nfc{transform:scale(.86)}.contenido{padding:64px 24px}.contenido>.paso,.contenido>.paso:nth-of-type(4){width:100%;min-height:0;margin-right:0}.seccion-titulo{margin-top:68px}.plan{padding:31px 26px}.site-footer{flex-direction:column;}.site-footer span:last-child{display:flex;gap:18px}.precios-grid{display:block}.precio-card{margin-bottom:20px}}
         </style>
       </head>
@@ -8219,17 +8219,17 @@ app.get("/", (req, res) => {
           .site-header{height:76px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 max(24px,calc((100vw - 1120px)/2));background:rgba(251,246,233,.94);position:sticky;top:0;z-index:10;backdrop-filter:blur(10px);}
           .site-brand{display:flex;align-items:center;}
           .site-nav{display:flex;gap:32px;align-items:center;}
-          .site-nav a{font-size:.88rem;color:var(--ink);text-decoration:none;font-weight:500;}
+          .site-nav a{font-size:.98rem;color:var(--ink);text-decoration:none;font-weight:500;}
           .site-order{background:var(--forest);color:#fff!important;padding:12px 20px;border-radius:999px;font-weight:700!important;}
 
           .hero{background:linear-gradient(155deg,var(--forest2) 0%,var(--forest) 45%,#082c1c 100%);color:#fff;padding:80px 24px 60px;text-align:center;position:relative;overflow:hidden;}
           .hero::before{content:"";position:absolute;top:-20%;left:8%;width:420px;height:420px;border-radius:50%;background:radial-gradient(circle,rgba(232,166,35,.35),transparent 70%);}
           .hero::after{content:"";position:absolute;bottom:-25%;right:5%;width:380px;height:380px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.12),transparent 70%);}
-          .hero-kicker{font-size:.72rem;font-weight:800;letter-spacing:.12em;color:var(--gold2);position:relative;z-index:1;}
+          .hero-kicker{font-size:.85rem;font-weight:800;letter-spacing:.08em;color:var(--gold2);position:relative;z-index:1;}
           .hero h1{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2.4rem,5vw,4rem);letter-spacing:-.03em;margin:16px auto 14px;max-width:680px;position:relative;z-index:1;line-height:1.05;}
-          .hero p{color:#CFE3D8;font-size:1.08rem;max-width:520px;margin:0 auto;position:relative;z-index:1;}
+          .hero p{color:#E3EFE8;font-size:1.22rem;line-height:1.6;max-width:600px;margin:0 auto;position:relative;z-index:1;}
           .hero-cta-row{display:flex;gap:14px;justify-content:center;margin-top:30px;position:relative;z-index:1;flex-wrap:wrap;}
-          .hero-cta-row a{border-radius:999px;padding:15px 26px;text-decoration:none;font-weight:700;font-size:.92rem;}
+          .hero-cta-row a{border-radius:999px;padding:17px 30px;text-decoration:none;font-weight:700;font-size:1.05rem;}
           .hero-cta-main{background:var(--gold);color:var(--ink);box-shadow:0 14px 26px rgba(232,166,35,.3);}
           .hero-cta-alt{border:1.5px solid rgba(255,255,255,.5);color:#fff;}
 
@@ -8270,11 +8270,12 @@ app.get("/", (req, res) => {
           .stats-strip{display:grid;grid-template-columns:repeat(3,1fr);background:var(--paper);border:1px solid var(--line);border-radius:24px;box-shadow:0 12px 26px rgba(9,49,30,.06);margin-bottom:110px;}
           .stats-strip div{text-align:center;padding:27px 16px;border-right:1px solid var(--line);}
           .stats-strip div:last-child{border-right:none;}
-          .stats-strip strong{display:block;font-size:2rem;font-family:'Playfair Display',Georgia,serif;color:var(--ink);}
-          .stats-strip span{font-size:.82rem;color:var(--muted);}
+          .stats-strip strong{display:block;font-size:1.75rem;font-family:'Playfair Display',Georgia,serif;color:var(--ink);}
+          .stats-strip strong,.plan-precio,.seccion-titulo,.hero h1,.paso h3{font-variant-numeric:lining-nums;}
+          .stats-strip span{font-size:1rem;line-height:1.45;color:var(--muted);display:block;max-width:260px;margin:6px auto 0;}
 
           .seccion-titulo{font-family:'Playfair Display',Georgia,serif;font-size:clamp(2.2rem,4vw,3.4rem);line-height:1.03;letter-spacing:-.05em;text-align:center;margin:0 0 16px;color:var(--ink);}
-          .seccion-sub{text-align:center;color:var(--muted);max-width:560px;margin:0 auto 50px;font-size:1rem;}
+          .seccion-sub{text-align:center;color:var(--muted);max-width:600px;margin:0 auto 50px;font-size:1.15rem;line-height:1.55;}
 
           #como-funciona,#menus,#accesos,#precios,.faq{padding:68px 40px;border-radius:34px;margin-bottom:76px;}
           html.tapin-dark body .acceso-2{background:#1b5139!important;color:#f4faf6!important;}
@@ -8305,9 +8306,9 @@ app.get("/", (req, res) => {
           .paso{flex:1;min-width:230px;background:var(--paper);border:1px solid var(--line);border-radius:22px;padding:30px 26px;box-shadow:0 10px 20px rgba(9,49,30,.05);}
           .paso.paso-pro{border:1px solid #e6c774;background:var(--paper);position:relative;}
           .paso-pro-badge{position:absolute;right:18px;top:18px;background:var(--forest);color:#fff;font-size:.62rem;font-weight:900;letter-spacing:.06em;padding:6px 10px;border-radius:999px;text-transform:uppercase;}
-          .paso-num{width:38px;height:38px;border-radius:50%;background:#edf1ed;color:var(--forest);font-size:.8rem;font-weight:800;display:flex;align-items:center;justify-content:center;margin-bottom:18px;}
-          .paso h3{font-family:'Playfair Display',Georgia,serif;font-size:1.25rem;margin:0 0 8px;color:var(--ink);}
-          .paso p{font-size:.88rem;color:var(--muted);line-height:1.55;margin:0;}
+          .paso-num{width:42px;height:42px;border-radius:50%;background:#edf1ed;color:var(--forest);font-size:1.05rem;font-weight:800;display:flex;align-items:center;justify-content:center;margin-bottom:18px;}
+          .paso h3{font-family:'Playfair Display',Georgia,serif;font-size:1.4rem;margin:0 0 8px;color:var(--ink);}
+          .paso p{font-size:1.04rem;color:var(--muted);line-height:1.6;margin:0;}
 
           .accesos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:18px;margin-bottom:110px;align-items:stretch;}
           .acceso{border-radius:24px;padding:32px 28px;text-decoration:none;color:var(--ink);position:relative;overflow:hidden;box-shadow:0 14px 28px rgba(9,49,30,.08);transition:transform .2s ease,box-shadow .2s ease;min-height:240px;height:100%;display:flex;flex-direction:column;align-self:stretch;}
@@ -8327,7 +8328,7 @@ app.get("/", (req, res) => {
           /* ¿Quién eres?: una puerta por perfil */
           .site-entrar{border:1.5px solid var(--forest);color:var(--forest)!important;padding:11px 18px;border-radius:999px;font-weight:700!important;display:inline-flex;align-items:center;gap:7px;}
           .site-entrar:hover{background:var(--forest);color:#fff!important;}
-          .hero-entrar{position:relative;z-index:1;margin:18px 0 0;font-size:.92rem;color:#CFE3D8;}
+          .hero-entrar{position:relative;z-index:1;margin:18px 0 0;font-size:1.02rem;color:#CFE3D8;}
           .hero-entrar a{color:#fff;font-weight:700;text-decoration:underline;text-underline-offset:3px;}
           .empezar{margin-bottom:110px;scroll-margin-top:90px;}
           .perfiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;}
@@ -8337,35 +8338,35 @@ app.get("/", (req, res) => {
           .perfil-3{background:var(--paper);border:1px solid var(--line);color:var(--ink);}
           .perfil-icono{font-size:1.4rem;margin-bottom:16px;}
           .perfil h3{font-family:'Playfair Display',Georgia,serif;font-size:1.45rem;margin:0 0 8px;}
-          .perfil p{font-size:.88rem;line-height:1.55;margin:0 0 18px;opacity:.88;}
+          .perfil p{font-size:1.04rem;line-height:1.6;margin:0 0 18px;}
           .perfil-botones{display:flex;flex-direction:column;gap:10px;margin-top:auto;}
-          .perfil-btn{display:block;text-align:center;text-decoration:none;font-weight:700;font-size:.88rem;padding:13px 16px;border-radius:999px;border:1.5px solid currentColor;color:inherit;}
+          .perfil-btn{display:block;text-align:center;text-decoration:none;font-weight:700;font-size:1.02rem;padding:15px 18px;border-radius:999px;border:1.5px solid currentColor;color:inherit;}
           .perfil-btn.principal{background:var(--gold);border-color:var(--gold);color:var(--ink);}
           .perfil-2 .perfil-btn.principal{background:var(--forest);border-color:var(--forest);color:#fff;}
           .perfil-btn:hover{transform:translateY(-2px);}
           @media(max-width:980px){.perfiles{grid-template-columns:1fr;}}
           .empezar .perfiles{grid-template-columns:1fr;max-width:520px;margin:0 auto;}
           @media(max-width:760px){.empezar .perfiles{grid-template-columns:1fr;}}
-          .ya-uso{text-align:center;font-size:.86rem;margin:22px 0 0;color:var(--muted,#5b6b62);}
+          .ya-uso{text-align:center;font-size:1rem;line-height:1.9;margin:22px 0 0;color:var(--muted,#5b6b62);}
           .ya-uso a{color:inherit;font-weight:700;}
-          .para-mesas{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:14px 16px;border-radius:14px;background:rgba(201,151,47,.12);font-size:.88rem;}
-          .para-mesas b{font-size:.95rem;}
+          .para-mesas{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:14px 16px;border-radius:14px;background:rgba(201,151,47,.12);font-size:1rem;}
+          .para-mesas b{font-size:1.05rem;}
           .para-mesas img{width:100%;max-width:200px;height:auto;border-radius:10px;margin:0 auto 10px;display:block;}
-          .para-mesas-nota{opacity:.8;font-size:.82rem;}
+          .para-mesas-nota{font-size:.95rem;}
           .duenos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
           @media(max-width:760px){.duenos{grid-template-columns:1fr;}}
           .dueno{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;}
           .dueno b{display:block;margin-bottom:6px;}
           .dueno p{margin:0;font-size:.9rem;line-height:1.5;}
-          .wa-flotante{position:fixed;left:16px;bottom:16px;z-index:50;background:#1f8f4e;color:#fff;text-decoration:none;font-weight:700;font-size:.9rem;padding:12px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,.2);}
+          .wa-flotante{position:fixed;left:16px;bottom:16px;z-index:50;background:#1f8f4e;color:#fff;text-decoration:none;font-weight:700;font-size:1rem;padding:13px 20px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,.2);}
           .precio-tachado{font-size:.95rem;opacity:.7;}
-          .plan-nota{font-size:.82rem;line-height:1.5;margin:14px 0 0;opacity:.85;}
+          .plan-nota{font-size:.96rem;line-height:1.65;margin:16px 0 0;color:var(--muted);}
 
           .planes{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:44px;}
           .plan{flex:1;min-width:280px;border:1px solid var(--line);border-radius:28px;padding:38px 40px;box-shadow:0 12px 24px rgba(9,49,30,.06);background:var(--paper);position:relative;}
           .plan.pro{background:linear-gradient(135deg,#fff 40%,#f9f1dd);border:2px solid var(--gold);}
           .plan-badge{position:absolute;top:26px;right:28px;background:var(--forest);color:#fff;font-size:.66rem;font-weight:800;padding:6px 12px;border-radius:999px;text-transform:uppercase;letter-spacing:.04em;}
-          .plan-nombre{font-size:.8rem;font-weight:700;color:#526f5e;text-transform:uppercase;letter-spacing:.03em;}
+          .plan-nombre{font-size:.92rem;font-weight:700;color:#526f5e;text-transform:uppercase;letter-spacing:.03em;}
           .plan-precio{font-family:'Playfair Display',Georgia,serif;color:var(--ink);font-size:2.8rem;letter-spacing:-.05em;margin-top:6px;}
           .plan-precio span{font-family:'DM Sans',sans-serif;font-size:.95rem;font-weight:500;color:var(--muted);}
           .plan-anual{background:#f4f6ef;border:2px solid var(--forest);border-radius:12px;padding:14px 18px;margin:16px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;}
@@ -8373,7 +8374,7 @@ app.get("/", (req, res) => {
           .plan-anual-precio{font-weight:800;color:var(--ink);}
           .plan-anual-badge{background:var(--gold);color:var(--ink);font-size:.68rem;font-weight:800;padding:5px 10px;border-radius:999px;white-space:nowrap;}
           .plan ul{list-style:none;margin:18px 0 0;padding:0;}
-          .plan li{padding:9px 0;border-top:1px solid #e9e9e2;font-size:.88rem;display:flex;gap:8px;}
+          .plan li{padding:11px 0;border-top:1px solid #e9e9e2;font-size:1.02rem;line-height:1.45;display:flex;gap:10px;}
           .plan li:first-child{border-top:none;}
           .check{color:var(--forest);font-weight:800;}
 
@@ -8395,16 +8396,16 @@ app.get("/", (req, res) => {
           .faq{margin:20px auto 90px;max-width:860px;}
           .faq-list{display:grid;gap:14px;margin-top:38px;}
           .faq-item{background:var(--paper);border:1px solid var(--line);border-radius:18px;box-shadow:0 8px 18px rgba(9,49,30,.05);overflow:hidden;}
-          .faq-item summary{list-style:none;cursor:pointer;padding:21px 58px 21px 24px;font-weight:800;font-size:.96rem;position:relative;color:var(--ink);}
+          .faq-item summary{list-style:none;cursor:pointer;padding:22px 60px 22px 24px;font-weight:800;font-size:1.08rem;position:relative;color:var(--ink);}
           .faq-item summary::-webkit-details-marker{display:none;}
           .faq-item summary::after{content:'+';position:absolute;right:24px;top:50%;transform:translateY(-50%);width:28px;height:28px;border-radius:50%;background:var(--cream);display:flex;align-items:center;justify-content:center;color:var(--forest);font-size:1.2rem;}
           .faq-item[open] summary::after{content:'−';background:var(--gold);color:var(--ink);}
-          .faq-item p{margin:0;padding:0 24px 22px;color:var(--muted);font-size:.9rem;line-height:1.65;max-width:760px;}
+          .faq-item p{margin:0;padding:0 24px 22px;color:var(--muted);font-size:1.04rem;line-height:1.65;max-width:760px;}
 
           .contacto{text-align:center;padding:20px 0 40px;}
           .cta{display:inline-block;background:var(--forest);color:#fff;text-decoration:none;padding:16px 30px;border-radius:999px;font-weight:700;box-shadow:0 12px 22px rgba(9,67,43,.18);}
 
-          .site-footer{border-top:1px solid var(--line);padding:26px max(24px,calc((100vw - 1120px)/2));display:flex;justify-content:space-between;gap:20px;color:#486454;font-size:.84rem;}
+          .site-footer{border-top:1px solid var(--line);padding:26px max(24px,calc((100vw - 1120px)/2));display:flex;justify-content:space-between;gap:20px;color:#486454;font-size:.95rem;}
           .site-footer a{color:#345c46;text-decoration:none;margin-left:16px;}
 
           @media(max-width:760px){
@@ -8427,6 +8428,7 @@ app.get("/", (req, res) => {
             .contenido{padding:60px 20px;}
             #como-funciona,#menus,#accesos,#precios,.faq{padding:46px 20px;border-radius:24px;margin-bottom:48px;}
             .stats-strip{grid-template-columns:1fr;}
+            #precios .plan{padding:28px 18px;}
             .stats-strip div{border-right:none;border-bottom:1px solid var(--line);}
             .stats-strip div:last-child{border-bottom:none;}
             .accesos{grid-template-columns:1fr;}
@@ -8441,24 +8443,23 @@ app.get("/", (req, res) => {
         <header class="site-header">
           <a class="site-brand" href="/" aria-label="Tapin inicio">${logoSvg(MARCA.verdeOscuro, 25)}</a>
           <nav class="site-nav" aria-label="Navegación principal">
-            <a href="#como-funciona">Servicios</a>
-            <a href="/como-funciona">Cómo funciona</a>
+            <a href="#como-funciona">Cómo funciona</a>
             <a href="#precios">Precios</a>
             <a href="#preguntas">Preguntas</a>
             <a class="site-entrar" href="/mis-negocios"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Entrar</a>
-            <a class="site-order" href="#empezar">Quiero Tapin</a>
+            <a class="site-order" href="#empezar">Probar gratis</a>
           </nav>
         </header>
 
         <div class="hero">
-          <div class="hero-kicker">HECHO EN COLOMBIA · SIN COMPLICACIONES · SIN FRICCIÓN</div>
+          <div class="hero-kicker">HECHO EN COLOMBIA · PARA RESTAURANTES Y CAFETERÍAS</div>
           <h1>Menú, pedidos y reseñas en Google, con un toque.</h1>
-          <p>Tus clientes tocan la placa de su mesa o escanean el QR: ven el menú, piden y, al final, dejan su reseña en Google. Sin apps, sin registro.</p>
+          <p>Tu cliente toca la placa de la mesa o escanea el código QR. Ve el menú y pide desde su celular. Al terminar, te deja una reseña en Google.</p>
           <div class="hero-cta-row">
-            <a class="hero-cta-main" href="#precios">Ver precios</a>
-            <a class="hero-cta-alt" href="/demo-menu">Probar el menú demo</a>
+            <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
+            <a class="hero-cta-alt" href="/demo-menu">Ver un menú de ejemplo</a>
           </div>
-          <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel →</a></p>
+          <p class="hero-entrar">¿Ya tienes Tapin? <a href="/mis-negocios" style="white-space:nowrap">Entra a tu panel&nbsp;→</a></p>
           <div class="tarjeta-wrap">
             <div class="hero-soporte">
               <div class="soporte-acrilico"><img class="hero-placa" src="${FOTO_PLACA_PLANA}" alt="Placa de mesa Tapin: acerca tu celular o escanea el código para ver el menú" width="560" height="734"></div>
@@ -8470,9 +8471,9 @@ app.get("/", (req, res) => {
 
         <div class="contenido">
           <div class="stats-strip">
-            <div><strong>Sin complicaciones</strong><span>Todo desde el navegador</span></div>
-            <div><strong>Desde el celular</strong><span>Para ver el menú, pedir y dejar una reseña</span></div>
-            <div><strong>Sin apps</strong><span>Tus clientes no instalan nada</span></div>
+            <div><strong>Sin apps</strong><span>Ni tú ni tus clientes instalan nada</span></div>
+            <div><strong>$0 de comisión</strong><span>Tus clientes te pagan directo a ti</span></div>
+            <div><strong>Más reseñas</strong><span>Al terminar, invitamos a tu cliente a calificarte en Google</span></div>
           </div>
 
           <div class="empezar" id="empezar">
@@ -8480,37 +8481,36 @@ app.get("/", (req, res) => {
               <div class="perfil perfil-1">
                 <div class="perfil-icono" aria-hidden="true">✦</div>
                 <h3>Tengo restaurante o cafetería</h3>
-                <p>Menú, pedidos, cocina y reseñas en Google. 30 días gratis.</p>
+                <p>Tus clientes ven el menú y piden desde la mesa. Los pedidos llegan solos a la cocina. Pruébalo 30 días gratis, sin tarjeta.</p>
                 <div class="perfil-botones">
                   <a class="perfil-btn principal" href="/registro">Probar 30 días gratis</a>
-                  <a class="perfil-btn" href="/demo-menu">Probar el menú demo</a>
+                  <a class="perfil-btn" href="/demo-menu">Ver un menú de ejemplo</a>
                 </div>
               </div>
             </div>
-            <p class="ya-uso">¿Ya usas Tapin? <a href="/mis-negocios">Soy el dueño</a> · <a href="/mis-negocios#cocina">Cocina o caja</a> · <a href="/mis-negocios#mesero">Mesero</a> · <a href="/mis-negocios#cliente">Soy cliente</a></p>
+            <p class="ya-uso">¿Ya usas Tapin? Entra como: <a href="/mis-negocios">Dueño</a> · <a href="/mis-negocios#cocina">Cocina o caja</a> · <a href="/mis-negocios#mesero">Mesero</a> · <a href="/mis-negocios#cliente">Cliente</a></p>
           </div>
 
           <div id="como-funciona">
             <div class="seccion-titulo">Así funciona</div>
-            <div class="seccion-sub">Para restaurantes y cafeterías.</div>
+            <div class="seccion-sub">Tres pasos para tu cliente. Nadie instala nada.</div>
             <div class="pasos">
-              <div class="paso"><div class="paso-num">1</div><h3>El cliente abre el menú</h3><p>Toca la placa de su mesa o escanea el QR. Sin instalar nada.</p></div>
-              <div class="paso"><div class="paso-num">2</div><h3>Pide y llega a la cocina</h3><p>El pedido aparece con su número y la mesa.</p></div>
-              <div class="paso"><div class="paso-num">3</div><h3>Deja su reseña en Google</h3><p>Al terminar, Tapin lo invita a calificarte en Google con un solo toque.</p></div>
+              <div class="paso"><div class="paso-num">1</div><h3>Abre el menú</h3><p>Toca la placa de su mesa o escanea el código QR con la cámara.</p></div>
+              <div class="paso"><div class="paso-num">2</div><h3>Pide</h3><p>El pedido llega a la cocina con su número y el de la mesa.</p></div>
+              <div class="paso"><div class="paso-num">3</div><h3>Te califica en Google</h3><p>Al terminar, Tapin lo invita a dejarte una reseña con un solo toque.</p></div>
             </div>
           </div>
 
           <div id="menus">
-            <h3 class="menus-opciones">Todo incluido: tú eliges cómo lo usas</h3>
+            <h3 class="menus-opciones">Elige cómo usarlo. Todo está incluido.</h3>
             <div class="pasos">
-              <div class="paso"><h3>Solo menú</h3><p>Ideal para empezar.</p></div>
-              <div class="paso"><h3>Pedir y recoger</h3><p>Ideal para cafeterías y comida rápida.</p></div>
-              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>Tu mismo equipo atiende más mesas en la hora pico.</p></div>
+              <div class="paso"><h3>Solo menú</h3><p>Para empezar: tus clientes ven la carta en su celular.</p></div>
+              <div class="paso"><h3>Pedir y recoger</h3><p>Para cafeterías y comida rápida: piden y recogen en la barra.</p></div>
+              <div class="paso"><h3>Pedir y recibir en la mesa</h3><p>En la hora pico, tu mismo equipo atiende más mesas.</p></div>
             </div>
             <div class="hero-cta-row">
               <a class="hero-cta-main" href="/registro">Probar 30 días gratis</a>
-              <a class="hero-cta-alt" href="/demo-menu">Probar la demo</a>
-              <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona</a>
+              <a class="hero-cta-alt" href="/como-funciona">Ver cómo funciona, paso a paso</a>
             </div>
           </div>
 
@@ -8524,7 +8524,7 @@ app.get("/", (req, res) => {
                 <ul>
                   <li><span class="check">✓</span> Menú con QR por mesa, o usa tu QR actual</li>
                   <li><span class="check">✓</span> Pedidos para recoger o en la mesa</li>
-                  <li><span class="check">✓</span> Pantalla de cocina, Mesas en vivo y avisos a meseros</li>
+                  <li><span class="check">✓</span> Pantalla para la cocina, todas tus mesas a la vista y avisos a los meseros</li>
                   <li><span class="check">✓</span> El cliente te paga directo a ti: $0 de comisión</li>
                   <li><span class="check">✓</span> Te montamos el menú desde fotos o PDF</li>
                   <li><span class="check">✓</span> Al terminar, invita al cliente a dejar su reseña en Google</li>
@@ -8532,11 +8532,11 @@ app.get("/", (req, res) => {
                 <div class="para-mesas">
                   ${FOTO_PLACA ? `<img src="${FOTO_PLACA}" alt="Placa de mesa Tapin con código QR y zona NFC para acercar el celular" loading="lazy" width="1024" height="1280">` : ""}
                   <b>Placas para tus mesas (opcional)</b>
-                  <span>NFC + QR, lista para cada mesa · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
+                  <span>Se leen acercando el celular o con la cámara · $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una</span>
                   <span class="para-mesas-nota">¿Ya tienes tus QR? Los conectamos a Tapin sin costo.</span>
                 </div>
                 <a class="cta" style="margin-top:20px;" href="/registro">Probar 30 días gratis</a>
-                <p class="plan-nota">Sin tarjeta de crédito. Mensual sin permanencia: cancelas cuando quieras.<br>Anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} (pagas 10 meses, usas 12), hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses usados a precio mensual, descontando lo que ya diste.</p>
+                <p class="plan-nota"><b>Sin tarjeta de crédito para empezar.</b><br>Plan mensual: sin permanencia, cancelas cuando quieras.<br>Plan anual: $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")}. Pagas 10 meses y usas 12. Puedes pagarlo hasta en 3 cuotas.<br>Si cancelas el anual antes de terminar las cuotas, pagas solo los meses que usaste, a precio mensual, menos lo que ya pagaste.</p>
               </div>
             </div>
           </div>
@@ -8547,6 +8547,10 @@ app.get("/", (req, res) => {
               <details class="faq-item">
                 <summary>¿Cobran comisión por cada pedido?</summary>
                 <p>No. Tus clientes te pagan directamente a ti, en tu caja o en tu propia cuenta de pagos. Tapin no recibe ni retiene tu dinero.</p>
+              </details>
+              <details class="faq-item">
+                <summary>¿Cómo paga el cliente?</summary>
+                <p>Tú eliges si paga al pedir o al final, como en cualquier restaurante. Al final puede pagarle al mesero o, si conectas tu cuenta de pagos, pagar desde su celular. Si son varios, pueden dividir la cuenta y cada uno paga su parte.</p>
               </details>
               <details class="faq-item">
                 <summary>¿Hay contrato de permanencia?</summary>
@@ -8570,7 +8574,7 @@ app.get("/", (req, res) => {
               </details>
               <details class="faq-item">
                 <summary>¿Funciona con todos los celulares?</summary>
-                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, leen la placa con NFC, y cualquier celular puede escanear el código QR.</p>
+                <p>Sí. La mayoría de celulares actuales, incluidos los iPhone, abren el menú con solo acercarlos a la placa. Y cualquier celular con cámara puede escanear el código QR.</p>
               </details>
             </div>
           </div>
