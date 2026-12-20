@@ -23,6 +23,8 @@ const PERMITIDAS = [
   /^\/img\/placa-plana\.webp$/,
   /^\/menu\/pruebas$/,
   /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
+  // Cuenta abierta: dividir la cuenta y la página de cada parte.
+  /^\/mesa\/pruebas\/[a-z0-9]+\/(cuenta(\/[a-f0-9]+\/anular)?|parte\/[a-f0-9]+(\/datos)?)$/,
   /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/mesero\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/entrar$/,

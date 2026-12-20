@@ -38,6 +38,12 @@ const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
 const EN_LINEA = "En línea"; // se confirma solo
+// "Al final" (como en un restaurante normal): se pide sin elegir cómo pagar, y al
+// terminar se paga la cuenta de la mesa: toda junta, por partes o con el mesero.
+const AL_FINAL = "Al final";
+const POR_PARTES = "Cuenta por partes"; // pagado con las partes de una cuenta
+const MAX_PARTES = 20;
+const MIN_PARTE = 1000; // ningún sistema de pago acepta cobros tan pequeños
 const SISTEMAS = {
   wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay",
   payu: "PayU", openpay: "Openpay", redeban: "Redeban",
@@ -257,6 +263,15 @@ module.exports = function montarRestaurante(app, deps) {
       let quitadas = 0;
       datos.ordenes = datos.ordenes.filter((o) => abierta(o) || quitadas++ >= sobran);
     }
+    // Cuentas por partes: se guardan mientras exista alguno de sus pedidos, o 2 días.
+    if (datos.cuentas || datos.partes) {
+      const usadas = new Set(datos.ordenes.map((o) => o.cuentaId).filter(Boolean));
+      const limite = Date.now() - 2 * 864e5;
+      datos.cuentas = (datos.cuentas || []).filter((cu) => usadas.has(cu.id) || Date.parse(cu.creadaEl) > limite
+        || (datos.partes || []).some((p) => p.cuentaId === cu.id && p.devolver));
+      const vivas = new Set(datos.cuentas.map((cu) => cu.id));
+      datos.partes = (datos.partes || []).filter((p) => vivas.has(p.cuentaId));
+    }
     borrarDatosViejos(datos);
     const guardada = copia(datos);
     guardarConCache(archivoComandas(slug), { slug, datos: guardada }, true);
@@ -362,7 +377,7 @@ module.exports = function montarRestaurante(app, deps) {
       pedidos30 += 1;
       horas[horaDe(f)] += 1;
       if (o.mesa) mesas.set(o.mesa, (mesas.get(o.mesa) || 0) + 1);
-      const pago = o.pagoTx ? EN_LINEA : o.pago || "Sin elegir";
+      const pago = o.pagoTx ? EN_LINEA : o.pagoCuenta ? POR_PARTES : o.pago || "Sin elegir";
       pagos.set(pago, (pagos.get(pago) || 0) + 1);
       for (const it of o.items || []) {
         const p = productos.get(it.nombre) || { nombre: it.nombre, cantidad: 0, ventas: 0 };
@@ -931,7 +946,7 @@ module.exports = function montarRestaurante(app, deps) {
     return conTurno(`revisar:${slug}:${referencia}`, async () => {
       const buscar = () => {
         const comandas = leerComandas(slug);
-        const orden = comandas.ordenes.find((o) => o.id === ordenId);
+        const orden = cobrables(comandas).find((o) => o.id === ordenId);
         const intento = orden && (orden.intentosPago || []).find((i) => i.referencia === referencia);
         return intento ? { comandas, orden, intento } : null;
       };
@@ -952,7 +967,7 @@ module.exports = function montarRestaurante(app, deps) {
       for (const tx of r.txs) {
         if (!/^[\w-]{1,80}$/.test(tx.id)) continue;
         tx.id = `${d.intento.sistema}-${tx.id}`.slice(0, 80);
-        const deOtro = d.comandas.ordenes.some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
+        const deOtro = cobrables(d.comandas).some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
         if (!deOtro) aplicarTransaccion(d.orden, d.intento, tx);
       }
       if (!["APPROVED", "VOIDED"].includes(d.intento.estado)) {
@@ -960,6 +975,7 @@ module.exports = function montarRestaurante(app, deps) {
       }
       if (JSON.stringify(d.orden) !== antesTexto) {
         d.orden.actualizadaEl = new Date().toISOString();
+        trasCobro(d.comandas, d.orden);
         guardarComandas(slug, d.comandas);
       }
       return true;
@@ -985,7 +1001,10 @@ module.exports = function montarRestaurante(app, deps) {
   // Aunque el cliente cierre la página y la cocina esté apagada.
   setInterval(() => {
     try {
-      for (const slug of negociosConComandas) revisarPendientes(slug, comandasDe(slug)?.ordenes || []);
+      for (const slug of negociosConComandas) {
+        const c = comandasDe(slug);
+        revisarPendientes(slug, c ? cobrables(c) : []);
+      }
     } catch (err) {
       console.error("[pagos] error en la revisión periódica:", err.message);
     }
@@ -1014,7 +1033,7 @@ module.exports = function montarRestaurante(app, deps) {
     rest.transferencias || (rest.transferencia ? [{ id: "anterior", ...rest.transferencia }] : []);
   // Datos para un pago que Tapin no puede confirmar, o null si no aplica.
   function comoPagar(rest, o) {
-    if (o.pagado || o.devolver || o.estado === "cancelado") return null;
+    if (o.pagado || o.devolver || o.estado === "cancelado" || (o.cuentaId && !esParte(o))) return null;
     if (o.pago === ENLACE && rest.enlaceCobro) {
       return { tipo: "enlace", ...rest.enlaceCobro, dominio: new URL(rest.enlaceCobro.url).hostname };
     }
@@ -1025,9 +1044,148 @@ module.exports = function montarRestaurante(app, deps) {
   function puedePagarEnLinea(slug, rest, o) {
     const i = ultimoIntento(o);
     // Si ya tiene otros datos para pagar, no se ofrece otro cobro: evita pagos dobles.
+    // Un pedido que está en una cuenta se paga con sus partes, no por separado.
     return !comoPagar(rest, o) && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado" && o.total > 0
-      && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
+      && !(o.cuentaId && !esParte(o)) && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
   }
+  // Las partes de una cuenta tienen su número de parte (k); los pedidos no.
+  const esParte = (x) => !!(x && x.k && x.cuentaId);
+
+  // ---------- La cuenta de la mesa: toda junta o por partes ----------
+  // Una cuenta junta pedidos sin pagar y se divide en partes. Cada parte se cobra
+  // como un pedido (mismos sistemas de pago, mismas revisiones) y, cuando todas
+  // están pagadas, los pedidos quedan pagados. Los montos los calcula el servidor.
+  const cuentasDe = (c) => (c.cuentas = c.cuentas || []);
+  const partesDe = (c) => (c.partes = c.partes || []);
+  // Todo lo que se puede cobrar en línea: pedidos y partes de cuentas.
+  const cobrables = (c) => [...c.ordenes, ...(c.partes || [])];
+  const partesDeCuenta = (c, cu) => (c.partes || []).filter((p) => p.cuentaId === cu.id && p.estado !== "cancelado");
+  // Hay un pago abierto que todavía se puede completar.
+  function pagoEnCurso(x) {
+    const i = ultimoIntento(x);
+    return !!i && (!i.estado || i.estado === "PENDING") && Date.now() < Date.parse(i.vence) + 10 * 60 * 1000;
+  }
+  // Con dinero (o un pago abierto) en alguna parte, la cuenta ya no se puede rehacer.
+  const cuentaTocada = (c, cu) => partesDeCuenta(c, cu).some((p) => p.pagado || p.pagoPrueba || p.devolver || pagoEnCurso(p));
+  // Lo mismo que ve el cliente: partes de $100 redondeadas hacia arriba; la última paga lo que falta.
+  function repartir(monto, n) {
+    const cada = Math.ceil(monto / n / 100) * 100;
+    const ultimo = monto - cada * (n - 1);
+    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
+    return { cada, ultimo };
+  }
+  // Reparte "extra" según el peso de cada uno; lo que sobra del redondeo va al último.
+  function proporcional(extra, pesos) {
+    const suma = pesos.reduce((s, x) => s + x, 0);
+    if (!extra || !suma) return pesos.map(() => 0);
+    const partes = pesos.map((x) => Math.floor((extra * x) / suma));
+    partes[partes.length - 1] += extra - partes.reduce((s, x) => s + x, 0);
+    return partes;
+  }
+  // Un pedido puede entrar a una cuenta para pagarse en línea.
+  const cuentable = (slug, rest, o) => !o.cuentaId && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado"
+    && o.total > 0 && !comoPagar(rest, o) && !pagoEnCurso(o) && cobraEnLinea(slug, rest);
+  // Deja la cuenta sin efecto (solo si no tiene dinero): sus pedidos vuelven a estar libres.
+  function anularCuenta(comandas, cu) {
+    cu.estado = "anulada";
+    for (const p of partesDe(comandas)) if (p.cuentaId === cu.id) p.estado = "cancelado";
+    for (const o of comandas.ordenes) if (o.cuentaId === cu.id) delete o.cuentaId;
+  }
+  // Pone los pedidos como pagados cuando todas las partes lo están (y al revés si
+  // se anula el pago de una parte). La propina de la cuenta se reparte entre ellos.
+  function liquidarCuenta(comandas, cu) {
+    if (!cu || cu.estado === "anulada") return;
+    const partes = partesDeCuenta(comandas, cu);
+    const ordenes = comandas.ordenes.filter((o) => o.cuentaId === cu.id);
+    const pagada = partes.length > 0 && partes.every((p) => p.pagado);
+    const ahora = new Date().toISOString();
+    if (pagada && cu.estado !== "pagada") {
+      cu.estado = "pagada";
+      cu.pagadaEl = ahora;
+      const vivos = ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado);
+      const propinas = proporcional(cu.propina || 0, vivos.map((o) => o.total));
+      for (const o of ordenes) {
+        if (o.estado === "cancelado" || o.pagado) {
+          // Se cobró en la cuenta, pero se canceló o ya se había pagado aparte: se devuelve.
+          o.devolver = (o.devolver || 0) + o.total;
+          o.devolverEn = POR_PARTES;
+        } else {
+          const s = propinas[vivos.indexOf(o)];
+          if (s) Object.assign(o, { subtotal: o.subtotal || o.total, propina: (o.propina || 0) + s, total: o.total + s, propinaCuenta: s });
+          Object.assign(o, { pagado: true, pagadoCon: POR_PARTES, pagoCuenta: cu.id });
+          delete o.pagoAnulado;
+        }
+        o.actualizadaEl = ahora;
+      }
+    } else if (!pagada && cu.estado === "pagada") {
+      // Se anuló el pago de una parte: los pedidos vuelven a quedar por cobrar.
+      cu.estado = "abierta";
+      for (const o of ordenes) {
+        if (o.pagoCuenta !== cu.id) continue;
+        if (o.propinaCuenta) {
+          o.total -= o.propinaCuenta;
+          o.propina -= o.propinaCuenta;
+          if (!o.propina) { delete o.propina; delete o.subtotal; }
+          delete o.propinaCuenta;
+        }
+        Object.assign(o, { pagado: false, pagoAnulado: true });
+        delete o.pagoCuenta;
+        delete o.pagadoCon;
+        o.actualizadaEl = ahora;
+      }
+    }
+    // Pagos de prueba: nunca cuentan como dinero, pero se ve que la cuenta quedó cubierta.
+    if (!pagada && partes.length && partes.every((p) => p.pagado || p.pagoPrueba)) {
+      for (const o of ordenes) o.pagoPrueba = true;
+    }
+  }
+  // Después de cobrar algo: si es una parte, revisa su cuenta.
+  function trasCobro(comandas, x) {
+    if (esParte(x)) liquidarCuenta(comandas, cuentasDe(comandas).find((cu) => cu.id === x.cuentaId));
+  }
+  const parteParaCliente = (slug, rest, p) => ({
+    id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado, prueba: !!p.pagoPrueba, devolver: p.devolver || 0,
+    enLinea: !!p.pagoTx, pagoEstado: estadoPago(p), pagable: puedePagarEnLinea(slug, rest, p), items: p.items || null,
+  });
+  function cuentaPublica(slug, rest, comandas, id) {
+    const cu = id && cuentasDe(comandas).find((x) => x.id === id);
+    if (!cu || cu.estado === "anulada") return null;
+    const partes = partesDeCuenta(comandas, cu);
+    return {
+      id: cu.id, estado: cu.estado, subtotal: cu.subtotal, propina: cu.propina || 0, total: cu.total, n: partes.length,
+      pagadas: partes.filter((p) => p.pagado).length,
+      falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      cambiable: cu.estado === "abierta" && !cuentaTocada(comandas, cu),
+      partes: partes.map((p) => parteParaCliente(slug, rest, p)),
+    };
+  }
+  // Para la cocina, los meseros y el dueño: cómo va la cuenta de un pedido.
+  function cuentaParaEquipo(comandas, o) {
+    const cu = o.cuentaId && cuentasDe(comandas).find((x) => x.id === o.cuentaId);
+    if (!cu || cu.estado === "anulada") return null;
+    const partes = partesDeCuenta(comandas, cu);
+    const deLaCuenta = comandas.ordenes.filter((x) => x.cuentaId === cu.id);
+    return {
+      id: cu.id, estado: cu.estado, total: cu.total, propina: cu.propina || 0, n: partes.length,
+      pagadas: partes.filter((p) => p.pagado).length,
+      falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      tocada: cuentaTocada(comandas, cu),
+      // Los botones de cobrar partes van en un solo pedido de la cuenta.
+      principal: deLaCuenta.length ? deLaCuenta[0].id === o.id : true,
+      pedidos: deLaCuenta.map((x) => x.numero),
+      partes: partes.map((p) => ({
+        id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado, prueba: !!p.pagoPrueba,
+        enLinea: !!p.pagoTx, pagoEstado: estadoPago(p), pagoCon: nombreSistema(ultimoIntento(p)),
+      })),
+    };
+  }
+  // Partes con dinero por devolver (su cuenta se anuló o se pagó dos veces):
+  // la cocina y el dueño las ven como un pedido más que hay que devolver.
+  const partesPorDevolver = (comandas) => (comandas.partes || []).filter((p) => p.devolver).map((p) => ({
+    id: p.id, numero: p.numero, nombre: "Parte " + p.k + " de " + p.n + " de una cuenta", mesa: p.mesa, mesaCodigo: p.mesaCodigo,
+    estado: "cancelado", items: [], total: p.total, pagado: !!p.pagado, devolver: p.devolver, devolverEn: p.devolverEn,
+    devolverTx: p.devolverTx, pagoTx: p.pagoTx, creadaEl: p.creadaEl, actualizadaEl: p.actualizadaEl, esParte: true,
+  }));
 
   const ESTILO = `
     ${ESTILO_BASE}
@@ -1114,12 +1272,13 @@ module.exports = function montarRestaurante(app, deps) {
   });
 
   // Lo que el cliente puede ver de su comanda.
-  function comandaPublica(slug, rest, o) {
+  function comandaPublica(slug, rest, o, comandas) {
     return {
       pago: o.pago, pagoCon: ultimoIntento(o) ? nombreSistema(ultimoIntento(o)) : SISTEMAS[sistemaActivo(slug, rest)] || "", enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
       pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
+      cuentable: cuentable(slug, rest, o), cuenta: comandas ? cuentaPublica(slug, rest, comandas, o.cuentaId) : null,
       id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total, propina: o.propina || 0,
-      entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
+      entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad, precio: i.precio })),
     };
   }
 
@@ -1133,6 +1292,9 @@ module.exports = function montarRestaurante(app, deps) {
       propina: propinaActiva(rest),
       propinas: PROPINAS_SUGERIDAS,
       enLinea: EN_LINEA,
+      alFinal: AL_FINAL,
+      maxPartes: MAX_PARTES,
+      minParte: MIN_PARTE,
       sistema: SISTEMAS[activo] || "",
       pruebaPago: (rest[activo] || {}).ambiente === "test",
       enlacePago: ENLACE,
@@ -1148,7 +1310,16 @@ module.exports = function montarRestaurante(app, deps) {
       return paginaMensaje(res, 404, ctx ? "Menú no disponible" : "Mesa no encontrada", "Este enlace no está activo. Pide ayuda en la caja.");
     }
     const { negocio, rest, mesa } = ctx;
+    // En la placa de una mesa se ven las cuentas por partes abiertas: quien toca la
+    // placa puede pagar su parte. Con el enlace general no, porque la mesa la elige
+    // el cliente (ahí se comparte el enlace de la parte).
+    const comandas = leerComandas(req.params.slug);
+    const cuentasMesa = ctx.general ? [] : cuentasDe(comandas)
+      .filter((cu) => cu.mesaCodigo === mesa.codigo && cu.estado === "abierta" && Date.now() - Date.parse(cu.creadaEl) < 6 * 36e5)
+      .map((cu) => ({ partes: partesDeCuenta(comandas, cu).map((p) => ({ id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado })) }))
+      .filter((cu) => cu.partes.length > 1);
     res.send(paginaMesa(negocio.nombre, mesa.nombre, {
+      negocio: negocio.nombre, cuentasMesa,
       base: `/mesa/${encodeURIComponent(req.params.slug)}/${mesa.codigo}`,
       calificar: `/r/${encodeURIComponent(req.params.slug)}`,
       abierto: recibePedidos(ctx),
@@ -1164,8 +1335,9 @@ module.exports = function montarRestaurante(app, deps) {
     const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
       ({ id, categoria, nombre, precio, descripcion, disponible });
     res.send(paginaMesa("Café de ejemplo", "Mesa 1", {
-      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true,
-      entrega: "recoger", cobro: "antes", propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, pagos: [EN_LINEA, ...PAGOS],
+      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: "Café de ejemplo",
+      entrega: "mesa", cobro: "despues", propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
+      maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
       productos: [
         p("d1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
         p("d2", "Bebidas", "Limonada de coco", 11000),
@@ -1233,6 +1405,21 @@ module.exports = function montarRestaurante(app, deps) {
       .m-dividir summary{cursor:pointer;font-weight:800;min-height:32px;display:flex;align-items:center;}
       .m-dividir .r-cant{justify-content:flex-start;margin:10px 0;}
       .m-dividir-res{font-size:1.1rem;font-weight:800;}
+      .m-cuenta{scroll-margin-top:16px;}
+      .m-dividir .r-cant b{padding:0 12px;white-space:nowrap;}
+      .m-cuenta-titulo{font-size:1.35rem;margin:0;}
+      .m-boton-ancho{display:flex;width:100%;align-items:center;justify-content:center;margin-top:12px;min-height:50px;border-radius:14px;font-size:1rem;}
+      .m-modos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;}
+      .m-quien{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--r-borde);padding:6px 0;}
+      .m-quien span{min-width:0;overflow-wrap:anywhere;}
+      .m-quien select{width:auto;margin:0;flex:none;}
+      .m-dividir-lista{margin:10px 0;padding-left:18px;font-weight:700;}
+      .m-barra{height:10px;border-radius:99px;background:var(--r-tenue);overflow:hidden;margin:-6px 0 12px;}
+      .m-barra span{display:block;height:100%;background:${MARCA.verde};border-radius:99px;}
+      .m-parte{border:1px solid var(--r-borde);border-radius:14px;padding:12px;margin-top:10px;}
+      .m-parte.pagada{background:var(--r-tenue);}
+      .m-parte-estado{font-weight:700;margin-top:4px;}
+      .m-parte-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
       .r-barra{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--r-caja);border-top:1px solid var(--r-borde);box-shadow:0 -10px 30px rgba(6,46,30,.12);z-index:50;}
       .r-barra .r-btn{width:100%;max-width:648px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;border-radius:16px;font-size:1.02rem;padding:12px 20px;}
       html.tapin-dark .r-barra .r-btn,html.tapin-dark .m-pagar{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
@@ -1330,7 +1517,7 @@ module.exports = function montarRestaurante(app, deps) {
     // devolvemos el que ya existe en vez de cobrarlo y prepararlo dos veces.
     const comandas = leerComandas(slug);
     const repetida = comandas.ordenes.find((o) => o.intento === intento && o.mesaCodigo === mesa.codigo);
-    if (repetida) return res.json(comandaPublica(slug, rest, repetida));
+    if (repetida) return res.json(comandaPublica(slug, rest, repetida, comandas));
 
     if (!recibePedidos(ctx)) return res.status(409).json({ error: "En este momento no estamos recibiendo pedidos." });
 
@@ -1344,7 +1531,11 @@ module.exports = function montarRestaurante(app, deps) {
     if (body.pago === ENLACE && !rest.enlaceCobro) {
       return res.status(409).json({ error: "El enlace de pago no está disponible. Elige otra forma de pago.", recargar: true });
     }
-    if (![EN_LINEA, ENLACE, ...PAGOS].includes(body.pago)) return res.status(400).json({ error: "Elige cómo vas a pagar." });
+    // "Al final" solo si el restaurante cobra al final; si lo cambió, el celular se recarga.
+    if (body.pago === AL_FINAL && rest.cobro !== "despues") {
+      return res.status(409).json({ error: "Este restaurante cobra antes de preparar. Elige cómo vas a pagar.", recargar: true });
+    }
+    if (![EN_LINEA, ENLACE, AL_FINAL, ...PAGOS].includes(body.pago)) return res.status(400).json({ error: "Elige cómo vas a pagar." });
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 40) {
       return res.status(400).json({ error: "Tu pedido está vacío o es demasiado grande." });
     }
@@ -1393,16 +1584,211 @@ module.exports = function montarRestaurante(app, deps) {
     };
     comandas.ordenes.push(orden);
     guardarComandas(slug, comandas);
-    res.status(201).json(comandaPublica(slug, rest, orden));
+    res.status(201).json(comandaPublica(slug, rest, orden, comandas));
   });
 
   app.get("/mesa/:slug/:codigo/orden/:id", (req, res) => {
     const ctx = buscarMesa(req);
-    const orden = ctx && leerComandas(req.params.slug).ordenes
-      .find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const orden = comandas && comandas.ordenes.find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
-    revisarPendientes(req.params.slug, [orden]);
-    res.json(comandaPublica(req.params.slug, ctx.rest, orden));
+    const cu = orden.cuentaId && cuentasDe(comandas).find((x) => x.id === orden.cuentaId);
+    revisarPendientes(req.params.slug, [orden, ...(cu ? partesDeCuenta(comandas, cu) : [])]);
+    res.json(comandaPublica(req.params.slug, ctx.rest, orden, comandas));
+  });
+
+  // Arma la cuenta con los pedidos de este celular: un solo pago, partes iguales
+  // o "cada uno lo suyo". El celular dice qué y cómo; los montos salen del servidor.
+  app.post("/mesa/:slug/:codigo/cuenta", limitePorEnlace(20, 200), (req, res) => {
+    const ctx = buscarMesa(req);
+    if (!ctx || !ctx.rest.habilitado) return res.status(404).json({ error: "Mesa no encontrada." });
+    const { slug } = req.params;
+    const { rest } = ctx;
+    const body = req.body || {};
+    if (!cobraEnLinea(slug, rest)) return res.status(409).json({ error: "El pago en línea no está disponible. Paga con el mesero.", recargar: true });
+    const ids = Array.isArray(body.ordenes) ? [...new Set(body.ordenes.filter((x) => typeof x === "string"))] : [];
+    if (ids.length < 1 || ids.length > 30 || ids.length !== body.ordenes.length) return res.status(400).json({ error: "No hay pedidos para pagar." });
+    const intento = texto(body.intento, 64);
+    if (intento.length < 16) return res.status(400).json({ error: "Recarga la página e inténtalo de nuevo." });
+
+    const comandas = leerComandas(slug);
+    const ordenes = ids.map((id) => comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo));
+    if (ordenes.some((o) => !o)) return res.status(404).json({ error: "Uno de tus pedidos ya no está. Recarga la página.", recargar: true });
+    // Doble toque o mala señal: se devuelve la misma cuenta.
+    const misma = cuentasDe(comandas).find((cu) => cu.intento === intento && cu.mesaCodigo === ctx.mesa.codigo && cu.estado !== "anulada");
+    if (misma) return res.json({ cuenta: cuentaPublica(slug, rest, comandas, misma.id) });
+    // Si ya estaban en otra cuenta, se rehace, pero solo si esa no tiene dinero.
+    const previas = [...new Set(ordenes.map((o) => o.cuentaId).filter(Boolean))]
+      .map((id) => cuentasDe(comandas).find((cu) => cu.id === id)).filter(Boolean);
+    if (previas.some((cu) => cu.estado !== "abierta" || cuentaTocada(comandas, cu))) {
+      return res.status(409).json({ error: "Esta cuenta ya se está pagando. Revisa las partes." });
+    }
+    const libres = (o) => o.cuentaId ? previas.some((cu) => cu.id === o.cuentaId) : true;
+    if (ordenes.some((o) => !libres(o) || !cuentable(slug, rest, { ...o, cuentaId: undefined }))) {
+      return res.status(409).json({ error: "Uno de tus pedidos ya se pagó o tiene un pago en curso. Recarga la página.", recargar: true });
+    }
+
+    // Propina voluntaria sobre lo consumido. Si algún pedido ya la tiene, no se pide otra.
+    const subtotal = ordenes.reduce((s, o) => s + o.total, 0);
+    const sinPropinas = ordenes.reduce((s, o) => s + o.total - (o.propina || 0), 0);
+    const yaTienePropina = ordenes.some((o) => o.propina);
+    const propina = yaTienePropina
+      ? (!body.propina || body.propina.tipo === "0" ? 0 : null)
+      : calcularPropina(rest, sinPropinas, body.propina);
+    if (propina === null) return res.status(409).json({ error: "Revisa la propina antes de pagar.", recargar: !propinaActiva(rest) });
+    const total = subtotal + propina;
+    if (body.total !== total) return res.status(409).json({ error: "La cuenta cambió. Revisa el total antes de pagar." });
+
+    // Cuánto paga cada parte, y qué productos lleva (si cada uno paga lo suyo).
+    let montos;
+    let detalle = [];
+    if (body.modo === "uno") {
+      montos = [total];
+    } else if (body.modo === "iguales") {
+      const n = body.n;
+      if (!Number.isInteger(n) || n < 2 || n > MAX_PARTES) return res.status(400).json({ error: `Divide entre 2 y ${MAX_PARTES} personas.` });
+      const r = repartir(total, n);
+      montos = [...Array(n - 1).fill(r.cada), r.ultimo];
+    } else if (body.modo === "productos") {
+      const asignadas = body.partes;
+      if (!Array.isArray(asignadas) || asignadas.length < 2 || asignadas.length > MAX_PARTES) {
+        return res.status(400).json({ error: `Divide entre 2 y ${MAX_PARTES} personas.` });
+      }
+      const usado = new Map();
+      const bases = [];
+      for (const lista of asignadas) {
+        if (!Array.isArray(lista) || lista.length < 1 || lista.length > 200) {
+          return res.status(400).json({ error: "Cada persona debe tener al menos un producto." });
+        }
+        let base = 0;
+        const suyos = new Map();
+        for (const x of lista) {
+          const o = x && ordenes.find((y) => y.id === x.o);
+          const it = o && Number.isInteger(x.i) && x.i >= 0 ? o.items[x.i] : null;
+          if (!it || !Number.isInteger(x.c) || x.c < 1 || x.c > it.cantidad) return res.status(400).json({ error: "Revisa quién pidió cada producto." });
+          const clave = `${o.id}:${x.i}`;
+          usado.set(clave, (usado.get(clave) || 0) + x.c);
+          base += it.precio * x.c;
+          suyos.set(it.nombre, (suyos.get(it.nombre) || 0) + x.c);
+        }
+        bases.push(base);
+        detalle.push([...suyos].map(([nombre, cantidad]) => ({ nombre, cantidad })));
+      }
+      // Cada producto pedido tiene que quedar con alguien, ni más ni menos.
+      const completos = ordenes.every((o) => o.items.every((it, i) => usado.get(`${o.id}:${i}`) === it.cantidad))
+        && [...usado.keys()].every((k) => ordenes.some((o) => k.startsWith(o.id + ":")));
+      if (!completos) return res.status(400).json({ error: "Falta asignar algún producto, o hay uno repetido." });
+      const sumaBases = bases.reduce((s, x) => s + x, 0);
+      if (sumaBases > total) return res.status(409).json({ error: "La cuenta cambió. Revisa el total antes de pagar." });
+      // Propinas (y cualquier diferencia) se reparten según lo que consumió cada uno.
+      const extra = proporcional(total - sumaBases, bases);
+      montos = bases.map((b, i) => b + extra[i]);
+    } else {
+      return res.status(400).json({ error: "Elige cómo van a pagar." });
+    }
+    if (montos.length > 1 && montos.some((m) => m < MIN_PARTE)) {
+      return res.status(409).json({ error: `Cada parte debe ser de al menos ${pesos(MIN_PARTE)}. Dividan entre menos personas.` });
+    }
+    if (montos.reduce((s, x) => s + x, 0) !== total) return res.status(500).json({ error: "No pudimos dividir la cuenta. Inténtalo otra vez." });
+
+    for (const cu of previas) anularCuenta(comandas, cu);
+    const ahora = new Date().toISOString();
+    const n = montos.length;
+    const cu = {
+      id: aleatorio(16), intento, mesaCodigo: ctx.mesa.codigo, mesa: ordenes[0].mesa,
+      numero: Math.min(...ordenes.map((o) => o.numero)), ordenes: ids, modo: body.modo,
+      subtotal, propina, total, estado: "abierta", creadaEl: ahora,
+    };
+    cuentasDe(comandas).push(cu);
+    montos.forEach((monto, i) => partesDe(comandas).push({
+      id: aleatorio(16), cuentaId: cu.id, k: i + 1, n,
+      // Así aparece en el sistema de pago del restaurante.
+      numero: n === 1 ? `${cu.numero} cuenta completa` : `${cu.numero} parte ${i + 1} de ${n}`,
+      nombre: "Cliente", mesaCodigo: cu.mesaCodigo, mesa: cu.mesa, total: monto, pago: EN_LINEA,
+      estado: "abierta", pagado: false, creadaEl: ahora, ...(detalle[i] ? { items: detalle[i] } : {}),
+    }));
+    for (const o of ordenes) o.cuentaId = cu.id;
+    guardarComandas(slug, comandas);
+    res.status(201).json({ cuenta: cuentaPublica(slug, rest, comandas, cu.id) });
+  });
+
+  // Deshace la división (por ejemplo, para dividir entre más personas). Solo si
+  // nadie ha pagado ni está pagando. Hace falta el código de la cuenta, que solo
+  // conoce el celular que la armó (los enlaces de las partes no lo llevan).
+  app.post("/mesa/:slug/:codigo/cuenta/:id/anular", limitePorEnlace(20, 200), (req, res) => {
+    const ctx = buscarMesa(req);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const cu = comandas && cuentasDe(comandas).find((x) => x.id === req.params.id && x.mesaCodigo === ctx.mesa.codigo);
+    if (!cu || cu.estado === "anulada") return res.status(404).json({ error: "Esa cuenta ya no está." });
+    if (cu.estado !== "abierta" || cuentaTocada(comandas, cu)) {
+      return res.status(409).json({ error: "Alguien ya pagó o está pagando una parte. Ya no se puede cambiar la división." });
+    }
+    anularCuenta(comandas, cu);
+    guardarComandas(req.params.slug, comandas);
+    res.json({ ok: true });
+  });
+
+  // La parte de un amigo: la abre en su celular con el enlace compartido (o
+  // tocando la placa de la mesa) y paga solo lo suyo.
+  function buscarParte(req) {
+    const ctx = buscarMesa(req);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const parte = comandas && partesDe(comandas).find((p) => p.id === req.params.id && p.mesaCodigo === ctx.mesa.codigo);
+    const cu = parte && cuentasDe(comandas).find((x) => x.id === parte.cuentaId);
+    return parte && cu ? { ctx, comandas, parte, cu } : null;
+  }
+  function parteConCuenta(slug, d) {
+    const partes = partesDeCuenta(d.comandas, d.cu);
+    return {
+      ...parteParaCliente(slug, d.ctx.rest, d.parte),
+      anulada: d.parte.estado === "cancelado", mesa: d.cu.mesa,
+      cuenta: {
+        estado: d.cu.estado, total: d.cu.total, n: partes.length, pagadas: partes.filter((p) => p.pagado).length,
+        falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      },
+    };
+  }
+  app.get("/mesa/:slug/:codigo/parte/:id/datos", (req, res) => {
+    const d = buscarParte(req);
+    if (!d) return res.status(404).json({ error: "Esta parte ya no está." });
+    revisarPendientes(req.params.slug, [d.parte]);
+    res.json(parteConCuenta(req.params.slug, d));
+  });
+  app.get("/mesa/:slug/:codigo/parte/:id", (req, res) => {
+    const d = buscarParte(req);
+    if (!d) return paginaMensaje(res, 404, "Esta parte ya no está", "Puede que cambiaran la división de la cuenta. Pide el enlace nuevo o paga con el mesero.");
+    const base = `/mesa/${encodeURIComponent(req.params.slug)}/${d.ctx.mesa.codigo}`;
+    const datos = {
+      base, negocio: d.ctx.negocio.nombre, sistema: SISTEMAS[sistemaActivo(req.params.slug, d.ctx.rest)] || "",
+      pruebaPago: (d.ctx.rest[sistemaActivo(req.params.slug, d.ctx.rest)] || {}).ambiente === "test",
+      parte: parteConCuenta(req.params.slug, d), datos: `${base}/parte/${encodeURIComponent(d.parte.id)}/datos`,
+      pagar: `${base}/orden/${encodeURIComponent(d.parte.id)}/pagar`, aviso: `${base}/aviso`,
+      general: !!d.ctx.general,
+    };
+    res.send(pagina(`Tu parte — ${d.ctx.negocio.nombre}`, `
+      .content{max-width:460px;padding:24px 16px 60px;}
+      .pt-monto{font-size:2.4rem;font-weight:800;margin:6px 0;font-variant-numeric:tabular-nums;}
+      .pt-barra{height:12px;border-radius:99px;background:var(--r-tenue);overflow:hidden;margin:10px 0 6px;}
+      .pt-barra span{display:block;height:100%;background:${MARCA.verde};border-radius:99px;transition:width .4s;}
+      .pt-estado{border-radius:12px;padding:12px 14px;font-weight:700;margin:12px 0;background:var(--r-tenue);}
+      .pt-estado.alerta{background:#fff3cd;color:#5c4400;}
+      .pt-pagar{display:flex;align-items:center;justify-content:center;min-height:56px;border-radius:16px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;font-size:1.05rem;text-decoration:none;margin-top:12px;}
+      .pt-items{margin:8px 0 0;padding-left:18px;}
+    `, `
+      <div class="content">
+        <p class="r-suave" style="margin:0;">${escaparHtml(d.ctx.negocio.nombre)} · ${escaparHtml(d.cu.mesa || "")}</p>
+        <h1 class="titulo-pagina" id="pt-titulo" style="margin:4px 0 0;">Tu parte de la cuenta</h1>
+        <div class="r-caja" style="margin-top:14px;">
+          <div class="pt-monto" id="pt-monto"></div>
+          <ul class="pt-items r-suave" id="pt-items" hidden></ul>
+          <div class="pt-barra" aria-hidden="true"><span id="pt-barra"></span></div>
+          <div class="r-suave" id="pt-avance" role="status"></div>
+          <div class="pt-estado" id="pt-estado" role="status"></div>
+          <div id="pt-acciones"></div>
+        </div>
+        <p class="r-suave" id="pt-nota"></p>
+      </div>
+      <script>(${clienteParte.toString()})(${jsonScript(datos)});</script>`));
   });
 
   // Mercado Pago y Bold: crea el cobro en la cuenta del restaurante, o sigue con
@@ -1412,7 +1798,7 @@ module.exports = function montarRestaurante(app, deps) {
     const leerTodo = () => {
       const ctx = buscarMesa(req);
       const comandas = ctx && leerComandas(slug);
-      const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+      const orden = comandas && cobrables(comandas).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
       return orden ? { ctx, comandas, orden, sistema: sistemaActivo(slug, ctx.rest) } : null;
     };
     const enCurso = () => paginaMensaje(res, 409, "Estamos revisando tu pago anterior", "No pagues de nuevo. Espera unos minutos o acércate a la caja.");
@@ -1446,7 +1832,7 @@ module.exports = function montarRestaurante(app, deps) {
     // PlacetoPay lleva una referencia más corta, por si limita su tamaño.
     const referencia = sistema === "placetopay" ? `t-${id.slice(0, 24)}-${numero}` : `tapinmenu-${id}-${numero}`;
     const vence = Date.now() + MINUTOS_PAGO * 60 * 1000;
-    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${base}/volver`, {
+    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${volverA(base, d.orden)}`, {
       ip: String(req.ip || "").replace(/^::ffff:/, "").slice(0, 46) || "127.0.0.1",
       navegador: String(req.get("user-agent") || "navegador").slice(0, 255),
     });
@@ -1472,13 +1858,16 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(303, creado.url);
   }
 
+  // A dónde vuelve el cliente después de pagar: la parte vuelve a su propia página.
+  const volverA = (base, x) => (esParte(x) ? `${base}/parte/${encodeURIComponent(x.id)}` : `${base}/volver`);
+
   // Manda a la página de pago del sistema que usa el restaurante. El monto sale
-  // del pedido guardado, así que no se puede cambiar desde el celular.
+  // del pedido (o de la parte) guardado, así que no se puede cambiar desde el celular.
   app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res, next) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
     const comandas = ctx && leerComandas(slug);
-    const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    const orden = comandas && cobrables(comandas).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
     const previo = ultimoIntento(orden);
@@ -1509,7 +1898,7 @@ module.exports = function montarRestaurante(app, deps) {
     const datos = new URLSearchParams({
       "public-key": cred.publica, currency: "COP", "amount-in-cents": centavos, reference: intento.referencia,
       "signature:integrity": sha256(intento.referencia + centavos + "COP" + intento.vence + cred.integridad),
-      "redirect-url": `${req.protocol}://${req.get("host")}${base}/volver`,
+      "redirect-url": `${req.protocol}://${req.get("host")}${volverA(base, orden)}`,
       "expiration-time": intento.vence,
     });
     res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
@@ -1518,7 +1907,7 @@ module.exports = function montarRestaurante(app, deps) {
   app.get("/mesa/:slug/:codigo/orden/:id/ir-a-pagar", limitePorEnlace(40, 400), (req, res) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
-    const orden = ctx && leerComandas(slug).ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    const orden = ctx && cobrables(leerComandas(slug)).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
     const i = ultimoIntento(orden);
@@ -1576,17 +1965,18 @@ module.exports = function montarRestaurante(app, deps) {
     if (aviso.event !== "transaction.updated" || ambiente !== cred.ambiente || !/^[\w-]{1,80}$/.test(tx.id)) return res.json({ ok: true });
     const comandas = leerComandas(slug);
     let intento;
-    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+    const orden = cobrables(comandas).find((o) => (intento = (o.intentosPago || [])
       .find((i) => i.referencia === tx.reference && i.ambiente === ambiente)));
     if (!orden) return res.json({ ok: true });
     if (tx.currency !== "COP" || tx.amount_in_cents !== orden.total * 100) {
       console.error(`[pagos] ${slug}: el monto o la moneda no coincide con el pedido ${orden.id}`);
       return res.json({ ok: true });
     }
-    // Una transacción solo puede pagar un pedido, aunque el aviso se repita.
-    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
+    // Una transacción solo puede pagar un pedido (o una parte), aunque el aviso se repita.
+    const deOtro = cobrables(comandas).some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
     if (!deOtro && aplicarTransaccion(orden, intento, tx)) {
       orden.actualizadaEl = new Date().toISOString();
+      trasCobro(comandas, orden);
       guardarComandas(slug, comandas);
     }
     res.json({ ok: true });
@@ -1616,7 +2006,7 @@ module.exports = function montarRestaurante(app, deps) {
     if (!estado || !/^[\w-]{1,70}$/.test(idTx)) return res.json({ ok: true });
     const comandas = leerComandas(slug);
     let intento;
-    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+    const orden = cobrables(comandas).find((o) => (intento = (o.intentosPago || [])
       .find((i) => i.sistema === "redeban" && i.referencia === tx.dev_reference)));
     // Puede ser una venta del restaurante que no es de Tapin: se responde 200.
     if (!orden || String(aviso.user.id) !== orden.id || intento.ambiente !== con.ambiente
@@ -1626,9 +2016,10 @@ module.exports = function montarRestaurante(app, deps) {
       return res.json({ ok: true });
     }
     const t = { id: `redeban-${idTx}`, status: estado };
-    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === t.id));
+    const deOtro = cobrables(comandas).some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === t.id));
     if (!deOtro && aplicarTransaccion(orden, intento, t)) {
       orden.actualizadaEl = new Date().toISOString();
+      trasCobro(comandas, orden);
       guardarComandas(slug, comandas);
     }
     res.json({ ok: true });
@@ -2033,11 +2424,15 @@ module.exports = function montarRestaurante(app, deps) {
   }
 
   function datosEquipo(req, res) {
-    const { ordenes, avisos } = leerComandas(req.params.slug);
-    revisarPendientes(req.params.slug, ordenes);
+    const comandas = leerComandas(req.params.slug);
+    const { ordenes, avisos } = comandas;
+    revisarPendientes(req.params.slug, cobrables(comandas));
     res.json({
-      ordenes: ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-        ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) })),
+      ordenes: [
+        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
+          ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })), cuenta: cuentaParaEquipo(comandas, o) })),
+        ...partesPorDevolver(comandas).map(({ mesaCodigo, ...p }) => p),
+      ],
       avisos: avisos.map(({ mesaCodigo, ...a }) => a),
     });
   }
@@ -2053,12 +2448,57 @@ module.exports = function montarRestaurante(app, deps) {
   });
   app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => accionOrden(req, res));
 
+  // Una parte de una cuenta: el equipo la cobra en efectivo o datáfono, o anota
+  // que devolvió su dinero.
+  function accionParte(req, res, comandas, parte) {
+    const { slug } = req.params;
+    const { accion } = req.body || {};
+    const quien = (req.quien && req.quien.nombre) || "Equipo";
+    let hecho;
+    if (accion === "pagar") {
+      if (parte.estado === "cancelado") return res.status(409).json({ error: "Esa parte ya no está: cambiaron la división de la cuenta." });
+      if (parte.pagado) return res.json({ ok: true });
+      parte.pagado = true;
+      parte.pagadoCon = "";
+      delete parte.pagoAnulado;
+      hecho = "Cobró en el restaurante";
+    } else if (accion === "devuelto") {
+      if (!parte.devolver) return res.status(409).json({ error: "Esa parte no tiene pagos por devolver." });
+      parte.devuelto = (parte.devuelto || 0) + parte.devolver;
+      delete parte.devolver;
+      hecho = "Registró la devolución de";
+    } else {
+      return res.status(400).json({ error: "Acción no válida." });
+    }
+    parte.actualizadaEl = new Date().toISOString();
+    parte.historial = [...(parte.historial || []), { cuando: parte.actualizadaEl, quien, que: hecho }].slice(-20);
+    trasCobro(comandas, parte);
+    guardarComandas(slug, comandas);
+    const rest = leerRestaurante(slug);
+    anotar(rest, quien, `${hecho} la parte ${parte.k} de ${parte.n} de la cuenta #${parte.numero.split(" ")[0]} (${parte.mesa || "sin mesa"}, ${pesos(parte.total)})`);
+    guardarRestaurante(slug, rest);
+    res.json({ ok: true });
+  }
+
   function accionOrden(req, res) {
     const { slug, id } = req.params;
     const { accion, desde } = req.body || {};
     const comandas = leerComandas(slug);
     const orden = comandas.ordenes.find((o) => o.id === id);
-    if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+    if (!orden) {
+      const parte = partesDe(comandas).find((p) => p.id === id);
+      if (parte) return accionParte(req, res, comandas, parte);
+      return res.status(404).json({ error: "Pedido no encontrado." });
+    }
+    // Pedido dentro de una cuenta por partes. Si nadie ha pagado, la cuenta se
+    // deshace y el pedido sigue como siempre. Si ya hay dinero, se cobran las partes.
+    const cuenta = orden.cuentaId && cuentasDe(comandas).find((cu) => cu.id === orden.cuentaId && cu.estado === "abierta");
+    if (cuenta && ["pagar", "sinpagar", "cancelar"].includes(accion)) {
+      if (!cuentaTocada(comandas, cuenta)) anularCuenta(comandas, cuenta);
+      else if (accion !== "cancelar") {
+        return res.status(409).json({ error: "Este pedido está en una cuenta por partes que ya empezaron a pagar. Cobra las partes que faltan." });
+      }
+    }
 
     if (accion === "pagar") {
       if (orden.estado === "cancelado") return res.status(409).json({ error: "Ese pedido fue cancelado." });
@@ -2707,8 +3147,9 @@ ${seccionResumen}
             <option value="USD" disabled>USD: dólar (próximamente)</option></select></label>
           <label>Cuando el pedido está listo<select class="r-campo" name="entrega">
             ${opcion("recoger", rest.entrega, "El cliente lo recoge en la barra")}${opcion("mesa", rest.entrega, "Se lo llevamos a la mesa")}</select></label>
-          <label>El cliente paga<select class="r-campo" name="cobro">
-            ${opcion("antes", rest.cobro, "Antes de prepararlo")}${opcion("despues", rest.cobro, "Al final")}</select></label>
+          <label>¿Cuándo paga el cliente?<select class="r-campo" name="cobro">
+            ${opcion("despues", rest.cobro, "Al final, como en un restaurante normal")}${opcion("antes", rest.cobro, "Antes de preparar el pedido (comidas rápidas)")}</select></label>
+          <p class="r-suave"><b>Al final:</b> el cliente pide sin pagar, puede pedir varias veces y, al terminar, paga la cuenta desde su celular: toda junta o dividida, y cada persona paga su parte desde su propio celular. También puede pagarle al mesero. <b>Antes:</b> la cocina empieza cuando el pedido está pagado.</p>
           <label>Propina voluntaria<select class="r-campo" name="propina">
             ${opcion("no", propinaActiva(rest) ? "si" : "no", "No preguntar")}${opcion("si", propinaActiva(rest) ? "si" : "no", "Ofrecer propina: sin propina, 5%, 10% u otro valor")}</select></label>
           <p class="r-suave">La propina es voluntaria: el cliente la elige al pedir y siempre puede dejarla en cero. Por ley lo sugerido no pasa del 10%. Se suma al pago, pero no cuenta como venta: la ves aparte en "Ventas".</p>
@@ -3732,7 +4173,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
     const comandas = leerComandas(slug);
     const ordenes = comandas.ordenes || [];
     const avisos = comandas.avisos || [];
-    revisarPendientes(slug, ordenes);
+    revisarPendientes(slug, cobrables(comandas));
     const ahora = Date.now();
     const mesas = rest.mesas || [];
     const codigoDe = (x) => {
@@ -3740,7 +4181,8 @@ ${lectorLocal.prepararTextoLeido.toString()}
       return m ? m.codigo : null;
     };
     const publica = ({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) });
+      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })),
+        cuenta: cuentaParaEquipo(comandas, { ...o, id: o.id }) });
     const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
     const porCobrarDe = (os) => os.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado").reduce((s, o) => s + o.total, 0);
     const mas = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b);
@@ -3782,6 +4224,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       const marcas = [];
       if (vivas.some((o) => o.cobro === "antes" && !o.pagado && !o.pagoPrueba)) marcas.push("Sin pagar");
       if (vivas.some((o) => estadoPago(o) === "iniciado")) marcas.push("Revisa el pago");
+      if (vivas.some((o) => o.cuentaId && !o.pagado)) marcas.push("Pagando por partes");
       if (os.some((o) => o.devolver)) marcas.push("Devolver dinero");
       return {
         codigo: m.codigo, nombre: m.nombre, estado, desde,
@@ -3807,7 +4250,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
     const alertas = [];
     for (const t of tarjetas) for (const a of t.avisos) alertas.push({ tipo: a.tipo, mesa: t.nombre, codigo: t.codigo, desde: a.creadoEl, avisoId: a.id });
     for (const a of avisosSinMesa) alertas.push({ tipo: a.tipo, mesa: a.mesa || "Sin mesa", codigo: null, desde: a.creadoEl, avisoId: a.id });
-    for (const o of abiertas.filter((x) => x.devolver)) {
+    for (const o of [...abiertas.filter((x) => x.devolver), ...partesPorDevolver(comandas)]) {
       alertas.push({ tipo: "devolver", mesa: o.mesa || "Sin mesa", codigo: codigoDe(o), desde: o.actualizadaEl || o.creadaEl, ordenId: o.id, monto: o.devolver, numero: o.numero, nombre: o.nombre });
     }
     alertas.sort((a, b) => Date.parse(a.desde) - Date.parse(b.desde));
@@ -3904,31 +4347,113 @@ function clienteMesa(D) {
     try { return JSON.parse(localStorage.getItem(D.base + k)) || defecto; } catch (_) { return defecto; }
   };
   const guardar = (k, v) => { try { localStorage.setItem(D.base + k, JSON.stringify(v)); } catch (_) {} };
+  const aleatorioHex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  // "Al final" (como en un restaurante normal): se pide sin pagar y, al terminar,
+  // se paga la cuenta desde aquí: toda junta, por partes o con el mesero.
+  const alFinal = D.cobro === "despues" && !!D.alFinal;
+  const propinaAlPedir = D.propina && !alFinal; // al final, la propina va en la cuenta
+  const pagaEnLinea = (D.pagos || []).includes(D.enLinea);
+  // Mismas cuentas que el servidor (que es el que manda): partes de $100 y lo que
+  // sobra del redondeo para el último.
+  function repartir(monto, n) {
+    const cada = Math.ceil(monto / n / 100) * 100;
+    const ultimo = monto - cada * (n - 1);
+    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
+    return { cada, ultimo };
+  }
+  function proporcional(extra, pesosLista) {
+    const suma = pesosLista.reduce((s, x) => s + x, 0);
+    if (!extra || !suma) return pesosLista.map(() => 0);
+    const partes = pesosLista.map((x) => Math.floor((extra * x) / suma));
+    partes[partes.length - 1] += extra - partes.reduce((s, x) => s + x, 0);
+    return partes;
+  }
+  function montoPropina(elegida, base) {
+    if (!D.propina || elegida.tipo === "0") return 0;
+    if (elegida.tipo === "otro") return Math.min(elegida.valor, base);
+    return Math.round((base * Number(elegida.tipo)) / 100);
+  }
 
   // En la demo, "red" responde como el servidor, pero todo queda en la página.
   const simuladas = {};
+  const cuentasDemo = {};
   async function redDemo(url, opciones) {
     const responder = (status, cuerpo) =>
       ({ ok: status < 400, status, headers: { get: () => "application/json" }, json: async () => cuerpo });
+    const resumenDemo = (cu) => {
+      const pagadas = cu.partes.filter((p) => p.pagado);
+      return {
+        ...cu, n: cu.partes.length, pagadas: pagadas.length, cambiable: !pagadas.length,
+        estado: pagadas.length === cu.partes.length ? "pagada" : "abierta",
+        falta: cu.partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      };
+    };
     if (url.endsWith("/aviso")) return responder(200, { ok: true });
     if (url.endsWith("/pedir")) {
       const pedido = JSON.parse(opciones.body);
       const id = "demo" + Date.now();
+      const items = pedido.items.map((i) => {
+        const p = D.productos.find((x) => x.id === i.id);
+        return { nombre: p.nombre, cantidad: i.cantidad, precio: p.precio };
+      });
+      const enLinea = pedido.pago === D.enLinea;
       simuladas[id] = {
         inicio: Date.now(),
         orden: {
-          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total, propina: pedido.total - pedido.items.reduce((s, i) => s + D.productos.find((p) => p.id === i.id).precio * i.cantidad, 0),
-          pagado: pedido.pago === D.enLinea, enLinea: pedido.pago === D.enLinea, pagoEstado: "", pagable: false,
-          entrega: D.entrega, cobro: D.cobro,
-          items: pedido.items.map((i) => ({ nombre: D.productos.find((p) => p.id === i.id).nombre, cantidad: i.cantidad })),
+          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total, propina: pedido.total - items.reduce((s, i) => s + i.precio * i.cantidad, 0),
+          pagado: enLinea, enLinea, pagoEstado: "", pagable: false, cuentable: !enLinea && pedido.pago === D.alFinal,
+          entrega: D.entrega, cobro: D.cobro, items,
         },
       };
       return responder(201, { ...simuladas[id].orden, estado: "nuevo" });
     }
+    if (url.endsWith("/cuenta")) {
+      const pedido = JSON.parse(opciones.body);
+      const ordenes = pedido.ordenes.map((id) => simuladas[id].orden);
+      const base = ordenes.reduce((s, o) => s + o.total, 0);
+      const propina = montoPropina(pedido.propina, base);
+      const total = base + propina;
+      let montos = [total];
+      let detalle = [];
+      if (pedido.modo === "iguales") {
+        const r = repartir(total, pedido.n);
+        montos = [...Array(pedido.n - 1).fill(r.cada), r.ultimo];
+      } else if (pedido.modo === "productos") {
+        const bases = pedido.partes.map((lista) => lista.reduce((s, x) => s + simuladas[x.o].orden.items[x.i].precio * x.c, 0));
+        detalle = pedido.partes.map((lista) => lista.map((x) => ({ nombre: simuladas[x.o].orden.items[x.i].nombre, cantidad: x.c })));
+        const extra = proporcional(total - bases.reduce((s, x) => s + x, 0), bases);
+        montos = bases.map((b, i) => b + extra[i]);
+      }
+      const id = "cuenta" + Date.now();
+      cuentasDemo[id] = {
+        id, subtotal: base, propina, total,
+        partes: montos.map((m, i) => ({ id: id + "-" + (i + 1), k: i + 1, n: montos.length, total: m, pagado: false, pagable: true, pagoEstado: "", items: detalle[i] || null })),
+      };
+      for (const o of ordenes) o.cuentaId = id;
+      return responder(201, { cuenta: resumenDemo(cuentasDemo[id]) });
+    }
+    if (url.endsWith("/anular")) {
+      const id = url.split("/").slice(-2)[0];
+      for (const s of Object.values(simuladas)) if (s.orden.cuentaId === id) delete s.orden.cuentaId;
+      delete cuentasDemo[id];
+      return responder(200, { ok: true });
+    }
+    if (url.includes("/pagar-demo/")) { // "pagar" una parte en la demo: no se cobra nada
+      const id = url.split("/").pop();
+      for (const cu of Object.values(cuentasDemo)) for (const p of cu.partes) if (p.id === id) { p.pagado = true; p.pagable = false; }
+      return responder(200, { ok: true });
+    }
     const s = simuladas[url.split("/").pop()];
     if (!s) return responder(404, {});
     const paso = Math.min(3, Math.floor((Date.now() - s.inicio) / 6000));
-    return responder(200, { ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado: s.orden.pagado || paso > 0 });
+    const cu = s.orden.cuentaId && cuentasDemo[s.orden.cuentaId];
+    const cuenta = cu ? resumenDemo(cu) : null;
+    const pagado = s.orden.pagado || (cuenta ? cuenta.estado === "pagada" : !alFinal && paso > 0);
+    return responder(200, {
+      ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado,
+      cuentable: !pagado && !cu && s.orden.pago === D.alFinal, cuenta,
+    });
   }
   const red = D.demo ? redDemo : (url, opciones) => fetch(url, opciones);
 
@@ -3940,7 +4465,7 @@ function clienteMesa(D) {
   let enCarrito = false;
   let enviando = false;
   // No se recuerda entre visitas: la próxima vez puede estar en otra mesa.
-  const pagoElegido = () => (document.querySelector("input[name=pago]:checked") || {}).value;
+  const pagoElegido = () => (alFinal ? D.alFinal : (document.querySelector("input[name=pago]:checked") || {}).value);
   const mesaElegida = () => (D.mesas ? $("mesa-elegida").value : "");
   function faltaMesa() {
     if (!D.mesas || mesaElegida()) return false;
@@ -3954,14 +4479,10 @@ function clienteMesa(D) {
   const subtotal = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
   // Propina voluntaria: el servidor vuelve a calcularla, aquí solo se muestra.
   let propinaElegida = { tipo: "0", valor: 0 };
-  const propinaMonto = () => {
-    if (!D.propina || propinaElegida.tipo === "0") return 0;
-    if (propinaElegida.tipo === "otro") return Math.min(propinaElegida.valor, subtotal());
-    return Math.round((subtotal() * Number(propinaElegida.tipo)) / 100);
-  };
+  const propinaMonto = () => (propinaAlPedir ? montoPropina(propinaElegida, subtotal()) : 0);
   const total = () => subtotal() + propinaMonto();
   function armarPropinas() {
-    if (!D.propina) return;
+    if (!propinaAlPedir) return;
     $("propinas").hidden = false;
     const ops = [["0", "Sin propina"], ...(D.propinas || []).map((p) => [String(p), p + "%"]), ["otro", "Otro valor"]];
     for (const [valor, nombre] of ops) {
@@ -3992,14 +4513,8 @@ function clienteMesa(D) {
       pintar();
     };
   }
-  // "Dividir la cuenta": cuánto pone cada uno, redondeado a $100 (el último
-  // paga lo que falta, para que la suma dé exacto).
-  function repartir(monto, n) {
-    const cada = Math.ceil(monto / n / 100) * 100;
-    const ultimo = monto - cada * (n - 1);
-    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
-    return { cada, ultimo };
-  }
+  // "Dividir la cuenta" (calculadora): cuánto pone cada uno, redondeado a $100
+  // (el último paga lo que falta, para que la suma dé exacto).
   const personas = { n: 2 };
   function divisor(monto, titulo) {
     const caja = crear("details", "m-dividir");
@@ -4150,7 +4665,7 @@ function clienteMesa(D) {
     $("principal").disabled = enviando;
     const elegido = pagoElegido();
     // El botón repite cómo va a pagar, para que nadie se sorprenda después.
-    const comoPaga = elegido === D.enLinea ? "Pedir y pagar en línea"
+    const comoPaga = alFinal ? "Enviar pedido" : elegido === D.enLinea ? "Pedir y pagar en línea"
       : elegido === D.enlacePago || (elegido === "Transferencia" && D.medio) ? "Pedir y ver cómo pagar"
         : elegido === "Efectivo" ? "Pedir · pago en efectivo"
           : elegido === "Tarjeta" ? "Pedir · pago con tarjeta"
@@ -4161,7 +4676,7 @@ function clienteMesa(D) {
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
     for (const x of document.querySelectorAll("input[name=propina]")) x.disabled = enviando;
-    if (D.propina) {
+    if (propinaAlPedir) {
       $("propina-otra").disabled = enviando;
       for (const el of document.querySelectorAll("[data-propina-monto]")) {
         const v = el.dataset.propinaMonto;
@@ -4173,8 +4688,11 @@ function clienteMesa(D) {
       $("subtotal").textContent = pesos(subtotal());
       $("propina-valor").textContent = pesos(propinaMonto());
     }
-    if (enCarrito) $("dividir-carrito").replaceChildren(divisor(total(), "Dividir la cuenta"));
-    $("aviso-cobro").textContent = pagoElegido() === D.enLinea
+    // Al final se divide la cuenta entera; no hace falta en cada pedido.
+    if (enCarrito && !alFinal) $("dividir-carrito").replaceChildren(divisor(total(), "Dividir la cuenta"));
+    $("aviso-cobro").textContent = alFinal
+      ? "Pagas al final. Puedes pedir más cosas cuando quieras. Al terminar, en «Tu cuenta» pagan todo junto, la dividen (cada uno paga desde su celular) o le pagan al mesero."
+      : pagoElegido() === D.enLinea
       ? (D.demo ? "Esto es una demostración: no se abrirá ningún pago ni se cobrará nada."
         : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
           : "Te llevaremos a " + D.sistema + " para pagar. El dinero va directo al restaurante.")
@@ -4197,8 +4715,10 @@ function clienteMesa(D) {
   // [texto, necesita atención]
   function mensajePago(o) {
     if (o.devolver) return ["Hay un pago por devolver. Muestra este pedido en la caja.", true];
-    if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : "Pagado", false];
+    if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : o.cuenta ? "Pagado con la cuenta" : "Pagado", false];
     if (o.prueba) return ["Pago de prueba aprobado. No es dinero real.", true];
+    if (o.cuenta) return ["En la cuenta de abajo: " + o.cuenta.pagadas + " de " + o.cuenta.n + (o.cuenta.n === 1 ? " pago" : " partes pagadas"), false];
+    if (o.pago === D.alFinal && o.estado !== "cancelado") return ["Pagas al final, en «Tu cuenta»", false];
     if (o.comoPagar) return ["Pago pendiente. El restaurante tiene que comprobar que llegó.", true];
     if (o.pagoEstado === "iniciado") return ["Esperando a que " + (o.pagoCon || "el sistema de pago") + " confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
     if (o.estado === "cancelado") return null;
@@ -4268,7 +4788,7 @@ function clienteMesa(D) {
       const pago = mensajePago(o);
       if (pago) caja.append(crear("div", "m-estado-pago" + (pago[1] ? " alerta" : ""), pago[0]));
       if (o.comoPagar) caja.append(datosDePago(o));
-      if (o.pagable) {
+      if (o.pagable && o.pago !== D.alFinal) {
         const a = crear("a", "m-pagar", (o.pagoEstado === "iniciado" ? "Continuar con el pago" : o.pagoEstado === "fallo" ? "Intentar otra vez" : "Pagar en línea")
           + (D.pruebaPago ? " (PRUEBA)" : "") + " · " + pesos(o.total));
         a.href = D.base + "/orden/" + o.id + "/pagar";
@@ -4284,16 +4804,371 @@ function clienteMesa(D) {
       }
       return caja;
     }));
-    // La cuenta de todo lo pedido desde este celular, para dividirla en la mesa.
-    const vivos = visibles.filter((o) => o.estado !== "cancelado");
-    const suma = vivos.reduce((s, o) => s + o.total, 0);
-    if (suma > 0) {
-      const cuenta = crear("section", "r-caja");
-      const fila = crear("div", "r-fila");
-      fila.append(crear("b", "", "Tu cuenta" + (vivos.length > 1 ? " (" + vivos.length + " pedidos)" : "")), crear("span", "r-precio", pesos(suma)));
-      cuenta.append(fila, divisor(suma, "Dividir esta cuenta"));
-      $("ordenes").append(cuenta);
+    // Partes de una cuenta abierta en esta mesa (quien toca la placa paga la suya).
+    const deLaMesa = (D.cuentasMesa || []).filter((cu) => !visibles.some((o) => o.cuenta && o.cuenta.partes.some((p) => p.id === cu.partes[0].id)));
+    for (const cu of deLaMesa) {
+      const caja = crear("section", "r-caja m-cuenta");
+      caja.append(crear("b", "", "¿Vienes a pagar tu parte de la cuenta?"),
+        crear("p", "r-suave", "Alguien de esta mesa dividió la cuenta. Toca tu parte para pagarla desde tu celular."));
+      for (const p of cu.partes) {
+        if (p.pagado) { caja.append(crear("div", "m-parte", "Parte " + p.k + " de " + p.n + " · " + pesos(p.total) + " · ✓ Pagada")); continue; }
+        const a = crear("a", "m-pagar", "Pagar la parte " + p.k + " de " + p.n + " · " + pesos(p.total));
+        a.href = D.base + "/parte/" + p.id;
+        caja.append(a);
+      }
+      $("ordenes").prepend(caja);
     }
+    const caja = crear("div");
+    caja.id = "tu-cuenta";
+    $("ordenes").append(caja);
+    pintarCuenta();
+  }
+
+  // ---------- Tu cuenta: pagar todo, dividir o pagarle al mesero ----------
+  const cuentaUI = { propina: { tipo: "0", valor: 0 }, abierto: false, modo: "iguales", n: 2, quien: {}, intento: "", enviando: false, error: "" };
+  const cambioCuenta = () => { cuentaUI.intento = ""; cuentaUI.error = ""; };
+  function pintarCuenta() {
+    const caja = $("tu-cuenta");
+    if (!caja) return;
+    const visibles = mias.map(({ id }) => estados[id]).filter(Boolean);
+    const piezas = [];
+    const vistas = new Set();
+    for (const o of visibles) {
+      if (o.cuenta && !vistas.has(o.cuenta.id)) {
+        vistas.add(o.cuenta.id);
+        piezas.push(panelCuenta(o.cuenta));
+      }
+    }
+    const porPagar = visibles.filter((o) => o.cuentable);
+    if (porPagar.length && pagaEnLinea) piezas.push(panelPagar(porPagar));
+    else {
+      // Sin pago en línea: la cuenta y la calculadora para repartirla, y el mesero cobra.
+      const sinPagar = visibles.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.cuenta);
+      const suma = sinPagar.reduce((s, o) => s + o.total, 0);
+      if (suma > 0) {
+        const cuenta = crear("section", "r-caja");
+        const fila = crear("div", "r-fila");
+        fila.append(crear("b", "", "Tu cuenta" + (sinPagar.length > 1 ? " (" + sinPagar.length + " pedidos)" : "")), crear("span", "r-precio", pesos(suma)));
+        cuenta.append(fila, divisor(suma, "Dividir esta cuenta"));
+        if (alFinal) cuenta.append(botonMesero());
+        piezas.push(cuenta);
+      }
+    }
+    caja.replaceChildren(...piezas);
+  }
+  function botonMesero() {
+    const b = crear("button", "r-btn claro m-boton-ancho", "🙋 Pagar con el mesero (efectivo o tarjeta)");
+    b.type = "button";
+    b.onclick = () => avisar("cuenta", b);
+    return b;
+  }
+  function boton(texto, clase, alTocar) {
+    const b = crear("button", "r-btn " + clase, texto);
+    b.type = "button";
+    b.disabled = cuentaUI.enviando;
+    b.onclick = alTocar;
+    return b;
+  }
+  function stepper(etiqueta, valor, min, max, alCambiar) {
+    const fila = crear("div", "r-cant con");
+    const menos = crear("button", "r-btn claro", "−");
+    const mas = crear("button", "r-btn", "+");
+    menos.type = mas.type = "button";
+    menos.setAttribute("aria-label", "Una persona menos");
+    mas.setAttribute("aria-label", "Una persona más");
+    menos.disabled = valor <= min;
+    mas.disabled = valor >= max;
+    menos.onclick = () => alCambiar(Math.max(min, valor - 1));
+    mas.onclick = () => alCambiar(Math.min(max, valor + 1));
+    fila.append(menos, crear("b", "", valor + " " + etiqueta), mas);
+    return fila;
+  }
+  // Cada unidad pedida, para decir quién se la comió.
+  function unidades(porPagar) {
+    const lista = [];
+    for (const o of porPagar) {
+      o.items.forEach((it, i) => {
+        for (let u = 0; u < it.cantidad; u++) lista.push({ clave: o.id + ":" + i + ":" + u, o: o.id, i, nombre: it.nombre, precio: it.precio, u, de: it.cantidad });
+      });
+    }
+    return lista;
+  }
+  function panelPagar(porPagar) {
+    const s = crear("section", "r-caja m-cuenta");
+    s.id = "pagar-cuenta";
+    const base = porPagar.reduce((t, o) => t + o.total, 0);
+    const ofrecePropina = D.propina && !porPagar.some((o) => o.propina);
+    const sinPropinas = porPagar.reduce((t, o) => t + o.total - (o.propina || 0), 0);
+    const propina = ofrecePropina ? montoPropina(cuentaUI.propina, sinPropinas) : 0;
+    const total = base + propina;
+    const fila = crear("div", "r-fila");
+    fila.append(crear("h2", "m-cuenta-titulo", "Tu cuenta"), crear("span", "r-precio", pesos(base)));
+    s.append(fila, crear("div", "r-suave", porPagar.map((o) => o.items.map((i) => i.cantidad + " × " + i.nombre).join(", ")).join(" · ")));
+    if (ofrecePropina) {
+      const f = crear("fieldset", "m-propina");
+      f.append(crear("legend", "", "Propina voluntaria para el equipo"));
+      const ops = crear("div", "m-propina-ops");
+      for (const [valor, nombre] of [["0", "Sin propina"], ...(D.propinas || []).map((p) => [String(p), p + "%"]), ["otro", "Otro valor"]]) {
+        const label = crear("label", "m-pago");
+        const r = crear("input");
+        Object.assign(r, { type: "radio", name: "propina-cuenta", value: valor, checked: cuentaUI.propina.tipo === valor, disabled: cuentaUI.enviando });
+        r.onchange = () => { cuentaUI.propina = { tipo: valor, valor: cuentaUI.propina.valor }; cambioCuenta(); pintarCuenta(); };
+        const t = crear("span");
+        t.append(crear("b", "", nombre), crear("span", "", valor === "0" || valor === "otro" ? "" : pesos(Math.round((sinPropinas * Number(valor)) / 100))));
+        label.append(r, t);
+        ops.append(label);
+      }
+      f.append(ops);
+      if (cuentaUI.propina.tipo === "otro") {
+        const l = crear("label", "", "¿Cuánto quieres dejar?");
+        const inp = crear("input", "r-campo");
+        Object.assign(inp, { inputMode: "numeric", maxLength: 9, placeholder: "Ej: 5000", value: cuentaUI.propina.valor ? String(cuentaUI.propina.valor) : "" });
+        inp.onchange = () => {
+          const limpio = inp.value.replace(/\D/g, "").slice(0, 9);
+          cuentaUI.propina = { tipo: "otro", valor: Math.min(Number(limpio) || 0, sinPropinas) };
+          cambioCuenta();
+          pintarCuenta();
+        };
+        l.append(inp);
+        f.append(l);
+      }
+      s.append(f);
+    }
+    if (propina) {
+      const a = crear("div", "m-subtotal"); a.append(crear("span", "", "Productos"), crear("span", "", pesos(base)));
+      const b = crear("div", "m-subtotal"); b.append(crear("span", "", "Propina"), crear("span", "", pesos(propina)));
+      s.append(a, b);
+    }
+    const t = crear("div", "m-total");
+    t.append(crear("span", "", "Total"), crear("span", "", pesos(total)));
+    s.append(t);
+    const err = crear("div", "r-error", cuentaUI.error);
+    err.setAttribute("role", "alert");
+    err.hidden = !cuentaUI.error;
+    s.append(err);
+
+    // 1) Todo junto
+    s.append(boton((cuentaUI.enviando ? "Un momento…" : "Pagar todo en línea · " + pesos(total)) + (D.pruebaPago ? " (PRUEBA)" : ""), "m-boton-ancho", () =>
+      crearCuenta(porPagar, { modo: "uno" }, total)));
+
+    // 2) Dividir: cada uno paga su parte desde su celular
+    const det = crear("details", "m-dividir");
+    det.open = cuentaUI.abierto;
+    det.ontoggle = () => { cuentaUI.abierto = det.open; };
+    det.append(crear("summary", "", "👥 Dividir: cada uno paga su parte desde su celular"));
+    const modos = crear("div", "m-modos");
+    modos.setAttribute("role", "group");
+    for (const [m, nombre] of [["iguales", "Partes iguales"], ["productos", "Cada uno lo suyo"]]) {
+      const b = crear("button", "r-btn" + (cuentaUI.modo === m ? "" : " claro"), nombre);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(cuentaUI.modo === m));
+      b.onclick = () => { cuentaUI.modo = m; cambioCuenta(); pintarCuenta(); };
+      modos.append(b);
+    }
+    det.append(modos);
+    const max = Math.min(D.maxPartes || 20, Math.max(2, Math.floor(total / (D.minParte || 1000))));
+    if (cuentaUI.n > max) cuentaUI.n = max;
+    det.append(stepper("personas", cuentaUI.n, 2, max, (n) => { cuentaUI.n = n; cambioCuenta(); pintarCuenta(); }));
+    let pedido = null;
+    if (cuentaUI.modo === "iguales") {
+      const r = repartir(total, cuentaUI.n);
+      det.append(crear("div", "m-dividir-res", r.cada === r.ultimo ? "Cada uno paga " + pesos(r.cada)
+        : (cuentaUI.n - 1) + (cuentaUI.n - 1 === 1 ? " paga " : " pagan ") + pesos(r.cada) + " y 1 paga " + pesos(r.ultimo)));
+      pedido = { modo: "iguales", n: cuentaUI.n };
+    } else {
+      // Quién se comió qué: cada unidad va a una persona.
+      const lista = unidades(porPagar);
+      det.append(crear("p", "r-suave", "Elige de quién es cada cosa. La propina se reparte según lo que consumió cada uno."));
+      const bases = Array(cuentaUI.n).fill(0);
+      for (const u of lista) {
+        let quien = cuentaUI.quien[u.clave];
+        if (!(quien >= 1 && quien <= cuentaUI.n)) quien = cuentaUI.quien[u.clave] = 1;
+        bases[quien - 1] += u.precio;
+        const l = crear("label", "m-quien");
+        l.append(crear("span", "", u.nombre + (u.de > 1 ? " (" + (u.u + 1) + " de " + u.de + ")" : "") + " · " + pesos(u.precio)));
+        const sel = crear("select", "r-campo");
+        for (let k = 1; k <= cuentaUI.n; k++) {
+          const op = crear("option", "", "Persona " + k);
+          op.value = String(k);
+          op.selected = k === quien;
+          sel.append(op);
+        }
+        sel.onchange = () => { cuentaUI.quien[u.clave] = Number(sel.value); cambioCuenta(); pintarCuenta(); };
+        l.append(sel);
+        det.append(l);
+      }
+      const extra = proporcional(total - bases.reduce((a, b) => a + b, 0), bases);
+      const res = crear("ul", "m-dividir-lista");
+      bases.forEach((b, k) => res.append(crear("li", "", "Persona " + (k + 1) + ": " + (b ? pesos(b + extra[k]) : "sin productos"))));
+      det.append(res);
+      const vacias = bases.filter((b) => !b).length;
+      if (vacias) det.append(crear("div", "r-suave", "Cada persona necesita al menos un producto: baja el número de personas o reparte de otra forma."));
+      else {
+        const partes = Array.from({ length: cuentaUI.n }, () => []);
+        for (const u of lista) {
+          const lst = partes[cuentaUI.quien[u.clave] - 1];
+          const ya = lst.find((x) => x.o === u.o && x.i === u.i);
+          if (ya) ya.c += 1; else lst.push({ o: u.o, i: u.i, c: 1 });
+        }
+        pedido = { modo: "productos", partes };
+      }
+    }
+    if (pedido) {
+      det.append(boton(cuentaUI.enviando ? "Un momento…" : "Crear las partes y compartirlas", "m-boton-ancho", () => crearCuenta(porPagar, pedido, total)));
+      det.append(crear("p", "r-suave", "Cada persona recibe su enlace por WhatsApp (o toca la placa de la mesa) y paga solo lo suyo. Cuando todos pagan, la cuenta queda saldada."));
+    }
+    s.append(det);
+
+    // 3) Con el mesero
+    s.append(botonMesero());
+    s.append(crear("p", "r-suave", D.demo ? "Demostración: no se cobra nada."
+      : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
+        : "Pagas con " + (D.sistema || "el sistema del restaurante") + ". El dinero va directo al restaurante."));
+    return s;
+  }
+  async function crearCuenta(porPagar, como, total) {
+    if (cuentaUI.enviando) return;
+    if (!cuentaUI.intento) cuentaUI.intento = aleatorioHex();
+    const ofrecePropina = D.propina && !porPagar.some((o) => o.propina);
+    const sinPropinas = porPagar.reduce((t, o) => t + o.total - (o.propina || 0), 0);
+    const elegida = ofrecePropina ? { tipo: cuentaUI.propina.tipo, valor: cuentaUI.propina.tipo === "otro" ? Math.min(cuentaUI.propina.valor, sinPropinas) : 0 } : { tipo: "0", valor: 0 };
+    cuentaUI.enviando = true;
+    cuentaUI.error = "";
+    pintarCuenta();
+    try {
+      const r = await red(D.base + "/cuenta", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ordenes: porPagar.map((o) => o.id), intento: cuentaUI.intento, propina: elegida, total, ...como }),
+      });
+      const tipo = r.headers.get("content-type") || "";
+      const datos = tipo.includes("json") ? await r.json() : { error: "Espera unos minutos e inténtalo de nuevo, o paga con el mesero." };
+      if (r.ok && datos.cuenta) {
+        for (const o of porPagar) estados[o.id] = { ...estados[o.id], cuentable: false, cuenta: datos.cuenta };
+        cuentaUI.intento = "";
+        cuentaUI.abierto = false;
+        cuentaUI.enviando = false;
+        firmaOrdenes = "";
+        pintarOrdenes();
+        // Un solo pago: directo a pagar. Por partes: se muestran para compartirlas.
+        if (datos.cuenta.n === 1 && datos.cuenta.partes[0].pagable) irAPagarParte(datos.cuenta.partes[0]);
+        else if ($("cuenta-" + datos.cuenta.id)) $("cuenta-" + datos.cuenta.id).scrollIntoView({ block: "start" });
+        return;
+      }
+      cuentaUI.error = datos.error || "No se pudo preparar la cuenta.";
+      if (datos.recargar) setTimeout(() => location.reload(), 2500);
+    } catch (_) {
+      cuentaUI.error = "No hay conexión. Inténtalo otra vez: no se va a duplicar.";
+    }
+    cuentaUI.enviando = false;
+    pintarCuenta();
+  }
+  function irAPagarParte(p) {
+    if (D.demo) {
+      red(D.base + "/pagar-demo/" + p.id).then(() => { firmaOrdenes = ""; actualizarOrdenes(); });
+      return;
+    }
+    location.href = D.base + "/orden/" + p.id + "/pagar";
+  }
+  function enlaceParte(p) {
+    return location.origin + D.base + "/parte/" + p.id;
+  }
+  async function compartirParte(p, boton) {
+    const texto = "Tu parte de la cuenta en " + (D.negocio || "el restaurante") + ": " + pesos(p.total) + ". Págala aquí:";
+    const url = enlaceParte(p);
+    if (D.demo) { boton.textContent = "En la demostración no se comparte"; return; }
+    try {
+      if (navigator.share) { await navigator.share({ title: "Tu parte de la cuenta", text: texto, url }); return; }
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+    window.open("https://wa.me/?text=" + encodeURIComponent(texto + " " + url), "_blank", "noopener");
+  }
+  async function copiarParte(p, boton) {
+    try {
+      await navigator.clipboard.writeText(enlaceParte(p));
+      boton.textContent = "Enlace copiado";
+    } catch (_) {
+      boton.textContent = "No se pudo copiar";
+    }
+    setTimeout(() => { boton.textContent = "Copiar enlace"; }, 2000);
+  }
+  function estadoParte(p) {
+    if (p.devolver) return "Hay un pago por devolver: avisa en la caja";
+    if (p.pagado) return "✓ Pagada";
+    if (p.prueba) return "Pago de prueba (no es dinero real)";
+    if (p.pagoEstado === "iniciado") return "Esperando la confirmación del pago";
+    if (p.pagoEstado === "fallo") return "El pago no se completó";
+    return "Pendiente";
+  }
+  function panelCuenta(c) {
+    const s = crear("section", "r-caja m-cuenta" + (c.estado === "pagada" ? " r-listo" : ""));
+    s.id = "cuenta-" + c.id;
+    const fila = crear("div", "r-fila");
+    fila.append(crear("h2", "m-cuenta-titulo", c.n === 1 ? "Tu cuenta" : "Cuenta dividida"), crear("span", "r-precio", pesos(c.total)));
+    s.append(fila);
+    if (c.propina) s.append(crear("div", "r-suave", "Incluye propina de " + pesos(c.propina) + ". ¡Gracias!"));
+    if (c.estado === "pagada") {
+      s.append(crear("div", "r-estado", "✓ Cuenta pagada. ¡Gracias por venir!"));
+      return s;
+    }
+    if (c.n > 1) {
+      s.append(crear("div", "r-estado", c.pagadas + " de " + c.n + " pagaron · faltan " + pesos(c.falta)));
+      const barra = crear("div", "m-barra");
+      const lleno = crear("span");
+      lleno.style.width = Math.round((100 * c.pagadas) / c.n) + "%";
+      barra.append(lleno);
+      s.append(barra);
+    }
+    for (const p of c.partes) {
+      const caja = crear("div", "m-parte" + (p.pagado ? " pagada" : ""));
+      const f = crear("div", "r-fila");
+      f.append(crear("b", "", c.n === 1 ? "Total" : "Parte " + p.k + " de " + p.n), crear("span", "r-precio", pesos(p.total)));
+      caja.append(f);
+      if (p.items) caja.append(crear("div", "r-suave", p.items.map((i) => i.cantidad + " × " + i.nombre).join(", ")));
+      caja.append(crear("div", "m-parte-estado", estadoParte(p)));
+      if (!p.pagado && !p.devolver) {
+        const acc = crear("div", "m-parte-acciones");
+        if (p.pagable || (D.demo && !p.pagado)) {
+          const pagar = crear("button", "r-btn", (p.pagoEstado === "iniciado" ? "Continuar el pago" : c.n === 1 ? "Pagar" : "Pagar esta parte") + (D.pruebaPago ? " (PRUEBA)" : ""));
+          pagar.type = "button";
+          pagar.onclick = () => {
+            if (p.pagoEstado === "iniciado" && !confirm("¿Todavía no terminaste de pagar? Si ya pagaste, espera la confirmación.")) return;
+            irAPagarParte(p);
+          };
+          acc.append(pagar);
+        }
+        if (c.n > 1) {
+          const comp = crear("button", "r-btn claro", "Enviar por WhatsApp");
+          comp.type = "button";
+          comp.onclick = () => compartirParte(p, comp);
+          const cop = crear("button", "r-btn claro", "Copiar enlace");
+          cop.type = "button";
+          cop.onclick = () => copiarParte(p, cop);
+          acc.append(comp, cop);
+        }
+        caja.append(acc);
+      }
+      s.append(caja);
+    }
+    if (c.n > 1) s.append(crear("p", "r-suave", D.mesas ? "Envía a cada persona su enlace. Cada uno paga su parte desde su celular."
+      : "Envía a cada persona su enlace, o que toquen la placa de la mesa. Cada uno paga su parte desde su celular."));
+    if (c.cambiable) {
+      const b = crear("button", "r-btn claro m-boton-ancho", c.n === 1 ? "Mejor dividir la cuenta" : "Cambiar la división");
+      b.type = "button";
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await red(D.base + "/cuenta/" + c.id + "/anular", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "No se pudo cambiar."); }
+        } catch (_) { alert("No hay conexión. Inténtalo otra vez."); }
+        if (c.n === 1) cuentaUI.abierto = true;
+        firmaOrdenes = "";
+        await actualizarOrdenes();
+      };
+      s.append(b);
+    }
+    s.append(botonMesero());
+    return s;
   }
   const terminada = (o) => o && !o.devolver && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
   async function actualizarOrdenes() {
@@ -4327,7 +5202,7 @@ function clienteMesa(D) {
     }
     const pedido = {
       intento, nombre, mesa: mesaElegida(), pago: pagoElegido(), total: total(),
-      propina: D.propina ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
+      propina: propinaAlPedir ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
       items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
     };
     enviando = true;
@@ -4376,7 +5251,9 @@ function clienteMesa(D) {
     Transferencia: D.medio ? D.medio + ". Verás los datos después de pedir" : "Pide los datos en la caja",
   };
   const desdeCelular = (p) => p === D.enLinea || p === D.enlacePago || (p === "Transferencia" && !!D.medio);
-  const grupoPagos = [D.pagos.filter(desdeCelular), D.pagos.filter((p) => !desdeCelular(p))];
+  // Al final no se elige cómo pagar al pedir: se decide con la cuenta.
+  $("pagos").hidden = alFinal;
+  const grupoPagos = alFinal ? [[], []] : [D.pagos.filter(desdeCelular), D.pagos.filter((p) => !desdeCelular(p))];
   const conTitulos = grupoPagos[0].length > 0 && grupoPagos[1].length > 0;
   grupoPagos.flat().forEach((p, i) => {
     if (conTitulos && (i === 0 || i === grupoPagos[0].length)) {
@@ -4432,25 +5309,123 @@ function clienteMesa(D) {
     pintar();
     window.scrollTo({ top: 0 });
   };
+  async function avisar(tipo, b) {
+    if (faltaMesa()) return;
+    b.disabled = true;
+    let texto;
+    try {
+      const r = await red(D.base + "/aviso", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo, mesa: mesaElegida() }),
+      });
+      texto = !r.ok ? "No pudimos avisar. Acércate a la caja."
+        : tipo === "cuenta" ? "✓ Listo, el mesero ya viene a cobrarte." : "✓ Listo, el mesero ya viene.";
+    } catch (_) {
+      texto = "No hay conexión. Acércate a la caja.";
+    }
+    $("aviso-ok").textContent = texto;
+    // Si el botón está abajo, en la cuenta, el aviso también se ve ahí.
+    if (!b.dataset.aviso) {
+      const nota = crear("div", "m-estado-pago", texto);
+      nota.setAttribute("role", "status");
+      b.after(nota);
+      setTimeout(() => nota.remove(), 6000);
+    }
+    setTimeout(() => { b.disabled = false; }, 5000);
+  }
   for (const b of document.querySelectorAll("[data-aviso]")) {
-    b.onclick = async () => {
-      if (faltaMesa()) return;
-      b.disabled = true;
-      try {
-        const r = await red(D.base + "/aviso", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: b.dataset.aviso, mesa: mesaElegida() }),
-        });
-        $("aviso-ok").textContent = !r.ok ? "No pudimos avisar. Acércate a la caja."
-          : b.dataset.aviso === "cuenta" ? "✓ Listo, ya pedimos tu cuenta." : "✓ Listo, el mesero ya viene.";
-      } catch (_) {
-        $("aviso-ok").textContent = "No hay conexión. Acércate a la caja.";
+    b.onclick = () => {
+      // "Pedir la cuenta" con pago en línea: primero se muestra la cuenta para pagarla
+      // desde el celular (ahí también está el botón para pagarle al mesero).
+      const cuenta = b.dataset.aviso === "cuenta" && pagaEnLinea ? document.querySelector("#tu-cuenta .m-cuenta") : null;
+      if (cuenta) {
+        cuenta.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+        $("aviso-ok").textContent = "Tu cuenta está abajo: págala desde aquí o toca «Pagar con el mesero».";
+        return;
       }
-      setTimeout(() => { b.disabled = false; }, 5000);
+      avisar(b.dataset.aviso, b);
     };
   }
   armarPropinas();
   pintar();
   marcarCategoria();
+  ciclo();
+}
+
+// La página de una parte de la cuenta: la abre cada amigo en su celular.
+function clienteParte(D) {
+  const $ = (id) => document.getElementById(id);
+  const crear = (tag, clase, contenido) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (contenido != null) el.textContent = contenido;
+    return el;
+  };
+  const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
+  let p = D.parte;
+  let avisado = "";
+  function pintar() {
+    const c = p.cuenta;
+    $("pt-titulo").textContent = p.n === 1 ? "La cuenta de la mesa" : "Tu parte de la cuenta";
+    $("pt-monto").textContent = pesos(p.total);
+    $("pt-items").hidden = !p.items;
+    if (p.items) $("pt-items").replaceChildren(...p.items.map((i) => crear("li", "", i.cantidad + " × " + i.nombre)));
+    $("pt-barra").style.width = Math.round((100 * c.pagadas) / Math.max(1, c.n)) + "%";
+    $("pt-avance").textContent = c.estado === "pagada" ? "Toda la cuenta está pagada."
+      : c.n > 1 ? "Parte " + p.k + " de " + p.n + " · " + c.pagadas + " de " + c.n + " pagaron · faltan " + pesos(c.falta) : "";
+    let estado = "Pendiente de pago", alerta = false;
+    if (p.anulada) { estado = "Cambiaron la división de la cuenta. Pide el enlace nuevo a quien la dividió, o paga con el mesero."; alerta = true; }
+    else if (p.devolver) { estado = "Hay un pago por devolver. Muéstrale esta pantalla al mesero."; alerta = true; }
+    else if (p.pagado) estado = "✓ Tu parte está pagada. ¡Gracias!";
+    else if (p.prueba) { estado = "Pago de prueba aprobado. No es dinero real."; alerta = true; }
+    else if (p.pagoEstado === "iniciado") { estado = "Esperando a que " + (D.sistema || "el sistema de pago") + " confirme tu pago. Si ya pagaste, no pagues otra vez."; alerta = true; }
+    else if (p.pagoEstado === "fallo") { estado = "El pago no se completó. Inténtalo otra vez o paga con el mesero."; alerta = true; }
+    $("pt-estado").textContent = estado;
+    $("pt-estado").className = "pt-estado" + (alerta ? " alerta" : "");
+    const acc = [];
+    if (!p.pagado && !p.anulada && !p.devolver) {
+      if (p.pagable) {
+        const a = crear("a", "pt-pagar", (p.pagoEstado === "iniciado" ? "Continuar el pago" : "Pagar " + pesos(p.total)) + (D.pruebaPago ? " (PRUEBA)" : ""));
+        a.href = D.pagar;
+        if (p.pagoEstado === "iniciado") {
+          a.onclick = (ev) => { if (!confirm("¿Todavía no terminaste de pagar? Si ya pagaste, espera la confirmación.")) ev.preventDefault(); };
+        }
+        acc.push(a);
+      }
+      const b = crear("button", "r-btn claro", avisado || "🙋 Pagar con el mesero (efectivo o tarjeta)");
+      b.type = "button";
+      b.style.cssText = "width:100%;margin-top:10px;min-height:50px;";
+      b.disabled = !!avisado;
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await fetch(D.aviso, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: "cuenta", mesa: p.mesa }) });
+          avisado = r.ok ? "✓ El mesero ya viene a cobrarte" : "";
+          if (!r.ok) b.textContent = "No pudimos avisar. Acércate a la caja.";
+        } catch (_) {
+          b.textContent = "No hay conexión. Acércate a la caja.";
+        }
+        if (avisado) pintar();
+        else setTimeout(() => { b.disabled = false; }, 4000);
+      };
+      acc.push(b);
+    }
+    $("pt-acciones").replaceChildren(...acc);
+    $("pt-nota").textContent = D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
+      : p.pagado || p.anulada ? "" : "Pagas con " + (D.sistema || "el sistema del restaurante") + ". El dinero va directo al restaurante.";
+  }
+  async function cargar() {
+    try {
+      const r = await fetch(D.datos);
+      if (r.ok) p = await r.json();
+      else if (r.status === 404) p = { ...p, anulada: true };
+    } catch (_) { /* sin señal: se reintenta */ }
+    pintar();
+  }
+  async function ciclo() {
+    await cargar();
+    if (!p.anulada && !(p.pagado && p.cuenta.estado === "pagada")) setTimeout(ciclo, 5000);
+  }
+  pintar();
   ciclo();
 }
 
@@ -4544,6 +5519,25 @@ function clienteCocina(D) {
     b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
     return b;
   }
+  // Pedido en una cuenta por partes: cómo va, y cobrar en el restaurante las partes que falten.
+  function infoCuenta(o, conBotones) {
+    const c = o.cuenta;
+    const caja = crear("div", "r-nota");
+    caja.append(crear("div", "", "🧾 Cuenta por partes" + (c.pedidos.length > 1 ? " (pedidos #" + c.pedidos.join(", #") + ")" : "")
+      + ": " + c.pagadas + " de " + c.n + " pagadas · faltan " + pesos(c.falta)));
+    if (conBotones && c.principal) {
+      const acc = crear("div", "r-acciones");
+      for (const p of c.partes) {
+        if (p.pagado) continue;
+        acc.append(boton("Cobrar parte " + p.k + " · " + pesos(p.total), "claro", async () => {
+          const ojo = p.pagoEstado === "iniciado" ? " Ojo: esa persona empezó a pagar en línea con " + p.pagoCon + ". Revisa tu cuenta antes." : "";
+          if (confirm("¿Ya cobraste la parte " + p.k + " de " + p.n + " (" + pesos(p.total) + ") en efectivo o con datáfono?" + ojo)) await enviar("/orden/" + p.id, { accion: "pagar" });
+        }));
+      }
+      caja.append(acc);
+    }
+    return caja;
+  }
   function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
@@ -4567,13 +5561,15 @@ function clienteCocina(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
-          : "Sin pagar (" + o.pago + ")")));
+          : o.cuenta ? "Sin pagar (cuenta por partes)"
+            : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (o.cuenta && !o.pagado) caja.append(infoCuenta(o, !soloVer));
     if (soloVer) {
       caja.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
       return caja;
@@ -4584,10 +5580,12 @@ function clienteCocina(D) {
     if (textoAvanzar && !faltaPago) {
       acciones.append(boton(textoAvanzar, "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
     }
-    if (!o.pagado) {
+    // En una cuenta que ya empezaron a pagar por partes, se cobran las partes (arriba).
+    if (!o.pagado && !(o.cuenta && o.cuenta.tocada)) {
       acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
         if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        if (o.cuenta && !confirm("El cliente dividió la cuenta para pagar desde los celulares. Si cobras este pedido aquí, esa división se deshace. ¿Seguir?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
     }
@@ -5081,21 +6079,42 @@ function clienteEnVivo(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
-          : "Sin pagar (" + o.pago + ")")));
+          : o.cuenta ? "Sin pagar (cuenta por partes)"
+            : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (o.cuenta && !o.pagado && o.estado !== "cancelado") {
+      // Cuenta por partes: cómo va, y cobrar en el restaurante las partes que falten.
+      const c = o.cuenta;
+      const nota = crear("div", "r-nota");
+      nota.append(crear("div", "", "🧾 Cuenta por partes" + (c.pedidos.length > 1 ? " (pedidos #" + c.pedidos.join(", #") + ")" : "")
+        + ": " + c.pagadas + " de " + c.n + " pagadas · faltan " + pesos(c.falta)));
+      if (c.principal) {
+        const partes = crear("div", "r-acciones");
+        for (const p of c.partes) {
+          if (p.pagado) continue;
+          partes.append(boton("Cobrar parte " + p.k + " · " + pesos(p.total), "claro", async () => {
+            const ojo = p.pagoEstado === "iniciado" ? " Ojo: esa persona empezó a pagar en línea con " + p.pagoCon + ". Revisa tu cuenta antes." : "";
+            if (confirm("¿Ya cobraste la parte " + p.k + " de " + p.n + " (" + pesos(p.total) + ") en efectivo o con datáfono?" + ojo)) await enviar("/orden/" + encodeURIComponent(p.id), { accion: "pagar" });
+          }));
+        }
+        nota.append(partes);
+      }
+      caja.append(nota);
+    }
     const acc = crear("div", "r-acciones");
     const ruta = "/orden/" + encodeURIComponent(o.id);
     const faltaPago = o.cobro === "antes" && !o.pagado;
     if (AVANZAR[o.estado] && !faltaPago) acc.append(boton(AVANZAR[o.estado], "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
-    if (!o.pagado && o.estado !== "cancelado") {
+    if (!o.pagado && o.estado !== "cancelado" && !(o.cuenta && o.cuenta.tocada)) {
       acc.append(boton("Marcar pagado", faltaPago ? "" : "claro", async () => {
         if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        if (o.cuenta && !confirm("El cliente dividió la cuenta para pagar desde los celulares. Si cobras este pedido aquí, esa división se deshace. ¿Seguir?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
     }
