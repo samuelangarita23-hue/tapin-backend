@@ -27,7 +27,7 @@ const PERMITIDAS = [
   // (cualquier negocio: los que se registran en pruebas tambien atienden clientes)
   // Cuenta abierta: dividir la cuenta y la página de cada parte.
   /^\/mesa\/[a-z0-9]+\/[a-z0-9]+\/(cuenta(\/[a-f0-9]+\/anular)?|parte\/[a-f0-9]+(\/datos)?)$/,
-  /^\/cocina\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/cocina\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+|caja(\/(datos|venta(\/[a-f0-9]+\/anular)?))?))?$/,
   /^\/mesero\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/entrar$/,
   /^\/mis-negocios$/, // página "Entrar" (¿Quién eres?)
@@ -46,6 +46,9 @@ const PERMITIDAS = [
   /^\/webhook\/redeban\/restaurante\/pruebas$/,
   // Conexión con el programa de facturación del negocio (pide su clave).
   /^\/conectar-facturacion$/,
+  // Inventario compartido con el programa de caja del negocio (pide su clave).
+  /^\/conectar-inventario$/,
+  /^\/api\/inventario\/v1\/(existencias|ventas|devoluciones)$/,
   /^\/api\/facturacion\/v1\/ventas(\/[a-f0-9]+\/(factura|error|anulacion))?$/,
 ];
 

@@ -35,6 +35,7 @@ const lectorMenu = require("./lector-menu");
 const enlaceMenu = require("./enlace-menu");
 const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el navegador
 const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
+const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
@@ -177,6 +178,8 @@ module.exports = function montarRestaurante(app, deps) {
     }
   })();
   const comandasDe = (slug) => leerConCache(archivoComandas(slug))?.datos || null;
+  const inventario = modInventario.almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso: (o) => pagoEnCurso(o),
+    diaDe: (slug, fecha) => new Date(fecha).toLocaleDateString("en-CA", { timeZone: zonaDe(obtenerNegocio(slug)) }) });
 
   // ---------- Fotos de los platos ----------
   // Una carpeta por negocio (nombre por huella: nunca sale del DATA_DIR) y un JPEG
@@ -223,7 +226,7 @@ module.exports = function montarRestaurante(app, deps) {
   }
   // Lo que ve el cliente de cada producto.
   const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
-    ({ id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
+    inventario.paraCliente(slug, { id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
@@ -266,6 +269,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Si hay dinero por devolver, tampoco se cierra hasta que la caja lo confirme.
   const abierta = (o) => !!o.devolver || o.estado !== "cancelado" && !(o.estado === "entregado" && o.pagado);
   function guardarComandas(slug, datos) {
+    inventario.conciliar(slug, datos.ordenes); // descuenta o devuelve lo que haga falta, una sola vez
     // Las ventas por facturar no se recortan (hasta MAX_POR_FACTURAR, para que no crezca sin fin).
     const conservar = datos.ordenes.length < MAX_POR_FACTURAR
       ? (o) => abierta(o) || ["pendiente", "anular"].includes(facturacion.estadoFactura(o)) : abierta;
@@ -1596,11 +1600,20 @@ module.exports = function montarRestaurante(app, deps) {
     `);
   }
 
+  // Número corto que arranca en 1 cada día, en la hora local del negocio. Guarda rest.
+  function siguienteNumero(slug, rest) {
+    const dia = new Date().toLocaleDateString("en-CA", { timeZone: zonaDe(obtenerNegocio(slug)) });
+    if (!rest.contador || rest.contador.dia !== dia) rest.contador = { dia, n: 0 };
+    rest.contador.n += 1;
+    guardarRestaurante(slug, rest);
+    return rest.contador.n;
+  }
+
   app.post("/mesa/:slug/:codigo/pedir", limitePorEnlace(20, 200), (req, res) => {
     const ctx = buscarMesa(req);
     if (!ctx) return res.status(404).json({ error: "Mesa no encontrada." });
     const { slug } = req.params;
-    const { negocio, rest, mesa } = ctx;
+    const { rest, mesa } = ctx;
     const body = req.body || {};
 
     const intento = texto(body.intento, 64);
@@ -1646,6 +1659,13 @@ module.exports = function montarRestaurante(app, deps) {
       }
       items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140), ...(producto.codigo ? { codigo: producto.codigo } : {}) });
     }
+    const inv = inventario.paraPedido(slug, items);
+    const falta = inventario.noAlcanza(slug, inv);
+    if (falta) {
+      return res.status(409).json({ recargar: true, error: falta.quedan
+        ? `De ${falta.nombre} solo ${falta.quedan === 1 ? "queda 1" : "quedan " + falta.quedan}. Cambia la cantidad y vuelve a pedir.`
+        : `${falta.nombre} se acaba de agotar. Revisa tu pedido.` });
+    }
     const subtotal = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
     // Propina voluntaria (Ley 1935 de 2018): el cliente elige; el monto lo
     // calcula el servidor. Lo sugerido nunca pasa del 10%.
@@ -1665,20 +1685,15 @@ module.exports = function montarRestaurante(app, deps) {
       return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
     }
 
-    // Número corto que arranca en 1 cada día, en la hora local del negocio.
-    const dia = new Date().toLocaleDateString("en-CA", { timeZone: zonaDe(negocio) });
-    if (!rest.contador || rest.contador.dia !== dia) rest.contador = { dia, n: 0 };
-    rest.contador.n += 1;
-    guardarRestaurante(slug, rest);
-
     const orden = {
-      id: aleatorio(16), intento, numero: rest.contador.n,
+      id: aleatorio(16), intento, numero: siguienteNumero(slug, rest),
       mesaCodigo: mesa.codigo, mesa: nombreMesa, mesaElegida: !!ctx.general, nombre, pago: body.pago,
       items, total, estado: "nuevo", pagado: false,
       ...(propina ? { subtotal, propina } : {}),
       ...(conFactura ? { facturar: true } : {}),
       ...(clienteFactura ? { clienteFactura } : {}),
       entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
+      ...(inv ? { inv } : {}),
     };
     comandas.ordenes.push(orden);
     guardarComandas(slug, comandas);
@@ -1725,6 +1740,9 @@ module.exports = function montarRestaurante(app, deps) {
     if (ordenes.some((o) => !libres(o) || !cuentable(slug, rest, { ...o, cuentaId: undefined }))) {
       return res.status(409).json({ error: "Uno de tus pedidos ya se pagó o tiene un pago en curso. Recarga la página.", recargar: true });
     }
+
+    const yaNoHay = ordenes.map((o) => inventario.yaNoHay(slug, o)).find(Boolean);
+    if (yaNoHay) return res.status(409).json({ error: `Pasó mucho tiempo sin pagar y ya no alcanza: ${yaNoHay.nombre}. Haz un pedido nuevo.` });
 
     // Propina voluntaria sobre lo consumido. Si algún pedido ya la tiene, no se pide otra.
     const subtotal = ordenes.reduce((s, o) => s + o.total, 0);
@@ -1971,6 +1989,8 @@ module.exports = function montarRestaurante(app, deps) {
     const previo = ultimoIntento(orden);
     const previoExterno = !!(previo && !previo.estado && previo.sistema && previo.sistema !== "wompi");
     if (!previoExterno && !puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    const yaNoHay = inventario.yaNoHay(slug, orden);
+    if (yaNoHay) return paginaMensaje(res, 409, "Ya no alcanza", `Pasó mucho tiempo sin pagar y se vendió: ${yaNoHay.nombre}. No se cobró nada. Haz un pedido nuevo.`);
     if (previoExterno || sistemaActivo(slug, ctx.rest) !== "wompi") {
       return conTurno(`pagar:${slug}:${id}`, () => irAPagar(req, res, base)).catch(next);
     }
@@ -2509,6 +2529,7 @@ module.exports = function montarRestaurante(app, deps) {
           <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}<span class="r-perfil">${PERFILES[rol].nombre}</span></h1>
           <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
+          ${rol === "cocina" && inventario.activo(req.params.slug) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(`${datos.base}/caja${datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""}`)}">Vender en la caja</a>` : ""}
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
@@ -2527,7 +2548,7 @@ module.exports = function montarRestaurante(app, deps) {
     revisarPendientes(req.params.slug, cobrables(comandas));
     res.json({
       ordenes: [
-        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, ...o }) =>
+        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, ...o }) =>
           ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })), cuenta: cuentaParaEquipo(comandas, o) })),
         ...partesPorDevolver(comandas).map(({ mesaCodigo, ...p }) => p),
       ],
@@ -2710,6 +2731,11 @@ module.exports = function montarRestaurante(app, deps) {
     exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, pesos,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
   });
+  const panelInventario = modInventario.montar(app, inventario, {
+    leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
+    exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
+    nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+  });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
     const rest = leerRestaurante(slug);
@@ -2746,7 +2772,7 @@ module.exports = function montarRestaurante(app, deps) {
     const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
     const producto = (p) => `
       <details class="r-caja">
-        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible && !inventario.agotado(slug, p) ? "" : " · <b>Agotado</b>"}</summary>
         <div class="p-foto">
           ${p.foto ? `<img class="p-foto-img" src="${e(urlFoto(slug, p))}" alt="Foto de ${e(p.nombre)}" width="96" height="96">` : `<div class="p-foto-img p-foto-vacia" aria-hidden="true">🍽️</div>`}
           <div>
@@ -2888,7 +2914,7 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="v-cifras t-cifras" role="group" aria-label="${e(etiqueta)}">${cifras.map(([valor, texto, tono]) => `
           <div class="v-cifra${tono ? " " + tono : ""}"><b>${e(String(valor))}</b><span>${e(texto)}</span></div>`).join("")}
         </div>`;
-    const agotados = rest.productos.filter((p) => p.disponible === false).length;
+    const agotados = rest.productos.filter((p) => p.disponible === false || inventario.agotado(slug, p)).length;
     const conFoto = rest.productos.filter((p) => p.foto).length;
     const activoAhora = sistemaActivo(slug, rest);
     const contarRol = (r) => equipos.filter((d) => d.rol === r).length;
@@ -3050,7 +3076,7 @@ module.exports = function montarRestaurante(app, deps) {
         .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
         .dashboard-main .p-nav a{flex:none;min-width:84px;min-height:50px;}
       }
-      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
+      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
       .imp-fila{border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
@@ -3210,6 +3236,7 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
           <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
+          <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
           <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
           <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
           <a href="#facturacion"><b>Facturación</b><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
@@ -3314,6 +3341,8 @@ ${seccionResumen}
         <datalist id="categorias">${categorias.map((c) => `<option value="${e(c)}"></option>`).join("")}</datalist>
 
         </section>
+
+        ${panelInventario.seccion({ slug, rest, url, fecha, tablero })}
 
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
@@ -4293,7 +4322,7 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
       const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
       return m ? m.codigo : null;
     };
-    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, ...o }) =>
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, ...o }) =>
       ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })),
         cuenta: cuentaParaEquipo(comandas, { ...o, id: o.id }) });
     const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
@@ -4411,6 +4440,7 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
     todasLasComandas() {
       return Object.fromEntries([...negociosConComandas].map((slug) => [slug, copia(comandasDe(slug) || {})]));
     },
+    todosLosInventarios: () => inventario.todos(),
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
     },
@@ -4589,6 +4619,9 @@ function clienteMesa(D) {
     return true;
   }
 
+  // Con inventario, nadie puede agregar más de lo que queda.
+  const tope = (p) => Math.min(20, p && p.quedan != null ? p.quedan : 20);
+  for (const p of D.productos) if (carrito[p.id] && carrito[p.id].cantidad > tope(p)) carrito[p.id].cantidad = tope(p);
   const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
   const subtotal = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
   // Propina voluntaria: el servidor vuelve a calcularla, aquí solo se muestra.
@@ -4690,7 +4723,7 @@ function clienteMesa(D) {
   function cambiar(id, delta) {
     if (enviando) return;
     const actual = carrito[id] || { cantidad: 0, nota: "" };
-    const cantidad = Math.min(20, actual.cantidad + delta);
+    const cantidad = Math.min(tope(D.productos.find((p) => p.id === id)), actual.cantidad + delta);
     if (cantidad < 1) delete carrito[id];
     else carrito[id] = { cantidad, nota: actual.nota };
     carritoCambio();
@@ -4707,7 +4740,7 @@ function clienteMesa(D) {
       const b = crear("button", delta > 0 ? "r-btn" : "r-btn claro", signo);
       b.type = "button";
       b.setAttribute("aria-label", etiqueta + " " + p.nombre);
-      b.disabled = enviando;
+      b.disabled = enviando || (delta > 0 && cantidad >= tope(p));
       b.dataset.producto = p.id;
       b.dataset.delta = delta;
       b.onclick = () => cambiar(p.id, delta);
@@ -4753,6 +4786,7 @@ function clienteMesa(D) {
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
         info.append(crear("div", "r-precio", pesos(p.precio)));
+        if (p.disponible && p.quedan != null && p.quedan <= 5) info.append(crear("div", "r-suave", p.quedan === 1 ? "Queda 1" : "Quedan " + p.quedan));
         caja.append(info);
         if (!p.disponible) caja.append(crear("span", "m-etiqueta", "Agotado"));
         else if (D.abierto) caja.append(control(p));

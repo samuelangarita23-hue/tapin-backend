@@ -3733,6 +3733,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               <a href="${pedidosUrl("en-vivo")}" class="sb-principal${enPedidos ? " activo" : ""}" data-sb="en-vivo">${ico.vivo}<span class="sb-txt">Mesas en vivo</span><span class="sb-movil">Pedidos</span></a>
               ${sub("resumen", "Ventas")}
               ${sub("menu", "Menú")}
+              ${sub("inventario", "Inventario")}
               ${sub("mesas", "Mesas y QR")}
               ${sub("pagos", "Cobros")}
               ${sub("facturacion", "Facturación")}
@@ -6404,6 +6405,11 @@ function armarRespaldo() {
   } catch (err) {
     respaldo["comandas.json"] = { errorLeyendo: err.message };
   }
+  try {
+    respaldo["inventarios.json"] = pedidosRestaurante.todosLosInventarios();
+  } catch (err) {
+    respaldo["inventarios.json"] = { errorLeyendo: err.message };
+  }
   return respaldo;
 }
 
@@ -8442,7 +8448,8 @@ app.get("/", (req, res) => {
               <h2>Preguntas frecuentes</h2>
               <div class="lista">
                 <details><summary>¿Sirve para mi negocio?</summary><p>Sí, si vendes productos o servicios con precio. Al registrarte eliges tu tipo de negocio y Tapin cambia las palabras: en un hotel dice "habitación" y en una tienda, "catálogo".</p></details>
-                <details><summary>¿Maneja citas, domicilios o inventario?</summary><p>Todavía no. Tus clientes pueden pedir para recoger o para que se lo lleves a su lugar dentro del negocio.</p></details>
+                <details><summary>¿Lleva el inventario?</summary><p>Sí, si lo activas. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita.</p></details>
+                <details><summary>¿Maneja citas o domicilios?</summary><p>Todavía no. Tus clientes pueden pedir para recoger o para que se lo lleves a su lugar dentro del negocio.</p></details>
                 <details><summary>¿Cómo paga el cliente?</summary><p>Tú eliges si paga al pedir o al final. Puede pagar en tu caja o, si conectas tu cuenta de pagos, desde su celular. Si son varios, pueden dividir la cuenta y cada uno paga su parte.</p></details>
                 <details><summary>¿Cobran comisión por cada pedido?</summary><p>No. El dinero llega directamente a tu caja o a tu cuenta de pagos. Tapin no lo recibe ni lo retiene. Si cobras en línea, tu sistema de pagos te cobra sus propias tarifas.</p></details>
                 <details><summary>¿Necesito comprar equipos o instalar algo?</summary><p>No. Tapin funciona en el navegador del celular, tablet o computador que ya tienes. Tus clientes tampoco instalan nada.</p></details>
