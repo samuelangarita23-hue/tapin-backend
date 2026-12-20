@@ -13,6 +13,7 @@ const path = require("path");
 const crypto = require("crypto");
 
 const SLUG = "PRUEBAS";
+const TIENDA = "TIENDAEJEMPLO"; // tienda de ejemplo con inventario y ventas inventadas
 // Todo lo que no esté aquí responde 404. Se compara en minúsculas, porque
 // Express no distingue mayúsculas en las rutas.
 const PERMITIDAS = [
@@ -82,6 +83,13 @@ function crearDatos(dir) {
   const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
     ({ id, categoria, nombre, precio, descripcion, disponible });
   nuevo("codigos.json", {
+    [TIENDA]: {
+      activado: true, creado: new Date().toISOString(),
+      negocio: {
+        nombre: "Minimercado de ejemplo", categoria: "tienda", pais: "colombia", plan: "basico",
+        googleUrl: "https://www.google.com/", claveAcceso: derivar("tienda-dueno"), email: "",
+      },
+    },
     [SLUG]: {
       activado: true, creado: new Date().toISOString(),
       negocio: {
@@ -91,6 +99,13 @@ function crearDatos(dir) {
     },
   });
   nuevo("restaurantes.json", {
+    [TIENDA]: {
+      habilitado: true, activo: true, soloMenu: false, general: "menu", moneda: "COP", tipoLocal: "tienda",
+      entrega: "recoger", cobro: "antes", claveCocina: derivar("tienda-caja"),
+      mesas: [{ codigo: derivar("tienda-1", 12), nombre: "Caja 1" }],
+      contador: { dia: "", n: 0 },
+      productos: TIENDA_PRODUCTOS.map(([id, categoria, nombre, precio]) => p(id, categoria, nombre, precio)),
+    },
     [SLUG]: {
       habilitado: true, activo: true, soloMenu: false, general: "menu", moneda: "COP",
       entrega: "recoger", cobro: "antes", claveCocina: derivar("cocina"),
@@ -108,6 +123,46 @@ function crearDatos(dir) {
       ],
     },
   });
+}
+
+// [id, categoría, nombre, precio, vendidas al día (aprox.), quedan, avisar en]
+const TIENDA_PRODUCTOS = [
+  ["ej1", "Despensa", "Arroz 1 kg", 5200, 6, 22, 8],
+  ["ej2", "Despensa", "Aceite 900 ml", 12900, 2, 4, 5],
+  ["ej3", "Despensa", "Panela 500 g", 3400, 3, 40, 6],
+  ["ej4", "Lácteos", "Leche entera 1 L", 4800, 9, 0, 10],
+  ["ej5", "Lácteos", "Huevos x 30", 18500, 1.5, 9, 3],
+  ["ej6", "Bebidas", "Gaseosa 1.5 L", 6500, 5, 60, 8],
+  ["ej7", "Bebidas", "Agua 600 ml", 2500, 4, 14, 6],
+  ["ej8", "Aseo", "Jabón para ropa 1 kg", 11500, 0.8, 12, 3],
+  ["ej9", "Aseo", "Limpiavidrios 500 ml", 8900, 0, 7, 2],
+];
+
+// Inventario de la tienda de ejemplo: 4 semanas de ventas inventadas hasta ayer,
+// para que se vea "cuánto comprar" sin esperar 7 días (aquí los datos se borran).
+function crearInventarioEjemplo(dir) {
+  const archivo = path.join(dir, "inventario",
+    TIENDA.toLowerCase() + "-" + crypto.createHash("sha256").update(TIENDA).digest("hex").slice(0, 8) + ".json");
+  if (fs.existsSync(archivo)) return;
+  fs.mkdirSync(path.dirname(archivo), { recursive: true });
+  const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+  const dia = (n) => new Date(Date.parse(hoy + "T00:00:00Z") - n * 864e5).toISOString().slice(0, 10);
+  const productos = {}, ventas = {}, movimientos = [];
+  TIENDA_PRODUCTOS.forEach(([id, , nombre, , porDia, quedan, minimo], i) => {
+    productos[id] = { stock: quedan, minimo, desde: dia(29) };
+    // La leche se acabó hoy: los días anteriores sí tenía.
+    if (quedan < 1) productos[id].agotadoDesde = hoy;
+    for (let n = 1; n <= 28; n++) {
+      const finDeSemana = [0, 6].includes(new Date(Date.parse(dia(n) + "T12:00:00Z")).getUTCDay());
+      // Cantidad fija por día y producto (sin azar), algo más el fin de semana.
+      const vendidas = Math.round(porDia * (finDeSemana ? 1.3 : 0.9) + ((n * 7 + i * 3) % 5 - 2) * porDia / 6);
+      if (vendidas > 0) (ventas[dia(n)] = ventas[dia(n)] || {})[id] = vendidas;
+    }
+    movimientos.push({ cuando: new Date(Date.now() - (i + 1) * 36e5).toISOString(), id, nombre, delta: 0, queda: quedan, motivo: "Conteo de ejemplo", quien: "Ejemplo" });
+  });
+  productos.ej1.barras = "7700000000017";
+  const datos = { activa: true, diasCompra: 7, productos, ventas, movimientos, recibidas: [], desconocidos: [] };
+  fs.writeFileSync(archivo, JSON.stringify({ slug: TIENDA, datos }));
 }
 
 function iguales(a, b) {
@@ -132,7 +187,8 @@ input{border:1px solid #8b9c92;margin:6px 0 14px}button{border:0;background:#0d4
 ${error ? `<p class="error" role="alert">${error}</p>` : ""}
 <form method="POST" action="/entrar-pruebas"><label for="clave">Clave de pruebas</label>
 <input id="clave" name="clave" type="password" required maxlength="200" autocomplete="off">
-<button type="submit">Entrar al panel de pruebas</button></form>
+<button type="submit">Entrar al panel de pruebas</button>
+<button type="submit" name="ir" value="tienda" style="margin-top:10px;background:#fff;color:#0d432b;border:2px solid #0d432b">Ver la tienda de ejemplo con inventario</button></form>
 <p>Es el valor de <b>PRUEBAS_CLAVE</b>, en Render → tapin-pruebas → Environment. No la compartas.</p>
 <p><a href="/demo-menu">Ver la demo del menú</a> · <a href="/portada">Ver la portada</a> · <a href="/entrar">Entrar como equipo</a> (código del negocio: <b>PRUEBAS</b>)</p></main></body></html>`;
 }
@@ -148,8 +204,10 @@ module.exports = function prepararPruebas(app) {
   process.env.MP_MODO_PRUEBA = "si";
   if (process.env.RENDER_EXTERNAL_URL) process.env.TAPIN_URL = process.env.RENDER_EXTERNAL_URL;
   crearDatos(process.env.DATA_DIR);
+  crearInventarioEjemplo(process.env.DATA_DIR);
 
   const panel = () => `/mi-panel/${SLUG}/restaurante?key=${derivar("dueno")}`;
+  const panelTienda = () => `/mi-panel/${TIENDA}/restaurante?key=${derivar("tienda-dueno")}#inventario`;
   const fallos = new Map();
 
   app.use((req, res, next) => {
@@ -183,7 +241,7 @@ module.exports = function prepararPruebas(app) {
       fallos.set(req.ip, { n: f.n + 1, hasta: ahora + 15 * 60 * 1000 });
       return res.status(401).send(paginaEntrada("La clave no es correcta."));
     }
-    res.redirect(303, panel());
+    res.redirect(303, req.body.ir === "tienda" ? panelTienda() : panel());
   });
   console.log("SERVICIO DE PRUEBAS: datos temporales y pagos reales bloqueados");
 };
