@@ -18,25 +18,27 @@ const SLUG = "PRUEBAS";
 const PERMITIDAS = [
   /^\/entrar-pruebas$/,
   /^\/demo-menu$/,
+  /^\/(como-funciona|privacidad|terminos)$/, // enlaces de la portada
   /^\/favicon\.(ico|svg)$/,
   /^\/img\/placa-mesa\.webp$/,
   /^\/img\/placa-plana\.webp$/,
-  /^\/menu\/pruebas$/,
-  /^\/mesa\/pruebas\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
+  /^\/menu\/[a-z0-9]+$/,
+  /^\/mesa\/[a-z0-9]+\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
+  // (cualquier negocio: los que se registran en pruebas tambien atienden clientes)
   // Cuenta abierta: dividir la cuenta y la página de cada parte.
-  /^\/mesa\/pruebas\/[a-z0-9]+\/(cuenta(\/[a-f0-9]+\/anular)?|parte\/[a-f0-9]+(\/datos)?)$/,
-  /^\/cocina\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
-  /^\/mesero\/pruebas(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/mesa\/[a-z0-9]+\/[a-z0-9]+\/(cuenta(\/[a-f0-9]+\/anular)?|parte\/[a-f0-9]+(\/datos)?)$/,
+  /^\/cocina\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/mesero\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
   /^\/entrar$/,
   /^\/mis-negocios$/, // página "Entrar" (¿Quién eres?)
-  /^\/equipo(\/pruebas(\/salir)?)?$/,
+  /^\/equipo(\/[a-z0-9]+(\/salir)?)?$/,
   /^\/mi-panel\/pruebas\/restaurante(\/[a-z0-9/-]+)?$/,
   // Prueba gratis: registro, el panel del restaurante recién creado (pide su
   // propia sesión) y la página de la tarjeta (aquí no hay Wompi: no cobra).
   /^\/registro(\/confirmar\/[a-z0-9]+)?$/,
   /^\/mi-panel\/[a-z0-9]+\/restaurante(\/[a-z0-9/-]+)?$/,
   /^\/suscripcion\/[a-z0-9]+$/,
-  /^\/foto-menu\/pruebas\/[a-z0-9_-]+\.jpg$/,
+  /^\/foto-menu\/[a-z0-9]+\/[a-z0-9_-]+\.jpg$/,
   // Librerías del lector de menús sin IA (lista cerrada dentro de lector-local.js).
   /^\/lector-local\/[a-z0-9_./-]+$/,
   /^\/conectar\/mercadopago\/volver$/,
