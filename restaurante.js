@@ -88,7 +88,7 @@ module.exports = function montarRestaurante(app, deps) {
   const negocioBloqueado = deps.negocioBloqueado || (() => false);
   // true si el negocio ya registró su tarjeta (o pagó el año). Lo decide server.js.
   const pagoAlDia = deps.pagoAlDia || (() => false);
-  const PRECIO_MES = deps.PRECIO_RESTAURANTE_COP || 149900;
+  const { precioMensualDe } = deps;
   const cobroFallido = deps.cobroFallido || (() => false);
   // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
   const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
@@ -2690,7 +2690,7 @@ module.exports = function montarRestaurante(app, deps) {
       return res.status(402).send(pagina(fallo ? "Falta el pago" : "Tu prueba terminó", "", `
         <div class="content" style="max-width:480px;text-align:center;">
           <h1 class="titulo-pagina">${fallo ? "No pudimos cobrar tu mensualidad" : "Tus 30 días gratis terminaron"}</h1>
-          <p class="r-suave">${fallo ? "Tu tarjeta fue rechazada varias veces y tu menú quedó en pausa." : "Tu menú, tus mesas y tus pedidos siguen guardados."} ${fallo ? "No se borró nada. Pon otra tarjeta" : "Agrega tu tarjeta"} para seguir usando Tapin: $${PRECIO_MES.toLocaleString("es-CO")} al mes, sin permanencia.</p>
+          <p class="r-suave">${fallo ? "Tu tarjeta fue rechazada varias veces y tu menú quedó en pausa." : "Tu menú, tus mesas y tus pedidos siguen guardados."} ${fallo ? "No se borró nada. Pon otra tarjeta" : "Agrega tu tarjeta"} para seguir usando Tapin: $${precioMensualDe(slug, negocio).toLocaleString("es-CO")} al mes, sin permanencia.</p>
           <p style="margin-top:22px;"><a class="r-btn" href="${escaparHtml(paraPagar)}">${fallo ? "Cambiar mi tarjeta" : "Agregar tarjeta y seguir"}</a></p>
           <p class="r-suave" style="margin-top:16px;">¿Dudas? Escríbenos por <a href="https://wa.me/573003489609" target="_blank" rel="noopener">WhatsApp</a>.</p>
         </div>`));

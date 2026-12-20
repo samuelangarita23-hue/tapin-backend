@@ -168,7 +168,7 @@ const MANO = `<svg class="tmano" viewBox="0 0 24 24" fill="none" stroke="current
 const tarjetaTapin = (tipo, mini) => `<div class="tcard${mini ? " mini" : ""}"><svg class="tlogo" viewBox="0 0 1152.78 434.96"><use href="#logo-tapin"/></svg>${ONDAS}`
   + (tipo === "resena"
     ? `<div class="tg"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div><div class="tst">★★★★★</div><div class="ttx">Déjanos una reseña<br>en Google</div>`
-    : `<div class="tmenu">Menú</div><span class="tmesa">Mesa 4</span><div class="ttx">Toca para ver<br>el menú y pedir</div>`)
+    : `<div class="tmenu">Pide aquí</div><span class="tmesa">Mesa 4</span><div class="ttx">Toca para ver<br>el menú y pedir</div>`)
   + MANO + `</div>`;
 const E = (d, html, cls = "") => `<div class="ent ${cls}" style="--d:${d}s">${html}</div>`;
 const plato = (c, n, s, p, d) => E(d, `<div class="tarj"><div class="plato" style="--c:${c}"></div><div><b>${n}</b><small>${s}</small></div><span class="precio">${p}</span><span class="mas">+</span></div>`);
