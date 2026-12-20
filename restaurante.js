@@ -1371,6 +1371,7 @@ module.exports = function montarRestaurante(app, deps) {
       calificar: `/r/${encodeURIComponent(req.params.slug)}`,
       abierto: recibePedidos(ctx),
       soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
+      escanear: vocabulario.tipoValido(rest.tipoLocal) === "tienda",
       mesas: ctx.general && recibePedidos(ctx) ? [...new Set(rest.mesas.map((x) => x.nombre))] : null,
       ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
@@ -1404,11 +1405,11 @@ module.exports = function montarRestaurante(app, deps) {
         p("d4", "Servicios", "Salida tarde (hasta las 3 p. m.)", 60000),
       ] },
       tienda: { negocio: "Minimercado de ejemplo", mesa: "Caja 1", entrega: "recoger", cobro: "antes", productos: [
-        p("d1", "Despensa", "Arroz 1 kg", 5200),
-        p("d2", "Despensa", "Aceite 900 ml", 12900),
-        p("d3", "Lácteos", "Leche entera 1 L", 4800),
-        p("d4", "Aseo", "Jabón para ropa 1 kg", 11500, "", false),
-        p("d5", "Bebidas", "Gaseosa 1.5 L", 6500),
+        { ...p("d1", "Despensa", "Arroz 1 kg", 5200), pasillo: "3", barras: "7700000000011" },
+        { ...p("d2", "Despensa", "Aceite 900 ml", 12900), pasillo: "3", barras: "7700000000028" },
+        { ...p("d3", "Lácteos", "Leche entera 1 L", 4800), pasillo: "1", barras: "7700000000035" },
+        { ...p("d4", "Aseo", "Jabón para ropa 1 kg", 11500, "", false), pasillo: "5", barras: "7700000000042" },
+        { ...p("d5", "Bebidas", "Gaseosa 1.5 L", 6500), pasillo: "2", barras: "7700000000059" },
       ] },
       servicios: { negocio: "Barbería de ejemplo", mesa: "Silla 2", entrega: "recoger", cobro: "despues", productos: [
         p("d1", "Cortes", "Corte clásico", 25000, "Incluye lavado"),
@@ -1427,7 +1428,7 @@ module.exports = function montarRestaurante(app, deps) {
       demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: ej.negocio,
       entrega: ej.entrega, cobro: ej.cobro, propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
       maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
-      productos: ej.productos,
+      productos: ej.productos, escanear: ej === EJEMPLOS.tienda,
     }));
   });
 
@@ -1540,6 +1541,23 @@ module.exports = function montarRestaurante(app, deps) {
       .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
       .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
+      .m-lugar{font-size:.8rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
+      .m-escanear{display:flex;align-items:center;justify-content:space-between;gap:14px;}
+      .m-escanear[hidden]{display:none;}
+      .m-escanear b{display:block;}
+      .m-escanear .r-suave{font-size:.88rem;}
+      .m-escanear .r-btn{width:auto;margin:0;flex:none;}
+      .m-ruta h3{font-family:inherit;font-size:1.05rem;margin:0 0 2px;}
+      .m-ruta>p{margin:0 0 10px;font-size:.88rem;}
+      .m-ruta ol{list-style:none;margin:0;padding:0;}
+      .m-parada{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;border-top:1px solid var(--r-borde);padding:10px 0;}
+      .m-parada:first-child{border-top:0;}
+      .m-parada>span{width:28px;height:28px;border-radius:50%;background:var(--r-tenue);display:grid;place-items:center;font-weight:800;font-size:.85rem;}
+      .m-parada b{align-self:center;}
+      .m-parada label{grid-column:2;display:flex;align-items:center;gap:10px;min-height:36px;cursor:pointer;overflow-wrap:anywhere;}
+      .m-parada input{width:20px;height:20px;margin:0;flex:none;accent-color:${MARCA.verde};}
+      .m-parada input:checked+span{text-decoration:line-through;color:var(--r-suave);}
+      ${datos.escanear ? modInventario.ESTILO_CAMARA : ""}
     `, `
       <header class="m-hero"><div>
         <div class="m-chips"><span class="m-mesa">${nombreMesa === "Menú" ? "Menú" /* enlace general: se cambia según el tipo */ : escaparHtml(nombreMesa)}</span>
@@ -1561,11 +1579,13 @@ module.exports = function montarRestaurante(app, deps) {
           <option value="">Elige tu mesa</option>${datos.mesas.map((x) => `<option value="${escaparHtml(x)}">${escaparHtml(x)}</option>`).join("")}
         </select></label></div>` : ""}
         <div id="ordenes" aria-live="polite"></div>
+        <div class="r-caja m-escanear" id="escanear-caja" hidden><div><b>¿Ya lo tienes en la mano?</b><span class="r-suave">Escanea el código de barras y se agrega a tu pedido.</span></div><button type="button" class="r-btn" id="escanear">Escanear</button></div>
         <nav class="m-cats" id="categorias" aria-label="Categorías del menú" hidden></nav>
         <div id="vista-menu"></div>
         <div id="vista-carrito" hidden>
           <button type="button" class="r-btn claro" id="volver" style="margin-top:12px;">← Seguir viendo el menú</button>
           <h2 class="r-cat">Tu pedido</h2>
+          <div id="ruta"></div>
           <div id="lineas"></div>
           <div class="r-caja">
             <label><b>Tu nombre</b><input class="r-campo" id="nombre" maxlength="40" autocomplete="given-name" placeholder="Para llamarte cuando esté listo"></label>
@@ -1596,7 +1616,7 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
-      <script>(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
     `);
   }
 
@@ -3034,9 +3054,21 @@ module.exports = function montarRestaurante(app, deps) {
       .content h2{font-size:1.7rem;margin:26px 0 4px;}
       .p-seccion>.r-suave{margin:0 0 18px;}
       .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
-      .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .p-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
+      .p-ajustes{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:16px;}
+      .content .p-ajustes a{display:flex;flex-direction:column;gap:3px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:16px 18px;text-decoration:none;color:var(--r-texto);transition:border-color .15s;}
+      .content .p-ajustes a:hover{border-color:#0d432b;transform:none;}
+      .p-ajustes b{font-size:1rem;}
+      .p-ajustes span{color:var(--r-suave);font-size:.86rem;}
+      .p-ajustes small{margin-top:8px;font-size:.78rem;font-weight:700;color:var(--r-suave);}
+      .p-ajustes small.p-ok{color:#146542;}
+      .p-ajustes small.p-aviso{color:#9a6a00;}
+      html.tapin-dark .p-ajustes small.p-ok{color:#8fd3ae;}
+      html.tapin-dark .p-ajustes small.p-aviso{color:#f2c86b;}
+      .content a.p-volver{display:inline-block;margin:0 0 10px;font-size:.88rem;font-weight:600;text-decoration:none;color:var(--r-suave);}
+      .content a.p-volver:hover{color:var(--r-texto);}
       .content .p-nav a[aria-current]{background:${MARCA.verdeOscuro};color:#fff;}
       .p-nav a[aria-current] small{color:#dcebe1;}
       html.tapin-dark .content .p-nav a[aria-current],html.tapin-dark .p-nav a[aria-current] small{color:#062e1e;}
@@ -3075,7 +3107,7 @@ module.exports = function montarRestaurante(app, deps) {
         .dashboard-main .content{padding:20px 14px 40px;}
         .dashboard-main .p-nav{display:flex;overflow-x:auto;gap:4px;position:sticky;top:0;z-index:20;scrollbar-width:none;}
         .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
-        .dashboard-main .p-nav a{flex:none;min-width:84px;min-height:50px;}
+        .dashboard-main .p-nav a{flex:1 1 0;min-width:0;min-height:50px;}
       }
       summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
@@ -3235,14 +3267,21 @@ module.exports = function montarRestaurante(app, deps) {
         <nav class="p-nav" aria-label="Secciones del panel">
           <a href="#en-vivo"><b>En vivo</b><small>Mesas</small></a>
           <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
-          <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
-          <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
-          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
-          <a href="#facturacion"><b>Facturación</b><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
-          <a href="#cocina"><b>Equipo</b><small>${(rest.dispositivos || []).length} equipos</small></a>
+          <a href="#ajustes"><b>Ajustes</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
         </nav>
+        <section class="p-seccion" id="ajustes" data-seccion>
+          <h2>Ajustes del servicio</h2>
+          <p class="r-suave">Lo que se configura una vez. En el día a día casi no necesitas entrar aquí.</p>
+          <div class="p-ajustes">
+            <a href="#atencion"><b>Atención</b><span>Abrir o cerrar, horario y propina</span><small class="${rest.activo ? "p-ok" : "p-aviso"}">${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
+            <a href="#mesas"><b>Mesas y QR</b><span>Tus mesas y los códigos para imprimir</span><small>${rest.mesas.length} ${rest.mesas.length === 1 ? "mesa" : "mesas"}</small></a>
+            <a href="#pagos"><b>Cobros</b><span>Cómo te pagan tus clientes</span><small>${cobraEnLinea(slug, rest) ? "Pago en línea activo" : "Solo pago en el local"}</small></a>
+            <a href="#facturacion"><b>Facturación</b><span>Conexión con tu programa de facturas</span><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
+            <a href="#cocina"><b>Equipo</b><span>Pantallas de cocina, meseros y caja</span><small>${(rest.dispositivos || []).length} ${(rest.dispositivos || []).length === 1 ? "equipo" : "equipos"}</small></a>
+          </div>
+        </section>
         <section class="p-seccion" id="en-vivo" data-seccion>
           <div class="v-cabeza"><h2>Mesas en vivo</h2>
             <span id="v-act" class="r-suave" aria-live="polite">Cargando…</span>
@@ -4105,7 +4144,7 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
       // base sin la clave: también se usa para guardar el carrito en el navegador.
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
-      abierto: true, ...opcionesDePago(req.params.slug, rest),
+      abierto: true, ...opcionesDePago(req.params.slug, rest), escanear: vocabulario.tipoValido(rest.tipoLocal) === "tienda",
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
@@ -4752,6 +4791,22 @@ function clienteMesa(D) {
     return caja;
   }
 
+  // Tiendas: el cliente escanea lo que ya tiene en la mano. Sin lector de códigos
+  // en el navegador (pasa en iPhone) no se muestra: busca en la lista.
+  const puedeEscanear = !!D.escanear && !!D.abierto && !D.soloMenu && "BarcodeDetector" in window
+    && D.productos.some((p) => p.barras) && typeof abrirCamara === "function";
+  if (puedeEscanear) {
+    $("escanear").onclick = () => abrirCamara((codigo) => {
+      const p = D.productos.find((x) => x.barras && x.barras.toLowerCase() === codigo.toLowerCase());
+      if (!p) return "Este producto no está en la lista de la tienda. Pregunta en la caja.";
+      if (!p.disponible) return p.nombre + ": agotado.";
+      const antes = carrito[p.id] ? carrito[p.id].cantidad : 0;
+      cambiar(p.id, 1);
+      const ahora = carrito[p.id] ? carrito[p.id].cantidad : 0;
+      if (ahora === antes) return p.nombre + ": no quedan más.";
+      return "Agregado: " + p.nombre + (ahora > 1 ? " (llevas " + ahora + ")" : "") + ". Total " + pesos(total()) + ".";
+    }, "No pudimos abrir la cámara. Busca el producto en la lista.");
+  }
   const categorias = [...new Set(D.productos.map((p) => p.categoria))];
   function pintarMenu() {
     const vista = $("vista-menu");
@@ -4787,6 +4842,7 @@ function clienteMesa(D) {
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
         info.append(crear("div", "r-precio", pesos(p.precio)));
+        if (lugar(p)) info.append(crear("div", "m-lugar", lugar(p)));
         if (p.disponible && p.quedan != null && p.quedan <= 5) info.append(crear("div", "r-suave", p.quedan === 1 ? "Queda 1" : "Quedan " + p.quedan));
         caja.append(info);
         if (!p.disponible) caja.append(crear("span", "m-etiqueta", "Agotado"));
@@ -4795,7 +4851,54 @@ function clienteMesa(D) {
       }
     });
   }
+  // Dónde está cada producto (tiendas): "3" se lee "Pasillo 3".
+  const lugar = (p) => (!p.pasillo ? "" : /^\d+[A-Za-z]?$/.test(p.pasillo) ? "Pasillo " + p.pasillo : p.pasillo);
+  // Orden del recorrido: primero los pasillos con número (1, 2, 10), luego los demás por nombre.
+  const ordenLugar = (a, b) => {
+    const na = parseInt(a, 10), nb = parseInt(b, 10);
+    if (!isNaN(na) || !isNaN(nb)) return isNaN(na) ? 1 : isNaN(nb) ? -1 : na - nb || a.localeCompare(b, "es");
+    return a.localeCompare(b, "es");
+  };
+  const recogidos = new Set(leer(":recogidos", []));
+  function pintarRuta() {
+    const caja = $("ruta");
+    caja.replaceChildren();
+    const ls = lineas();
+    if (!ls.some((l) => l.p.pasillo)) return;
+    const paradas = new Map();
+    for (const l of ls) {
+      const k = l.p.pasillo || "";
+      if (!paradas.has(k)) paradas.set(k, []);
+      paradas.get(k).push(l);
+    }
+    const orden = [...paradas.keys()].filter((k) => k).sort(ordenLugar);
+    if (paradas.has("")) orden.push("");
+    const r = crear("section", "r-caja m-ruta");
+    r.setAttribute("aria-label", "Tu recorrido en la tienda");
+    r.append(crear("h3", "", "Tu recorrido"), crear("p", "r-suave", "Ve en este orden y marca lo que ya tienes."));
+    const ol = crear("ol");
+    orden.forEach((k, i) => {
+      const li = crear("li", "m-parada");
+      li.append(crear("span", "", String(i + 1)), crear("b", "", k ? lugar({ pasillo: k }) : "Pregunta en la caja"));
+      for (const l of paradas.get(k)) {
+        const label = crear("label");
+        const c = crear("input");
+        c.type = "checkbox";
+        c.checked = recogidos.has(l.p.id);
+        c.onchange = () => {
+          if (c.checked) recogidos.add(l.p.id); else recogidos.delete(l.p.id);
+          guardar(":recogidos", [...recogidos]);
+        };
+        label.append(c, crear("span", "", l.p.nombre + (l.cantidad > 1 ? " × " + l.cantidad : "")));
+        li.append(label);
+      }
+      ol.append(li);
+    });
+    r.append(ol);
+    caja.append(r);
+  }
   function pintarCarrito() {
+    pintarRuta();
     const vista = $("lineas");
     vista.replaceChildren();
     for (const l of lineas()) {
@@ -4806,7 +4909,7 @@ function clienteMesa(D) {
       fila.append(info, control(l.p));
       const nota = crear("input", "r-campo");
       nota.maxLength = 140;
-      nota.placeholder = "¿Algún cambio? Ej: sin cebolla";
+      nota.placeholder = D.escanear ? "¿Algún detalle? Ej: otra marca" : "¿Algún cambio? Ej: sin cebolla";
       nota.setAttribute("aria-label", "Nota para " + l.p.nombre);
       nota.value = l.nota;
       nota.disabled = enviando;
@@ -4828,6 +4931,7 @@ function clienteMesa(D) {
     if (D.mesas) $("mesa-elegida").disabled = enviando;
     for (const x of document.querySelectorAll("input[name=pago]")) x.disabled = enviando;
     $("categorias").hidden = enCarrito || categorias.length < 2;
+    $("escanear-caja").hidden = enCarrito || !puedeEscanear;
     $("ordenes").hidden = enCarrito;
     $("barra").hidden = !D.abierto || !n;
     $("principal").disabled = enviando;
@@ -5389,6 +5493,8 @@ function clienteMesa(D) {
         guardar(":ordenes", mias);
         estados[datos.id] = datos;
         for (const id of Object.keys(carrito)) delete carrito[id];
+        recogidos.clear();
+        guardar(":recogidos", []);
         carritoCambio();
         pintarOrdenes();
         window.scrollTo({ top: 0 });
@@ -6400,12 +6506,19 @@ function clienteEnVivo(D) {
 function clientePanel(D) {
   const $ = (id) => document.getElementById(id);
   const secciones = [...document.querySelectorAll("[data-seccion]")];
+  // Lo que se configura una vez va dentro de "Ajustes del servicio".
+  const DE_AJUSTES = ["atencion", "mesas", "pagos", "facturacion", "cocina"];
+  for (const id of DE_AJUSTES) {
+    const s = document.getElementById(id);
+    if (s && !s.querySelector(".p-volver")) s.insertAdjacentHTML("afterbegin", '<a class="p-volver" href="#ajustes">← Ajustes del servicio</a>');
+  }
   function mostrarSeccion(mover) {
     const pedida = location.hash.slice(1);
     const actual = secciones.some((s) => s.id === pedida) ? pedida : D.inicial;
     for (const s of secciones) s.hidden = s.id !== actual;
+    const marcada = DE_AJUSTES.includes(actual) ? "ajustes" : actual;
     for (const a of document.querySelectorAll(".p-nav a, .sidebar-nav a[href^='#']")) {
-      const es = a.hash === "#" + actual;
+      const es = a.hash === "#" + marcada;
       if (es) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
       if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);

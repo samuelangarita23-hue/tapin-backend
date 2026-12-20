@@ -111,6 +111,8 @@ function montarCarga(app, alm, h) {
       vistos.add(p.id);
       const err = ponerCodigo(inv, p, barras);
       if (err) return mal(err);
+      const lugar = texto(f.pasillo, 20);
+      if (lugar && /^[\p{L}\p{N} .#-]+$/u.test(lugar)) (tiene(inv.productos, p.id) ? inv.productos[p.id] : (inv.productos[p.id] = {})).pasillo = lugar;
       if (barras) porCodigo.set(barras.toLowerCase(), p);
       if (!vacio(f.cantidad)) {
         const n = cantidadValida(comoTexto(f.cantidad));
@@ -367,7 +369,7 @@ const ESTILO = `
 
 // Cámara: lee códigos de barras con el lector que trae el navegador (Chrome en
 // Android y en computadores). alLeer(codigo) devuelve el texto que se muestra.
-function abrirCamara(alLeer) {
+function abrirCamara(alLeer, sinCamara) {
   const fondo = document.createElement("div");
   fondo.className = "cam-fondo";
   fondo.setAttribute("role", "dialog");
@@ -430,7 +432,7 @@ function abrirCamara(alLeer) {
     } catch (err) {
       estado.textContent = err && err.name === "NotAllowedError"
         ? "No diste permiso para usar la cámara. Actívalo en el navegador (el candado junto a la dirección) y vuelve a intentarlo."
-        : "No pudimos abrir la cámara. Usa un lector de códigos o escribe el número.";
+        : sinCamara || "No pudimos abrir la cámara. Usa un lector de códigos o escribe el número.";
     }
   })();
 }
@@ -544,12 +546,13 @@ function clienteCargar(D) {
   mostrar(D.ver);
 
   // ==================== 1. LISTA ====================
-  const CAMPOS = { nombre: "Nombre", precio: "Precio de venta", barras: "Código de barras", cantidad: "Cantidad que tienes", categoria: "Categoría" };
+  const CAMPOS = { nombre: "Nombre", precio: "Precio de venta", barras: "Código de barras", cantidad: "Cantidad que tienes", categoria: "Categoría", pasillo: "Pasillo" };
   const PISTAS = [
     ["barras", /(barra|ean|upc|plu|codigo|cod\b|sku|referencia|ref\b)/],
     ["cantidad", /(cantidad|existencia|stock|saldo|inventario|unidades|cant\b|disponible)/],
     ["precio", /(precio|valor|pvp|venta)/],
     ["categoria", /(categor|linea|grupo|departamento|familia|seccion)/],
+    ["pasillo", /(pasillo|ubicacion|gondola|estante|fila)/],
     ["nombre", /(nombre|producto|descripcion|articulo|item|detalle)/],
   ];
   let encabezado = [], filas = [], columnas = [], crudo = false;
@@ -638,13 +641,13 @@ function clienteCargar(D) {
   };
   function entradas() {
     const col = (c) => columnas.indexOf(c);
-    const iN = col("nombre"), iP = col("precio"), iB = col("barras"), iC = col("cantidad"), iK = col("categoria");
+    const iN = col("nombre"), iP = col("precio"), iB = col("barras"), iC = col("cantidad"), iK = col("categoria"), iL = col("pasillo");
     const lista = [], problemas = [];
     const vistos = new Set();
     let nuevos = 0;
     for (const f of filas) {
       const g = (i) => (i < 0 ? "" : String(f[i] == null ? "" : f[i]).trim());
-      const x = { nombre: g(iN).slice(0, 80), precio: limpiarPrecio(g(iP)), barras: limpiarCodigo(g(iB)), cantidad: limpiarCantidad(g(iC)), categoria: g(iK).slice(0, 40) };
+      const x = { nombre: g(iN).slice(0, 80), precio: limpiarPrecio(g(iP)), barras: limpiarCodigo(g(iB)), cantidad: limpiarCantidad(g(iC)), categoria: g(iK).slice(0, 40), pasillo: g(iL).slice(0, 20) };
       if (!x.nombre && !x.barras) continue; // filas vacías o de totales
       if (x.barras && !/^[A-Za-z0-9._/-]+$/.test(x.barras)) x.barras = "";
       const ya = porCodigo(x.barras) || D.productos.find((p) => normal(p.nombre) === normal(x.nombre));
@@ -731,7 +734,7 @@ function clienteCargar(D) {
     error(""); aviso("");
     ocupado($("l-guardar"), true, "Guardando…");
     try {
-      const j = await enviar("/lista", { filas: lista.map(({ nombre, precio, barras, cantidad, categoria }) => ({ nombre, precio, barras, cantidad, categoria })) });
+      const j = await enviar("/lista", { filas: lista.map(({ nombre, precio, barras, cantidad, categoria, pasillo }) => ({ nombre, precio, barras, cantidad, categoria, pasillo })) });
       $("l-revisar").hidden = true;
       $("l-pegar").value = "";
       aviso("Listo. " + (j.nuevos ? j.nuevos + (j.nuevos === 1 ? " producto nuevo" : " productos nuevos") : "Ningún producto nuevo")

@@ -3734,11 +3734,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               ${sub("resumen", "Ventas")}
               ${sub("menu", "Menú")}
               ${sub("inventario", "Inventario")}
-              ${sub("mesas", "Mesas y QR")}
-              ${sub("pagos", "Cobros")}
-              ${sub("facturacion", "Facturación")}
-              ${sub("cocina", "Equipo")}
-              ${sub("atencion", "Atención")}
+              ${sub("ajustes", "Ajustes del servicio")}
               <div class="sb-grupo">Reseñas</div>` : ""}
               <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Resumen</span><span class="sb-movil">Reseñas</span></a>
               ${verPedidos
