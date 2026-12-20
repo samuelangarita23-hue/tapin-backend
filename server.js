@@ -8243,7 +8243,10 @@ app.get("/", (req, res) => {
           .site-brand{display:flex;align-items:center;}
           .site-nav{display:flex;gap:30px;align-items:center;}
           .site-nav a{text-decoration:none;font-weight:500;color:var(--ink);font-size:1rem;}
-          .site-nav .entrar{font-weight:700;}
+          .site-nav .entrar{font-weight:700;display:inline-flex;align-items:center;gap:7px;border:2px solid currentColor;border-radius:999px;padding:9px 18px;white-space:nowrap;}
+          .site-nav .entrar:hover{background:var(--banda);}
+          .portada .ya{margin:22px 0 0;font-size:1.08rem;}
+          .portada .ya a,html.tapin-dark body .portada .ya a{color:#fff;font-weight:700;text-underline-offset:4px;display:inline-block;padding:6px 0;}
           .site-nav .probar{background:var(--verde2);color:#fff;border-radius:999px;padding:11px 20px;font-weight:700;}
 
           .portada{background:#0d432b;color:#fff;padding:76px 24px 64px;text-align:center;}
@@ -8314,16 +8317,17 @@ app.get("/", (req, res) => {
           .correo a{color:var(--enlace);}
 
           .wa-flotante{position:fixed;left:16px;bottom:16px;z-index:50;background:#17733f;color:#fff!important;text-decoration:none;font-weight:700;font-size:1rem;padding:12px 20px;border-radius:999px;box-shadow:0 6px 16px rgba(0,0,0,.2);}
-          @media(max-width:960px){.wa-flotante.en-portada{visibility:hidden;}}
+          .wa-flotante.en-portada{visibility:hidden;}
           .site-footer{border-top:1px solid var(--linea);padding:28px max(24px,calc((100vw - 1120px)/2)) 90px;display:flex;justify-content:space-between;gap:20px;color:var(--suave);font-size:1rem;}
           .site-footer nav{display:flex;flex-wrap:wrap;gap:8px 20px;}
 
           @media(max-width:960px){.rubros{grid-template-columns:repeat(3,1fr);}.dos{grid-template-columns:1fr!important;gap:44px;}}
           @media(max-width:760px){
             .site-header{height:64px;padding:0 20px;}
-            .site-nav{gap:16px;}
+            .site-nav{gap:8px;}
             .site-nav .solo-ancho{display:none;}
-            .site-nav .probar{padding:10px 16px;}
+            .site-nav .probar{padding:11px 15px;white-space:nowrap;}
+            .site-nav .entrar{padding:9px 13px;}
             .seccion-p{padding:56px 20px;}
             .portada{padding:42px 20px 44px;}
             .portada .bajo{font-size:1.1rem;margin:16px auto 24px;}
@@ -8336,6 +8340,7 @@ app.get("/", (req, res) => {
             .site-footer{flex-direction:column;}
           }
           @media(max-width:520px){.rubros{grid-template-columns:repeat(2,1fr);}.donde-p{grid-template-columns:104px 1fr;gap:18px;}.portada .boton,.precio-p .boton{display:block;}}
+          @media(max-width:365px){.site-header{padding:0 14px;}.site-nav{gap:6px;}.site-nav .entrar svg{display:none;}.site-nav .entrar,.site-nav .probar{padding-left:12px;padding-right:12px;}}
           @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto;}}
         </style>
       </head>
@@ -8346,7 +8351,7 @@ app.get("/", (req, res) => {
             <a class="solo-ancho" href="#como-funciona">Cómo funciona</a>
             <a class="solo-ancho" href="#precios">Precio</a>
             <a class="solo-ancho" href="#preguntas">Preguntas</a>
-            <a class="entrar" href="/mis-negocios">Entrar</a>
+            <a class="entrar" href="/mis-negocios"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.500-6 8-6s6.500 2 8 6"/></svg>Entrar</a>
             <a class="probar" href="/registro">Probar gratis</a>
           </nav>
         </header>
@@ -8358,6 +8363,7 @@ app.get("/", (req, res) => {
               <p class="bajo">Sirve para cualquier negocio que venda productos o servicios. Ven tus precios, piden y te pagan directo a ti. Nadie instala nada.</p>
               <a class="boton oro" href="/registro">Probar 30 días gratis</a>
               <p class="sin">Sin tarjeta de crédito para empezar. Después, $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes.</p>
+              <p class="ya">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel</a></p>
               <p class="rubros-t">¿Qué negocio tienes? Toca el tuyo y haz un pedido de prueba.</p>
               <div class="rubros">
                 ${NEGOCIOS_PORTADA.map(([tipo, nombre, dibujo]) => `<a class="rubro" href="/demo-menu?tipo=${tipo}"><svg viewBox="0 0 48 48" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dibujo}</svg><b>${nombre}</b><span>Ver ejemplo</span></a>`).join("")}
@@ -8462,7 +8468,7 @@ app.get("/", (req, res) => {
           <nav aria-label="Enlaces del pie"><a href="/mis-negocios">Entrar a mi panel</a><a href="/como-funciona">Recorrido paso a paso</a><a href="/descubre">Descubrir negocios</a><a href="/privacidad">Privacidad</a><a href="/terminos">Términos</a><a href="/admin">Administrador</a></nav>
         </footer>
         <script>
-          // En celular, WhatsApp aparece al pasar la portada para no tapar los ejemplos.
+          // WhatsApp aparece al pasar la portada para no tapar los ejemplos.
           (function () {
             var boton = document.querySelector(".wa-flotante");
             if (!("IntersectionObserver" in window)) return;
