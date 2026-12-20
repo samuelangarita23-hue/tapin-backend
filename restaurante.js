@@ -296,6 +296,28 @@ module.exports = function montarRestaurante(app, deps) {
   const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
   const pesos = (n) => `$${Number(n).toLocaleString("es-CO")}`;
 
+  // ---------- Propina voluntaria ----------
+  // El dueño la activa en "Atención". El cliente elige: sin propina, 5%, 10%
+  // (lo máximo que se puede sugerir) u otro valor que escribe él mismo.
+  const PROPINAS_SUGERIDAS = [5, 10];
+  const propinaActiva = (rest) => rest.propina === "si";
+  // Devuelve el monto en pesos, o null si lo que mandó el celular no vale.
+  function calcularPropina(rest, subtotal, elegida) {
+    if (elegida === undefined || elegida === null) return 0;
+    if (typeof elegida !== "object") return null;
+    const tipo = String(elegida.tipo || "0");
+    if (tipo === "0") return 0;
+    if (!propinaActiva(rest)) return null;
+    if (tipo === "otro") {
+      const valor = elegida.valor;
+      return Number.isInteger(valor) && valor >= 0 && valor <= subtotal ? valor : null;
+    }
+    const pct = Number(tipo);
+    return PROPINAS_SUGERIDAS.includes(pct) ? Math.round((subtotal * pct) / 100) : null;
+  }
+  // Lo que se vendió, sin la propina (la propina es del equipo, no es venta).
+  const ventaDe = (o) => (o.total || 0) - (o.propina || 0);
+
   // ---------- Números del negocio ----------
   // Todo se cuenta en la hora local del negocio. Los cancelados no suman
   // ventas. Solo se ve lo que sigue guardado (hasta MAX_CERRADAS terminados).
@@ -316,18 +338,18 @@ module.exports = function montarRestaurante(app, deps) {
     const semanaDias = Array.from({ length: 7 }, () => ({ pedidos: 0, ventas: 0 }));
     const fechasPorDiaSemana = Array.from({ length: 7 }, () => new Set());
     const momentos = new Map();
-    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0;
+    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0, propinas30 = 0, conPropina30 = 0;
     for (const o of ordenes) {
       const f = new Date(o.creadaEl);
       if (isNaN(f)) continue;
       const cancelado = o.estado === "cancelado";
       const d = porDia.get(diaDe(f));
-      if (d && !cancelado) { d.ventas += o.total || 0; d.pedidos += 1; }
+      if (d && !cancelado) { d.ventas += ventaDe(o); d.pedidos += 1; }
       if (!cancelado && f.getTime() >= hace90) {
         const ds = diaSemanaDe(f);
         if (ds >= 0) {
           semanaDias[ds].pedidos += 1;
-          semanaDias[ds].ventas += o.total || 0;
+          semanaDias[ds].ventas += ventaDe(o);
           fechasPorDiaSemana[ds].add(diaDe(f));
           const k = `${ds}-${horaDe(f)}`;
           momentos.set(k, (momentos.get(k) || 0) + 1);
@@ -335,7 +357,8 @@ module.exports = function montarRestaurante(app, deps) {
       }
       if (f.getTime() < hace30) continue;
       if (cancelado) { cancelados30 += 1; continue; }
-      ventas30 += o.total || 0;
+      ventas30 += ventaDe(o);
+      if (o.propina) { propinas30 += o.propina; conPropina30 += 1; }
       pedidos30 += 1;
       horas[horaDe(f)] += 1;
       if (o.mesa) mesas.set(o.mesa, (mesas.get(o.mesa) || 0) + 1);
@@ -356,7 +379,7 @@ module.exports = function montarRestaurante(app, deps) {
       hoy: serie[13], ayer: serie[12], semana,
       ventas7: suma(semana, "ventas"), pedidos7: suma(semana, "pedidos"),
       ventasAnterior: suma(anterior, "ventas"),
-      ventas30, pedidos30, cancelados30,
+      ventas30, pedidos30, cancelados30, propinas30, conPropina30,
       ticket: pedidos30 ? Math.round(ventas30 / pedidos30) : 0,
       enCurso: ordenes.filter((o) => o.estado !== "cancelado" && o.estado !== "entregado").length,
       porCobrar: ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.pagoPrueba && o.total > 0).length,
@@ -1095,7 +1118,7 @@ module.exports = function montarRestaurante(app, deps) {
     return {
       pago: o.pago, pagoCon: ultimoIntento(o) ? nombreSistema(ultimoIntento(o)) : SISTEMAS[sistemaActivo(slug, rest)] || "", enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
       pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
-      id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total,
+      id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total, propina: o.propina || 0,
       entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
     };
   }
@@ -1107,6 +1130,8 @@ module.exports = function montarRestaurante(app, deps) {
     return {
       entrega: rest.entrega,
       cobro: rest.cobro,
+      propina: propinaActiva(rest),
+      propinas: PROPINAS_SUGERIDAS,
       enLinea: EN_LINEA,
       sistema: SISTEMAS[activo] || "",
       pruebaPago: (rest[activo] || {}).ambiente === "test",
@@ -1140,7 +1165,7 @@ module.exports = function montarRestaurante(app, deps) {
       ({ id, categoria, nombre, precio, descripcion, disponible });
     res.send(paginaMesa("Café de ejemplo", "Mesa 1", {
       demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true,
-      entrega: "recoger", cobro: "antes", enLinea: EN_LINEA, pagos: [EN_LINEA, ...PAGOS],
+      entrega: "recoger", cobro: "antes", propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, pagos: [EN_LINEA, ...PAGOS],
       productos: [
         p("d1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
         p("d2", "Bebidas", "Limonada de coco", 11000),
@@ -1199,6 +1224,15 @@ module.exports = function montarRestaurante(app, deps) {
       .m-pago input{width:22px;height:22px;margin:0;flex:none;accent-color:${MARCA.verde};}
       .m-pago b,.m-pago span{display:block;color:var(--r-texto);}
       .m-pago span span{color:var(--r-suave);font-size:.85rem;}
+      .m-propina{border:0;padding:0;margin:14px 0 4px;min-width:0;}
+      .m-propina legend{font-weight:800;margin-bottom:8px;padding:0;}
+      .m-propina-ops{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;}
+      .m-propina .m-pago{padding:10px 12px;gap:10px;border-radius:12px;}
+      .m-subtotal{display:flex;justify-content:space-between;color:var(--r-suave);font-weight:600;margin-top:6px;}
+      .m-dividir{margin-top:12px;border:1px dashed var(--r-borde);border-radius:14px;padding:10px 14px;}
+      .m-dividir summary{cursor:pointer;font-weight:800;min-height:32px;display:flex;align-items:center;}
+      .m-dividir .r-cant{justify-content:flex-start;margin:10px 0;}
+      .m-dividir-res{font-size:1.1rem;font-weight:800;}
       .r-barra{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--r-caja);border-top:1px solid var(--r-borde);box-shadow:0 -10px 30px rgba(6,46,30,.12);z-index:50;}
       .r-barra .r-btn{width:100%;max-width:648px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;border-radius:16px;font-size:1.02rem;padding:12px 20px;}
       html.tapin-dark .r-barra .r-btn,html.tapin-dark .m-pagar{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
@@ -1262,7 +1296,14 @@ module.exports = function montarRestaurante(app, deps) {
           <div class="r-caja">
             <label><b>Tu nombre</b><input class="r-campo" id="nombre" maxlength="40" autocomplete="given-name" placeholder="Para llamarte cuando esté listo"></label>
             <p class="r-suave m-privacidad">Tu nombre y tus notas solo se usan para atender este pedido y se borran a los ${DIAS_DATOS_CLIENTE} días. <a href="/privacidad#pedidos" target="_blank" rel="noopener">Privacidad</a></p>
+            <fieldset class="m-propina" id="propinas" hidden><legend>Propina voluntaria para el equipo</legend>
+              <div class="m-propina-ops" id="propina-ops"></div>
+              <label id="propina-otra-caja" hidden>¿Cuánto quieres dejar?<input class="r-campo" id="propina-otra" inputmode="numeric" maxlength="9" placeholder="Ej: 5000" style="margin-bottom:0;"></label>
+            </fieldset>
+            <div class="m-subtotal" id="fila-subtotal" hidden><span>Productos</span><span id="subtotal"></span></div>
+            <div class="m-subtotal" id="fila-propina" hidden><span>Propina</span><span id="propina-valor"></span></div>
             <div class="m-total"><span>Total</span><span id="total"></span></div>
+            <div id="dividir-carrito"></div>
           </div>
           <fieldset class="m-pagos" id="pagos"><legend>¿Cómo quieres pagar?</legend></fieldset>
           <p class="r-suave" id="aviso-cobro" aria-live="polite"></p>
@@ -1321,7 +1362,14 @@ module.exports = function montarRestaurante(app, deps) {
       }
       items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140) });
     }
-    const total = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+    const subtotal = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+    // Propina voluntaria (Ley 1935 de 2018): el cliente elige; el monto lo
+    // calcula el servidor. Lo sugerido nunca pasa del 10%.
+    const propina = calcularPropina(rest, subtotal, body.propina);
+    if (propina === null) {
+      return res.status(409).json({ error: "Revisa la propina antes de pedir.", recargar: !propinaActiva(rest) });
+    }
+    const total = subtotal + propina;
     if (body.total !== total) {
       return res.status(409).json({ error: "Los precios cambiaron. Revisa el total antes de pedir.", recargar: true });
     }
@@ -1340,6 +1388,7 @@ module.exports = function montarRestaurante(app, deps) {
       id: aleatorio(16), intento, numero: rest.contador.n,
       mesaCodigo: mesa.codigo, mesa: nombreMesa, mesaElegida: !!ctx.general, nombre, pago: body.pago,
       items, total, estado: "nuevo", pagado: false,
+      ...(propina ? { subtotal, propina } : {}),
       entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
     };
     comandas.ordenes.push(orden);
@@ -2341,6 +2390,7 @@ module.exports = function montarRestaurante(app, deps) {
           <div class="r-caja n-tarjeta"><span>Últimos 7 días</span><b>${pesos(n.ventas7)}</b><small>${n.pedidos7} ${n.pedidos7 === 1 ? "pedido" : "pedidos"}</small>${cambio(n.ventas7, n.ventasAnterior, "vs. semana anterior")}</div>
           <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>últimos 30 días</small></div>
           <div class="r-caja n-tarjeta"><span>Últimos 30 días</span><b>${pesos(n.ventas30)}</b><small>${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"}${n.cancelados30 ? ` · ${n.cancelados30} cancelados` : ""}</small></div>
+          ${n.propinas30 || propinaActiva(rest) ? `<div class="r-caja n-tarjeta"><span>Propinas (30 días)</span><b>${pesos(n.propinas30)}</b><small>${n.conPropina30} de ${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"} · no suman a ventas</small></div>` : ""}
         </div>
         ${!n.total ? `<div class="r-caja n-vacio"><p><b>Todavía no tienes pedidos.</b></p><p class="r-suave">Cuando tus clientes pidan desde la mesa, aquí verás tus ventas, lo que más se vende y tus horas con más movimiento.</p></div>` : `
         <div class="r-caja">
@@ -2645,6 +2695,7 @@ ${seccionResumen}
           [rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado", "atención", rest.activo ? "t-bien" : rest.soloMenu ? "" : "t-aviso"],
           [rest.entrega === "mesa" ? "A la mesa" : "En la barra", "entrega"],
           [rest.cobro === "despues" ? "Al final" : "Antes", "momento del pago"],
+          [propinaActiva(rest) ? "Sí" : "No", "propina"],
           [general === "pedir" ? "Pedir" : general === "no" ? "Apagado" : "Ver menú", "QR general"],
         ], "Cómo atiendes")}
         <form class="r-caja" method="POST" action="${url("/config")}">
@@ -2658,6 +2709,9 @@ ${seccionResumen}
             ${opcion("recoger", rest.entrega, "El cliente lo recoge en la barra")}${opcion("mesa", rest.entrega, "Se lo llevamos a la mesa")}</select></label>
           <label>El cliente paga<select class="r-campo" name="cobro">
             ${opcion("antes", rest.cobro, "Antes de prepararlo")}${opcion("despues", rest.cobro, "Al final")}</select></label>
+          <label>Propina voluntaria<select class="r-campo" name="propina">
+            ${opcion("no", propinaActiva(rest) ? "si" : "no", "No preguntar")}${opcion("si", propinaActiva(rest) ? "si" : "no", "Ofrecer propina: sin propina, 5%, 10% u otro valor")}</select></label>
+          <p class="r-suave">La propina es voluntaria: el cliente la elige al pedir y siempre puede dejarla en cero. Por ley lo sugerido no pasa del 10%. Se suma al pago, pero no cuenta como venta: la ves aparte en "Ventas".</p>
           <button type="submit" class="r-btn">Guardar</button>
         </form>
 
@@ -3306,6 +3360,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
     rest.soloMenu = completo && req.body.activo === "menu";
     rest.entrega = req.body.entrega === "mesa" ? "mesa" : "recoger";
     rest.cobro = req.body.cobro === "despues" ? "despues" : "antes";
+    rest.propina = req.body.propina === "si" ? "si" : "no";
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + (quiereActivar && !completo ? "&error=vacio" : "") + "#atencion");
   });
@@ -3862,7 +3917,7 @@ function clienteMesa(D) {
       simuladas[id] = {
         inicio: Date.now(),
         orden: {
-          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total,
+          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total, propina: pedido.total - pedido.items.reduce((s, i) => s + D.productos.find((p) => p.id === i.id).precio * i.cantidad, 0),
           pagado: pedido.pago === D.enLinea, enLinea: pedido.pago === D.enLinea, pagoEstado: "", pagable: false,
           entrega: D.entrega, cobro: D.cobro,
           items: pedido.items.map((i) => ({ nombre: D.productos.find((p) => p.id === i.id).nombre, cantidad: i.cantidad })),
@@ -3896,7 +3951,82 @@ function clienteMesa(D) {
   }
 
   const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
-  const total = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
+  const subtotal = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
+  // Propina voluntaria: el servidor vuelve a calcularla, aquí solo se muestra.
+  let propinaElegida = { tipo: "0", valor: 0 };
+  const propinaMonto = () => {
+    if (!D.propina || propinaElegida.tipo === "0") return 0;
+    if (propinaElegida.tipo === "otro") return Math.min(propinaElegida.valor, subtotal());
+    return Math.round((subtotal() * Number(propinaElegida.tipo)) / 100);
+  };
+  const total = () => subtotal() + propinaMonto();
+  function armarPropinas() {
+    if (!D.propina) return;
+    $("propinas").hidden = false;
+    const ops = [["0", "Sin propina"], ...(D.propinas || []).map((p) => [String(p), p + "%"]), ["otro", "Otro valor"]];
+    for (const [valor, nombre] of ops) {
+      const label = crear("label", "m-pago");
+      const r = crear("input");
+      r.type = "radio";
+      r.name = "propina";
+      r.value = valor;
+      r.checked = valor === propinaElegida.tipo;
+      r.onchange = () => {
+        propinaElegida = { tipo: valor, valor: propinaElegida.valor };
+        $("propina-otra-caja").hidden = valor !== "otro";
+        if (valor === "otro") $("propina-otra").focus();
+        carritoCambio();
+        pintar();
+      };
+      const texto = crear("span");
+      texto.append(crear("b", "", nombre), crear("span", "", ""));
+      texto.lastChild.dataset.propinaMonto = valor;
+      label.append(r, texto);
+      $("propina-ops").append(label);
+    }
+    $("propina-otra").oninput = () => {
+      const limpio = $("propina-otra").value.replace(/\D/g, "").slice(0, 9);
+      $("propina-otra").value = limpio;
+      propinaElegida = { tipo: "otro", valor: Number(limpio) || 0 };
+      carritoCambio();
+      pintar();
+    };
+  }
+  // "Dividir la cuenta": cuánto pone cada uno, redondeado a $100 (el último
+  // paga lo que falta, para que la suma dé exacto).
+  function repartir(monto, n) {
+    const cada = Math.ceil(monto / n / 100) * 100;
+    const ultimo = monto - cada * (n - 1);
+    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
+    return { cada, ultimo };
+  }
+  const personas = { n: 2 };
+  function divisor(monto, titulo) {
+    const caja = crear("details", "m-dividir");
+    if (personas.abierto) caja.open = true;
+    caja.ontoggle = () => { personas.abierto = caja.open; };
+    caja.append(crear("summary", "", "👥 " + titulo));
+    const res = crear("div", "m-dividir-res");
+    const fila = crear("div", "r-cant con");
+    const cuenta = crear("b", "", "");
+    const pintarRes = () => {
+      cuenta.textContent = personas.n + " personas";
+      const r = repartir(monto, personas.n);
+      res.textContent = r.cada === r.ultimo ? "Cada uno pone " + pesos(r.cada)
+        : (personas.n - 1) + (personas.n - 1 === 1 ? " pone " : " ponen ") + pesos(r.cada) + " y 1 pone " + pesos(r.ultimo);
+    };
+    const boton = (signo, delta, etiqueta) => {
+      const b = crear("button", delta > 0 ? "r-btn" : "r-btn claro", signo);
+      b.type = "button";
+      b.setAttribute("aria-label", etiqueta);
+      b.onclick = () => { personas.n = Math.max(2, Math.min(20, personas.n + delta)); pintarRes(); };
+      return b;
+    };
+    fila.append(boton("−", -1, "Una persona menos"), cuenta, boton("+", 1, "Una persona más"));
+    pintarRes();
+    caja.append(fila, res, crear("div", "r-suave", "¿Prefieren que cada uno pague lo suyo? Cada persona puede escanear la placa y hacer su propio pedido desde su celular."));
+    return caja;
+  }
   const error = (msg) => {
     $("error").textContent = msg || "";
     $("error").hidden = !msg;
@@ -4030,6 +4160,20 @@ function clienteMesa(D) {
         : comoPaga + (D.mesas && mesaElegida() ? " · " + mesaElegida() : "");
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
+    for (const x of document.querySelectorAll("input[name=propina]")) x.disabled = enviando;
+    if (D.propina) {
+      $("propina-otra").disabled = enviando;
+      for (const el of document.querySelectorAll("[data-propina-monto]")) {
+        const v = el.dataset.propinaMonto;
+        el.textContent = v === "0" || v === "otro" ? "" : pesos(Math.round((subtotal() * Number(v)) / 100));
+      }
+      const hay = propinaMonto() > 0;
+      $("fila-subtotal").hidden = !hay;
+      $("fila-propina").hidden = !hay;
+      $("subtotal").textContent = pesos(subtotal());
+      $("propina-valor").textContent = pesos(propinaMonto());
+    }
+    if (enCarrito) $("dividir-carrito").replaceChildren(divisor(total(), "Dividir la cuenta"));
     $("aviso-cobro").textContent = pagoElegido() === D.enLinea
       ? (D.demo ? "Esto es una demostración: no se abrirá ningún pago ni se cobrará nada."
         : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
@@ -4107,7 +4251,9 @@ function clienteMesa(D) {
       const caja = crear("section", "r-caja" + (o.estado === "listo" ? " r-listo" : ""));
       const fila = crear("div", "r-fila");
       fila.append(crear("b", "", "Pedido #" + o.numero), crear("span", "r-precio", pesos(o.total)));
-      caja.append(fila, crear("div", "r-estado", mensajeEstado(o)));
+      caja.append(fila);
+      if (o.propina) caja.append(crear("div", "r-suave", "Incluye propina de " + pesos(o.propina) + ". ¡Gracias!"));
+      caja.append(crear("div", "r-estado", mensajeEstado(o)));
       const paso = ["nuevo", "preparando", "listo", "entregado"].indexOf(o.estado);
       if (paso >= 0) {
         const pasos = crear("ol", "m-pasos");
@@ -4138,6 +4284,16 @@ function clienteMesa(D) {
       }
       return caja;
     }));
+    // La cuenta de todo lo pedido desde este celular, para dividirla en la mesa.
+    const vivos = visibles.filter((o) => o.estado !== "cancelado");
+    const suma = vivos.reduce((s, o) => s + o.total, 0);
+    if (suma > 0) {
+      const cuenta = crear("section", "r-caja");
+      const fila = crear("div", "r-fila");
+      fila.append(crear("b", "", "Tu cuenta" + (vivos.length > 1 ? " (" + vivos.length + " pedidos)" : "")), crear("span", "r-precio", pesos(suma)));
+      cuenta.append(fila, divisor(suma, "Dividir esta cuenta"));
+      $("ordenes").append(cuenta);
+    }
   }
   const terminada = (o) => o && !o.devolver && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
   async function actualizarOrdenes() {
@@ -4171,6 +4327,7 @@ function clienteMesa(D) {
     }
     const pedido = {
       intento, nombre, mesa: mesaElegida(), pago: pagoElegido(), total: total(),
+      propina: D.propina ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
       items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
     };
     enviando = true;
@@ -4291,6 +4448,7 @@ function clienteMesa(D) {
       setTimeout(() => { b.disabled = false; }, 5000);
     };
   }
+  armarPropinas();
   pintar();
   marcarCategoria();
   ciclo();
@@ -4409,7 +4567,7 @@ function clienteCocina(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
           : "Sin pagar (" + o.pago + ")")));
@@ -4923,7 +5081,7 @@ function clienteEnVivo(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
           : "Sin pagar (" + o.pago + ")")));

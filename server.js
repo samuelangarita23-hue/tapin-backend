@@ -114,6 +114,129 @@ app.use(express.urlencoded({ extended: true }));
 const jsonNormal = express.json();
 app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|importar|categoria-foto|producto\/[^/]+\/foto)$/.test(req.path) ? next() : jsonNormal(req, res, next)));
 
+// ---------- Protección contra CSRF (envíos desde sitios ajenos) ----------
+// 1) Todo envío (POST) debe venir de una página de Tapin: se revisa el
+//    encabezado Origin (o Referer si no hay Origin).
+// 2) Si el envío lleva alguna sesión de Tapin (dueño, equipo, cliente o
+//    administrador), además debe traer el código anti-CSRF que Tapin pone en
+//    sus propias páginas. Ese código sale de una cookie aleatoria
+//    "__Host-tapin_csrf" (que ningún subdominio puede escribir) firmada con
+//    una clave del servidor; otro sitio no puede leerla ni adivinarla.
+// Los avisos de pago (webhooks) llegan de servidor a servidor, sin cookies:
+// se dejan pasar y siguen validando su propia firma como antes.
+const CSRF_COOKIE = "__Host-tapin_csrf";
+const CSRF_CAMPO = "_csrf";
+const CSRF_ENCABEZADO = "x-csrf-token";
+const CSRF_SIN_REVISION = /^\/webhook\/(wompi|wompi\/restaurante\/[^/]+|redeban\/restaurante\/[^/]+)\/?$/;
+const METODOS_SEGUROS = new Set(["GET", "HEAD", "OPTIONS"]);
+let csrfClave = null;
+function claveCsrf() {
+  if (!csrfClave) {
+    const base = process.env.CSRF_SECRET || process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_KEY || crypto.randomBytes(32).toString("hex");
+    csrfClave = crypto.createHmac("sha256", base).update("tapin-csrf-v1").digest();
+  }
+  return csrfClave;
+}
+function tokenCsrf(semilla) {
+  return crypto.createHmac("sha256", claveCsrf()).update(String(semilla)).digest("hex");
+}
+function tokenCsrfValido(semilla, token) {
+  if (!semilla || typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return false;
+  const a = Buffer.from(token, "hex");
+  const b = Buffer.from(tokenCsrf(semilla), "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function cookiesDeSesionTapin(req) {
+  const nombres = String(req.headers.cookie || "").split(";").map((p) => p.trim().split("=")[0]);
+  return nombres.some((n) => n === "tapin_admin_sesion" || n === "tapin_sesion" || n.startsWith("tapin_sesion_") || n.startsWith("tapin_eq_"));
+}
+function esLocal(host) {
+  return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(String(host || "").toLowerCase());
+}
+// ¿La dirección de origen (Origin o Referer) es de Tapin?
+function origenDeTapin(req, valor) {
+  let u;
+  try { u = new URL(valor); } catch (_) { return false; }
+  const host = u.host.toLowerCase();
+  if (esLocal(host)) return esLocal(req.headers.host); // solo cuando se prueba en el propio computador
+  if (u.protocol !== "https:") return false;
+  return direccionesPermitidas().has(host);
+}
+function rechazarCsrf(req, res, motivo) {
+  console.warn(`[csrf] envío rechazado (${motivo}): ${req.method} ${req.path}`);
+  const quiereJson = /json/.test(req.get("accept") || "") || /json/.test(req.get("content-type") || "") || (req.get("sec-fetch-mode") && req.get("sec-fetch-mode") !== "navigate");
+  res.status(403);
+  if (quiereJson) return res.json({ ok: false, error: "No se pudo verificar que el envío venga de Tapin. Recarga la página e intenta de nuevo." });
+  return res.send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Envío no válido</title></head><body style="font-family:system-ui,sans-serif;max-width:520px;margin:60px auto;padding:0 20px;color:#14261d"><h1 style="font-size:1.3rem">No pudimos verificar este envío</h1><p>Por seguridad, Tapin solo acepta formularios enviados desde sus propias páginas. Vuelve atrás, recarga la página y envíalo de nuevo.</p><p><a href="/">Ir a Tapin</a></p></body></html>`);
+}
+app.use((req, res, next) => {
+  req.csrfSemilla = leerCookies(req)[CSRF_COOKIE] || "";
+  if (METODOS_SEGUROS.has(req.method) || CSRF_SIN_REVISION.test(req.path)) return next();
+  // 1) Origen del envío. Las páginas del restaurante usan
+  //    "Referrer-Policy: no-referrer" (para que las claves no salgan en el
+  //    Referer); con eso el navegador manda "Origin: null" y no manda Referer.
+  //    En ese caso decide Sec-Fetch-Site, que lo pone el navegador y ninguna
+  //    página puede cambiar. Si tampoco viene (navegador muy viejo), se exige
+  //    el código anti-CSRF aunque no haya sesión.
+  const origen = req.get("origin");
+  const referer = req.get("referer");
+  const sitio = req.get("sec-fetch-site");
+  let exigirCodigo = cookiesDeSesionTapin(req);
+  if (origen && origen !== "null") {
+    if (!origenDeTapin(req, origen)) return rechazarCsrf(req, res, "origen ajeno");
+  } else if (referer) {
+    if (!origenDeTapin(req, referer)) return rechazarCsrf(req, res, "referer ajeno");
+  } else if (sitio) {
+    if (sitio !== "same-origin" && sitio !== "none") return rechazarCsrf(req, res, "sitio ajeno");
+  } else if (origen === "null") {
+    exigirCodigo = true;
+  }
+  // 2) Código anti-CSRF si el envío lleva una sesión de Tapin.
+  const enCuerpo = req.body && typeof req.body === "object" ? req.body[CSRF_CAMPO] : undefined;
+  if (enCuerpo !== undefined) delete req.body[CSRF_CAMPO]; // la lógica de cada ruta no lo ve
+  if (exigirCodigo) {
+    const token = req.get(CSRF_ENCABEZADO) || (typeof enCuerpo === "string" ? enCuerpo : "");
+    if (!tokenCsrfValido(req.csrfSemilla, token)) return rechazarCsrf(req, res, "sin código válido");
+  }
+  next();
+});
+// Pone el código en las páginas de Tapin: en cada formulario POST propio y en
+// los envíos con fetch() de la misma página.
+function formularioPropio(etiqueta) {
+  const m = etiqueta.match(/\saction\s*=\s*(["'])(.*?)\1/i) || etiqueta.match(/\saction\s*=\s*([^\s>]+)/i);
+  const destino = m ? (m[2] !== undefined ? m[2] : m[1]).trim() : "";
+  if (!destino || (destino.startsWith("/") && !destino.startsWith("//")) || destino.startsWith("?") || destino.startsWith("#")) return true;
+  try {
+    const u = new URL(destino);
+    return u.protocol === "https:" && direccionesPermitidas().has(u.host.toLowerCase());
+  } catch (_) { return false; }
+}
+function scriptCsrf(token) {
+  return `<script>(function(){var t=${JSON.stringify(token)};var f=window.fetch;if(f){window.fetch=function(i,o){try{var u=new URL(typeof i==="string"?i:(i&&i.url)||String(i),location.href);var m=String((o&&o.method)||(i&&i.method)||"GET").toUpperCase();if(u.origin===location.origin&&m!=="GET"&&m!=="HEAD"){o=Object.assign({},o||{});var h=new Headers(o.headers||(typeof Request!=="undefined"&&i instanceof Request?i.headers:undefined));h.set("X-CSRF-Token",t);o.headers=h;}}catch(e){}return f.call(this,i,o);};}document.addEventListener("submit",function(e){var fm=e.target;try{if(!fm||String(fm.method).toLowerCase()!=="post")return;if(new URL(fm.action,location.href).origin!==location.origin)return;if(!fm.querySelector('input[name="${CSRF_CAMPO}"]')){var x=document.createElement("input");x.type="hidden";x.name="${CSRF_CAMPO}";x.value=t;fm.appendChild(x);}}catch(e){}},true);})();</script>`;
+}
+app.use((req, res, next) => {
+  const enviar = res.send.bind(res);
+  res.send = (contenido) => {
+    if (typeof contenido === "string" && /<\/body>/i.test(contenido) && !res.headersSent) {
+      if (!req.csrfSemilla) {
+        req.csrfSemilla = crypto.randomBytes(32).toString("hex");
+        res.append("Set-Cookie", `${CSRF_COOKIE}=${req.csrfSemilla}; Path=/; HttpOnly; Secure; SameSite=Lax`);
+      }
+      const token = tokenCsrf(req.csrfSemilla);
+      const oculto = `<input type="hidden" name="${CSRF_CAMPO}" value="${token}">`;
+      contenido = contenido.replace(/<form\b[^>]*>/gi, (etiqueta) =>
+        /\smethod\s*=\s*["']?post\b/i.test(etiqueta) && formularioPropio(etiqueta) ? etiqueta + oculto : etiqueta
+      );
+      const script = scriptCsrf(token);
+      contenido = /<head\b[^>]*>/i.test(contenido)
+        ? contenido.replace(/<head\b[^>]*>/i, (h) => h + script)
+        : contenido.replace(/<body\b[^>]*>/i, (b) => b + script);
+    }
+    return enviar(contenido);
+  };
+  next();
+});
+
 // Servicio de pruebas aparte: solo se activa con esta variable, que NO debe
 // existir en el servicio real. Va antes que todas las rutas y que DATA_DIR.
 if (process.env.TAPIN_SOLO_PRUEBAS === "si") require("./pruebas")(app);
@@ -1245,7 +1368,7 @@ function iniciarSesionAdmin(res) {
   const valor = `${payload}.${firmaSesionAdmin(payload)}`;
   res.append(
     "Set-Cookie",
-    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(valor)}; Max-Age=${ADMIN_SESSION_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Lax`
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(valor)}; Max-Age=${ADMIN_SESSION_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Strict`
   );
 }
 function adminSesionValida(req) {
@@ -7565,15 +7688,22 @@ app.post("/cliente/login", limitarIntentos(8, 15), (req, res) => {
   res.redirect("/cuenta");
 });
 
-app.get("/cliente/salir", (req, res) => {
+// Cerrar sesión es un envío (POST) con el código anti-CSRF: un enlace o una
+// imagen de otro sitio ya no puede cerrar la sesión del cliente.
+app.post("/cliente/salir", (req, res) => {
   const cookies = leerCookies(req);
   if (cookies.tapin_sesion) {
     const sesiones = leerSesionesClientes();
     delete sesiones[huellaToken(cookies.tapin_sesion)];
     guardarSesionesClientes(sesiones);
   }
-  res.setHeader("Set-Cookie", "tapin_sesion=; HttpOnly; Secure; Path=/; Max-Age=0");
-  res.redirect("/");
+  res.setHeader("Set-Cookie", "tapin_sesion=; HttpOnly; Secure; Path=/; Max-Age=0; SameSite=Lax");
+  res.redirect(303, "/");
+});
+// Enlaces viejos a /cliente/salir: muestran un botón para confirmar.
+app.get("/cliente/salir", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cerrar sesión · Tapin</title></head><body style="font-family:system-ui,sans-serif;max-width:480px;margin:60px auto;padding:0 20px;color:#14261d;text-align:center"><h1 style="font-size:1.3rem">¿Cerrar tu sesión en Tapin?</h1><form method="POST" action="/cliente/salir"><button type="submit" style="background:#1F6E4E;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:1rem;font-weight:700;cursor:pointer">Cerrar sesión</button></form><p><a href="/cuenta" style="color:#1F6E4E">Volver a mi cuenta</a></p></body></html>`);
 });
 
 // Panel del cliente: sus favoritos y su historial de reseñas.
@@ -7815,7 +7945,7 @@ app.get("/cuenta", (req, res) => {
       <body id="body-cuenta">
         <div class="topbar">
           <div>${logoSvg("#FFFFFF", 30)}</div>
-          <a class="back" href="/cliente/salir">Cerrar sesión</a>
+          <form method="POST" action="/cliente/salir" style="margin:0"><button type="submit" class="back" style="background:none;border:0;padding:0;cursor:pointer;font-family:inherit">Cerrar sesión</button></form>
         </div>
         <div class="content">
           <div class="top-acciones">
@@ -9367,7 +9497,7 @@ app.get("/suscripcion/:slug", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Suscripción Pro — ${escaparHtml(negocio.nombre)}</title>
+        <title>${esRestaurante ? "Tu plan Tapin" : "Suscripción Pro"} — ${escaparHtml(negocio.nombre)}</title>
         <style>
           *{box-sizing:border-box;}
           @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap');
@@ -9583,7 +9713,10 @@ let cobroCorriendo = false;
 const fechaBogota = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }); // AAAA-MM-DD
 const horaBogota = (d = new Date()) => Number(d.toLocaleString("en-US", { timeZone: "America/Bogota", hour: "numeric", hour12: false })) % 24;
 
-async function cobrarSuscripcionesDelDia() {
+// soloPrueba: el reloj diario solo cobra a los restaurantes que entraron por
+// la prueba gratis (planRestaurante). Los negocios de antes se cobran como
+// siempre: solo cuando el administrador abre /cobrar-suscripciones.
+async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
   if (!process.env.WOMPI_PRIVATE_KEY) return { ok: false, motivo: "Falta WOMPI_PRIVATE_KEY en Render." };
   if (cobroCorriendo) return { ok: false, motivo: "Ya hay un cobro corriendo." };
   cobroCorriendo = true;
@@ -9597,6 +9730,7 @@ async function cobrarSuscripcionesDelDia() {
     for (const slug in negocios) {
       const negocio = negocios[slug];
       const sus = negocio.suscripcion;
+      if (soloPrueba && !negocio.planRestaurante) continue;
       if (!sus || !sus.activa || !sus.paymentSourceId || !sus.proximoCobro) continue;
       if (new Date(sus.proximoCobro) > ahora) continue; // todavía no toca
       if (sus.reintentarDesde && new Date(sus.reintentarDesde) > ahora) continue; // esperando el reintento
@@ -9698,7 +9832,7 @@ async function revisarCobroDiario() {
   if (estado.ultimoDia === hoy) return;
   escribirJsonSeguro(COBROS_ESTADO_FILE, { ...estado, ultimoDia: hoy, empezo: new Date().toISOString() });
   try {
-    const r = await cobrarSuscripcionesDelDia();
+    const r = await cobrarSuscripcionesDelDia({ soloPrueba: true });
     console.log(`[cobro] ${hoy}: ${r.ok ? `${r.procesados} revisados` : r.motivo}`);
   } catch (err) {
     avisarErrorCritico("cobro mensual automático", err);
