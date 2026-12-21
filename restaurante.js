@@ -34,10 +34,20 @@ const crypto = require("crypto");
 const lectorMenu = require("./lector-menu");
 const enlaceMenu = require("./enlace-menu");
 const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el navegador
+const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
+const puntos = require("./puntos"); // puntos de fidelización
+const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
+const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
 const EN_LINEA = "En línea"; // se confirma solo
+// "Al final" (como en un restaurante normal): se pide sin elegir cómo pagar, y al
+// terminar se paga la cuenta de la mesa: toda junta, por partes o con el mesero.
+const AL_FINAL = "Al final";
+const POR_PARTES = "Cuenta por partes"; // pagado con las partes de una cuenta
+const MAX_PARTES = 20;
+const MIN_PARTE = 1000; // ningún sistema de pago acepta cobros tan pequeños
 const SISTEMAS = {
   wompi: "Wompi", mercadopago: "Mercado Pago", bold: "Bold", placetopay: "PlacetoPay",
   payu: "PayU", openpay: "Openpay", redeban: "Redeban",
@@ -59,22 +69,28 @@ const MAX_PRODUCTOS = 300;
 const MAX_IMPORTAR = 300; // por vez (= MAX_PRODUCTOS); esa ruta tiene su propio límite de tamaño
 const MAX_LECTURAS_DIA = 25; // lecturas de fotos/PDF por negocio al día (cada una cuesta)
 const MAX_CERRADAS = 1000; // comandas terminadas que se guardan por negocio
+const MAX_POR_FACTURAR = 5000; // ventas sin facturar que se conservan por negocio
 const MAX_NUEVAS_POR_MESA = 10; // freno a pedidos falsos
 
 module.exports = function montarRestaurante(app, deps) {
   // Aquí y no arriba: las funciones sueltas (leerMenuPegado, leerPrecioCOP) se pueden usar sin Express.
   const express = require("express");
   const {
-    DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
+    DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml: escaparHtmlBase, obtenerNegocio, zonaDe,
     claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
     generarLinkAccesoNegocio, limitarIntentos,
   } = deps;
+  // Lo que escribe el dueño (nombres, productos, mesas) va entre marcas
+  // invisibles para que el cambio de palabras por tipo de negocio no lo toque.
+  // Las marcas se quitan siempre antes de mandar la respuesta (ver abajo).
+  const { DATO } = vocabulario;
+  const escaparHtml = (x) => DATO + escaparHtmlBase(x) + DATO;
   // Avisos y pausa por claves equivocadas (si server.js los entrega).
   const anotarFalloClave = deps.anotarFalloClave || (() => {});
   const negocioBloqueado = deps.negocioBloqueado || (() => false);
   // true si el negocio ya registró su tarjeta (o pagó el año). Lo decide server.js.
   const pagoAlDia = deps.pagoAlDia || (() => false);
-  const PRECIO_MES = deps.PRECIO_RESTAURANTE_COP || 149900;
+  const { precioMensualDe } = deps;
   const cobroFallido = deps.cobroFallido || (() => false);
   // La barra lateral es la misma del panel de reseñas (si server.js la pasa).
   const htmlSidebarNegocio = deps.htmlSidebarNegocio || null;
@@ -83,6 +99,7 @@ module.exports = function montarRestaurante(app, deps) {
   const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
   const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json"); // formato viejo: todos juntos
   const COMANDAS_DIR = path.join(DATA_DIR, "comandas"); // ahora: un archivo por negocio
+  let panelPuntos = null; // se monta más abajo; guardarComandas lo usa para sumar puntos
 
   // ---------- Almacenamiento ----------
   // Si el archivo está dañado NO se devuelve {} (el siguiente guardado borraría
@@ -163,6 +180,8 @@ module.exports = function montarRestaurante(app, deps) {
     }
   })();
   const comandasDe = (slug) => leerConCache(archivoComandas(slug))?.datos || null;
+  const inventario = modInventario.almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso: (o) => pagoEnCurso(o),
+    diaDe: (slug, fecha) => new Date(fecha).toLocaleDateString("en-CA", { timeZone: zonaDe(obtenerNegocio(slug)) }) });
 
   // ---------- Fotos de los platos ----------
   // Una carpeta por negocio (nombre por huella: nunca sale del DATA_DIR) y un JPEG
@@ -209,7 +228,7 @@ module.exports = function montarRestaurante(app, deps) {
   }
   // Lo que ve el cliente de cada producto.
   const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
-    ({ id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
+    inventario.paraCliente(slug, { id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
@@ -252,10 +271,24 @@ module.exports = function montarRestaurante(app, deps) {
   // Si hay dinero por devolver, tampoco se cierra hasta que la caja lo confirme.
   const abierta = (o) => !!o.devolver || o.estado !== "cancelado" && !(o.estado === "entregado" && o.pagado);
   function guardarComandas(slug, datos) {
-    const sobran = datos.ordenes.filter((o) => !abierta(o)).length - MAX_CERRADAS;
+    inventario.conciliar(slug, datos.ordenes); // descuenta o devuelve lo que haga falta, una sola vez
+    if (panelPuntos) panelPuntos.conciliar(slug, datos.ordenes); // suma o devuelve puntos, una sola vez
+    // Las ventas por facturar no se recortan (hasta MAX_POR_FACTURAR, para que no crezca sin fin).
+    const conservar = datos.ordenes.length < MAX_POR_FACTURAR
+      ? (o) => abierta(o) || ["pendiente", "anular"].includes(facturacion.estadoFactura(o)) : abierta;
+    const sobran = datos.ordenes.filter((o) => !conservar(o)).length - MAX_CERRADAS;
     if (sobran > 0) {
       let quitadas = 0;
-      datos.ordenes = datos.ordenes.filter((o) => abierta(o) || quitadas++ >= sobran);
+      datos.ordenes = datos.ordenes.filter((o) => conservar(o) || quitadas++ >= sobran);
+    }
+    // Cuentas por partes: se guardan mientras exista alguno de sus pedidos, o 2 días.
+    if (datos.cuentas || datos.partes) {
+      const usadas = new Set(datos.ordenes.map((o) => o.cuentaId).filter(Boolean));
+      const limite = Date.now() - 2 * 864e5;
+      datos.cuentas = (datos.cuentas || []).filter((cu) => usadas.has(cu.id) || Date.parse(cu.creadaEl) > limite
+        || (datos.partes || []).some((p) => p.cuentaId === cu.id && p.devolver));
+      const vivas = new Set(datos.cuentas.map((cu) => cu.id));
+      datos.partes = (datos.partes || []).filter((p) => vivas.has(p.cuentaId));
     }
     borrarDatosViejos(datos);
     const guardada = copia(datos);
@@ -272,6 +305,9 @@ module.exports = function montarRestaurante(app, deps) {
     for (const o of datos.ordenes || []) {
       if (o.datosBorrados || abierta(o) || !(Date.parse(o.creadaEl) < limite)) continue;
       o.nombre = "";
+      delete o.clienteFactura;
+      delete o.puntosCorreo;
+      delete o.puntosCel; // el celular sigue solo en los puntos, porque el cliente aceptó
       for (const it of o.items || []) if (it.nota) it.nota = "";
       o.datosBorrados = true;
       cambio = true;
@@ -296,6 +332,28 @@ module.exports = function montarRestaurante(app, deps) {
   const texto = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
   const pesos = (n) => `$${Number(n).toLocaleString("es-CO")}`;
 
+  // ---------- Propina voluntaria ----------
+  // El dueño la activa en "Atención". El cliente elige: sin propina, 5%, 10%
+  // (lo máximo que se puede sugerir) u otro valor que escribe él mismo.
+  const PROPINAS_SUGERIDAS = [5, 10];
+  const propinaActiva = (rest) => rest.propina === "si";
+  // Devuelve el monto en pesos, o null si lo que mandó el celular no vale.
+  function calcularPropina(rest, subtotal, elegida) {
+    if (elegida === undefined || elegida === null) return 0;
+    if (typeof elegida !== "object") return null;
+    const tipo = String(elegida.tipo || "0");
+    if (tipo === "0") return 0;
+    if (!propinaActiva(rest)) return null;
+    if (tipo === "otro") {
+      const valor = elegida.valor;
+      return Number.isInteger(valor) && valor >= 0 && valor <= subtotal ? valor : null;
+    }
+    const pct = Number(tipo);
+    return PROPINAS_SUGERIDAS.includes(pct) ? Math.round((subtotal * pct) / 100) : null;
+  }
+  // Lo que se vendió, sin la propina (la propina es del equipo, no es venta).
+  const ventaDe = (o) => (o.total || 0) - (o.propina || 0);
+
   // ---------- Números del negocio ----------
   // Todo se cuenta en la hora local del negocio. Los cancelados no suman
   // ventas. Solo se ve lo que sigue guardado (hasta MAX_CERRADAS terminados).
@@ -316,18 +374,18 @@ module.exports = function montarRestaurante(app, deps) {
     const semanaDias = Array.from({ length: 7 }, () => ({ pedidos: 0, ventas: 0 }));
     const fechasPorDiaSemana = Array.from({ length: 7 }, () => new Set());
     const momentos = new Map();
-    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0;
+    let ventas30 = 0, pedidos30 = 0, cancelados30 = 0, propinas30 = 0, conPropina30 = 0;
     for (const o of ordenes) {
       const f = new Date(o.creadaEl);
       if (isNaN(f)) continue;
       const cancelado = o.estado === "cancelado";
       const d = porDia.get(diaDe(f));
-      if (d && !cancelado) { d.ventas += o.total || 0; d.pedidos += 1; }
+      if (d && !cancelado) { d.ventas += ventaDe(o); d.pedidos += 1; }
       if (!cancelado && f.getTime() >= hace90) {
         const ds = diaSemanaDe(f);
         if (ds >= 0) {
           semanaDias[ds].pedidos += 1;
-          semanaDias[ds].ventas += o.total || 0;
+          semanaDias[ds].ventas += ventaDe(o);
           fechasPorDiaSemana[ds].add(diaDe(f));
           const k = `${ds}-${horaDe(f)}`;
           momentos.set(k, (momentos.get(k) || 0) + 1);
@@ -335,11 +393,12 @@ module.exports = function montarRestaurante(app, deps) {
       }
       if (f.getTime() < hace30) continue;
       if (cancelado) { cancelados30 += 1; continue; }
-      ventas30 += o.total || 0;
+      ventas30 += ventaDe(o);
+      if (o.propina) { propinas30 += o.propina; conPropina30 += 1; }
       pedidos30 += 1;
       horas[horaDe(f)] += 1;
       if (o.mesa) mesas.set(o.mesa, (mesas.get(o.mesa) || 0) + 1);
-      const pago = o.pagoTx ? EN_LINEA : o.pago || "Sin elegir";
+      const pago = o.pagoTx ? EN_LINEA : o.pagoCuenta ? POR_PARTES : o.pago || "Sin elegir";
       pagos.set(pago, (pagos.get(pago) || 0) + 1);
       for (const it of o.items || []) {
         const p = productos.get(it.nombre) || { nombre: it.nombre, cantidad: 0, ventas: 0 };
@@ -356,7 +415,7 @@ module.exports = function montarRestaurante(app, deps) {
       hoy: serie[13], ayer: serie[12], semana,
       ventas7: suma(semana, "ventas"), pedidos7: suma(semana, "pedidos"),
       ventasAnterior: suma(anterior, "ventas"),
-      ventas30, pedidos30, cancelados30,
+      ventas30, pedidos30, cancelados30, propinas30, conPropina30,
       ticket: pedidos30 ? Math.round(ventas30 / pedidos30) : 0,
       enCurso: ordenes.filter((o) => o.estado !== "cancelado" && o.estado !== "entregado").length,
       porCobrar: ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.pagoPrueba && o.total > 0).length,
@@ -371,7 +430,8 @@ module.exports = function montarRestaurante(app, deps) {
     };
   }
   // JSON seguro dentro de <script>: sin "<" no se puede cerrar la etiqueta.
-  const jsonScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
+  // Va entre marcas DATO: son datos, y el cambio de palabras no los toca.
+  const jsonScript = (v) => DATO + JSON.stringify(v).replace(/</g, "\\u003c") + DATO;
   function iguales(a, b) {
     const x = Buffer.from(String(a || ""));
     const y = Buffer.from(String(b || ""));
@@ -908,7 +968,7 @@ module.exports = function montarRestaurante(app, deps) {
     return conTurno(`revisar:${slug}:${referencia}`, async () => {
       const buscar = () => {
         const comandas = leerComandas(slug);
-        const orden = comandas.ordenes.find((o) => o.id === ordenId);
+        const orden = cobrables(comandas).find((o) => o.id === ordenId);
         const intento = orden && (orden.intentosPago || []).find((i) => i.referencia === referencia);
         return intento ? { comandas, orden, intento } : null;
       };
@@ -929,7 +989,7 @@ module.exports = function montarRestaurante(app, deps) {
       for (const tx of r.txs) {
         if (!/^[\w-]{1,80}$/.test(tx.id)) continue;
         tx.id = `${d.intento.sistema}-${tx.id}`.slice(0, 80);
-        const deOtro = d.comandas.ordenes.some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
+        const deOtro = cobrables(d.comandas).some((o) => o !== d.orden && (o.transacciones || []).some((x) => x.id === tx.id));
         if (!deOtro) aplicarTransaccion(d.orden, d.intento, tx);
       }
       if (!["APPROVED", "VOIDED"].includes(d.intento.estado)) {
@@ -937,6 +997,7 @@ module.exports = function montarRestaurante(app, deps) {
       }
       if (JSON.stringify(d.orden) !== antesTexto) {
         d.orden.actualizadaEl = new Date().toISOString();
+        trasCobro(d.comandas, d.orden);
         guardarComandas(slug, d.comandas);
       }
       return true;
@@ -962,7 +1023,10 @@ module.exports = function montarRestaurante(app, deps) {
   // Aunque el cliente cierre la página y la cocina esté apagada.
   setInterval(() => {
     try {
-      for (const slug of negociosConComandas) revisarPendientes(slug, comandasDe(slug)?.ordenes || []);
+      for (const slug of negociosConComandas) {
+        const c = comandasDe(slug);
+        revisarPendientes(slug, c ? cobrables(c) : []);
+      }
     } catch (err) {
       console.error("[pagos] error en la revisión periódica:", err.message);
     }
@@ -991,7 +1055,7 @@ module.exports = function montarRestaurante(app, deps) {
     rest.transferencias || (rest.transferencia ? [{ id: "anterior", ...rest.transferencia }] : []);
   // Datos para un pago que Tapin no puede confirmar, o null si no aplica.
   function comoPagar(rest, o) {
-    if (o.pagado || o.devolver || o.estado === "cancelado") return null;
+    if (o.pagado || o.devolver || o.estado === "cancelado" || (o.cuentaId && !esParte(o))) return null;
     if (o.pago === ENLACE && rest.enlaceCobro) {
       return { tipo: "enlace", ...rest.enlaceCobro, dominio: new URL(rest.enlaceCobro.url).hostname };
     }
@@ -1002,9 +1066,148 @@ module.exports = function montarRestaurante(app, deps) {
   function puedePagarEnLinea(slug, rest, o) {
     const i = ultimoIntento(o);
     // Si ya tiene otros datos para pagar, no se ofrece otro cobro: evita pagos dobles.
+    // Un pedido que está en una cuenta se paga con sus partes, no por separado.
     return !comoPagar(rest, o) && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado" && o.total > 0
-      && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
+      && !(o.cuentaId && !esParte(o)) && !(i && i.estado === "PENDING") && cobraEnLinea(slug, rest);
   }
+  // Las partes de una cuenta tienen su número de parte (k); los pedidos no.
+  const esParte = (x) => !!(x && x.k && x.cuentaId);
+
+  // ---------- La cuenta de la mesa: toda junta o por partes ----------
+  // Una cuenta junta pedidos sin pagar y se divide en partes. Cada parte se cobra
+  // como un pedido (mismos sistemas de pago, mismas revisiones) y, cuando todas
+  // están pagadas, los pedidos quedan pagados. Los montos los calcula el servidor.
+  const cuentasDe = (c) => (c.cuentas = c.cuentas || []);
+  const partesDe = (c) => (c.partes = c.partes || []);
+  // Todo lo que se puede cobrar en línea: pedidos y partes de cuentas.
+  const cobrables = (c) => [...c.ordenes, ...(c.partes || [])];
+  const partesDeCuenta = (c, cu) => (c.partes || []).filter((p) => p.cuentaId === cu.id && p.estado !== "cancelado");
+  // Hay un pago abierto que todavía se puede completar.
+  function pagoEnCurso(x) {
+    const i = ultimoIntento(x);
+    return !!i && (!i.estado || i.estado === "PENDING") && Date.now() < Date.parse(i.vence) + 10 * 60 * 1000;
+  }
+  // Con dinero (o un pago abierto) en alguna parte, la cuenta ya no se puede rehacer.
+  const cuentaTocada = (c, cu) => partesDeCuenta(c, cu).some((p) => p.pagado || p.pagoPrueba || p.devolver || pagoEnCurso(p));
+  // Lo mismo que ve el cliente: partes de $100 redondeadas hacia arriba; la última paga lo que falta.
+  function repartir(monto, n) {
+    const cada = Math.ceil(monto / n / 100) * 100;
+    const ultimo = monto - cada * (n - 1);
+    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
+    return { cada, ultimo };
+  }
+  // Reparte "extra" según el peso de cada uno; lo que sobra del redondeo va al último.
+  function proporcional(extra, pesos) {
+    const suma = pesos.reduce((s, x) => s + x, 0);
+    if (!extra || !suma) return pesos.map(() => 0);
+    const partes = pesos.map((x) => Math.floor((extra * x) / suma));
+    partes[partes.length - 1] += extra - partes.reduce((s, x) => s + x, 0);
+    return partes;
+  }
+  // Un pedido puede entrar a una cuenta para pagarse en línea.
+  const cuentable = (slug, rest, o) => !o.cuentaId && !o.pagado && !o.devolver && !o.pagoPrueba && o.estado !== "cancelado"
+    && o.total > 0 && !comoPagar(rest, o) && !pagoEnCurso(o) && cobraEnLinea(slug, rest);
+  // Deja la cuenta sin efecto (solo si no tiene dinero): sus pedidos vuelven a estar libres.
+  function anularCuenta(comandas, cu) {
+    cu.estado = "anulada";
+    for (const p of partesDe(comandas)) if (p.cuentaId === cu.id) p.estado = "cancelado";
+    for (const o of comandas.ordenes) if (o.cuentaId === cu.id) delete o.cuentaId;
+  }
+  // Pone los pedidos como pagados cuando todas las partes lo están (y al revés si
+  // se anula el pago de una parte). La propina de la cuenta se reparte entre ellos.
+  function liquidarCuenta(comandas, cu) {
+    if (!cu || cu.estado === "anulada") return;
+    const partes = partesDeCuenta(comandas, cu);
+    const ordenes = comandas.ordenes.filter((o) => o.cuentaId === cu.id);
+    const pagada = partes.length > 0 && partes.every((p) => p.pagado);
+    const ahora = new Date().toISOString();
+    if (pagada && cu.estado !== "pagada") {
+      cu.estado = "pagada";
+      cu.pagadaEl = ahora;
+      const vivos = ordenes.filter((o) => o.estado !== "cancelado" && !o.pagado);
+      const propinas = proporcional(cu.propina || 0, vivos.map((o) => o.total));
+      for (const o of ordenes) {
+        if (o.estado === "cancelado" || o.pagado) {
+          // Se cobró en la cuenta, pero se canceló o ya se había pagado aparte: se devuelve.
+          o.devolver = (o.devolver || 0) + o.total;
+          o.devolverEn = POR_PARTES;
+        } else {
+          const s = propinas[vivos.indexOf(o)];
+          if (s) Object.assign(o, { subtotal: o.subtotal || o.total, propina: (o.propina || 0) + s, total: o.total + s, propinaCuenta: s });
+          Object.assign(o, { pagado: true, pagadoCon: POR_PARTES, pagoCuenta: cu.id });
+          delete o.pagoAnulado;
+        }
+        o.actualizadaEl = ahora;
+      }
+    } else if (!pagada && cu.estado === "pagada") {
+      // Se anuló el pago de una parte: los pedidos vuelven a quedar por cobrar.
+      cu.estado = "abierta";
+      for (const o of ordenes) {
+        if (o.pagoCuenta !== cu.id) continue;
+        if (o.propinaCuenta) {
+          o.total -= o.propinaCuenta;
+          o.propina -= o.propinaCuenta;
+          if (!o.propina) { delete o.propina; delete o.subtotal; }
+          delete o.propinaCuenta;
+        }
+        Object.assign(o, { pagado: false, pagoAnulado: true });
+        delete o.pagoCuenta;
+        delete o.pagadoCon;
+        o.actualizadaEl = ahora;
+      }
+    }
+    // Pagos de prueba: nunca cuentan como dinero, pero se ve que la cuenta quedó cubierta.
+    if (!pagada && partes.length && partes.every((p) => p.pagado || p.pagoPrueba)) {
+      for (const o of ordenes) o.pagoPrueba = true;
+    }
+  }
+  // Después de cobrar algo: si es una parte, revisa su cuenta.
+  function trasCobro(comandas, x) {
+    if (esParte(x)) liquidarCuenta(comandas, cuentasDe(comandas).find((cu) => cu.id === x.cuentaId));
+  }
+  const parteParaCliente = (slug, rest, p) => ({
+    id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado, prueba: !!p.pagoPrueba, devolver: p.devolver || 0,
+    enLinea: !!p.pagoTx, pagoEstado: estadoPago(p), pagable: puedePagarEnLinea(slug, rest, p), items: p.items || null,
+  });
+  function cuentaPublica(slug, rest, comandas, id) {
+    const cu = id && cuentasDe(comandas).find((x) => x.id === id);
+    if (!cu || cu.estado === "anulada") return null;
+    const partes = partesDeCuenta(comandas, cu);
+    return {
+      id: cu.id, estado: cu.estado, subtotal: cu.subtotal, propina: cu.propina || 0, total: cu.total, n: partes.length,
+      pagadas: partes.filter((p) => p.pagado).length,
+      falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      cambiable: cu.estado === "abierta" && !cuentaTocada(comandas, cu),
+      partes: partes.map((p) => parteParaCliente(slug, rest, p)),
+    };
+  }
+  // Para la cocina, los meseros y el dueño: cómo va la cuenta de un pedido.
+  function cuentaParaEquipo(comandas, o) {
+    const cu = o.cuentaId && cuentasDe(comandas).find((x) => x.id === o.cuentaId);
+    if (!cu || cu.estado === "anulada") return null;
+    const partes = partesDeCuenta(comandas, cu);
+    const deLaCuenta = comandas.ordenes.filter((x) => x.cuentaId === cu.id);
+    return {
+      id: cu.id, estado: cu.estado, total: cu.total, propina: cu.propina || 0, n: partes.length,
+      pagadas: partes.filter((p) => p.pagado).length,
+      falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      tocada: cuentaTocada(comandas, cu),
+      // Los botones de cobrar partes van en un solo pedido de la cuenta.
+      principal: deLaCuenta.length ? deLaCuenta[0].id === o.id : true,
+      pedidos: deLaCuenta.map((x) => x.numero),
+      partes: partes.map((p) => ({
+        id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado, prueba: !!p.pagoPrueba,
+        enLinea: !!p.pagoTx, pagoEstado: estadoPago(p), pagoCon: nombreSistema(ultimoIntento(p)),
+      })),
+    };
+  }
+  // Partes con dinero por devolver (su cuenta se anuló o se pagó dos veces):
+  // la cocina y el dueño las ven como un pedido más que hay que devolver.
+  const partesPorDevolver = (comandas) => (comandas.partes || []).filter((p) => p.devolver).map((p) => ({
+    id: p.id, numero: p.numero, nombre: "Parte " + p.k + " de " + p.n + " de una cuenta", mesa: p.mesa, mesaCodigo: p.mesaCodigo,
+    estado: "cancelado", items: [], total: p.total, pagado: !!p.pagado, devolver: p.devolver, devolverEn: p.devolverEn,
+    devolverTx: p.devolverTx, pagoTx: p.pagoTx, creadaEl: p.creadaEl, actualizadaEl: p.actualizadaEl, esParte: true,
+  }));
 
   const ESTILO = `
     ${ESTILO_BASE}
@@ -1044,10 +1247,39 @@ module.exports = function montarRestaurante(app, deps) {
   function paginaMensaje(res, codigo, titulo, detalle) {
     res.status(codigo).send(pagina(titulo, "", `
       <div class="content" style="max-width:460px;text-align:center;">
-        <h1 class="titulo-pagina">${escaparHtml(titulo)}</h1>
-        <p class="r-suave">${escaparHtml(detalle)}</p>
+        <h1 class="titulo-pagina">${escaparHtmlBase(titulo)}</h1>
+        <p class="r-suave">${escaparHtmlBase(detalle)}</p>
       </div>`));
   }
+
+  // ---------- Palabras según el tipo de negocio ----------
+  // Tipo del negocio de esta dirección ("restaurante" si no tiene).
+  function tipoDeRuta(req) {
+    if (req.path === "/demo-menu") return vocabulario.tipoValido(String(req.query.tipo || ""));
+    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
+    if (!m) return "restaurante";
+    let slug = m[1];
+    try { slug = decodeURIComponent(slug); } catch (_) { return "restaurante"; }
+    const r = propio(todosRestaurantes(), slug);
+    return vocabulario.tipoValido(r && r.tipoLocal);
+  }
+  // Toda respuesta pasa por aquí: se cambian las palabras (solo en páginas de
+  // un negocio que no es restaurante) y siempre se quitan las marcas DATO.
+  app.use((req, res, next) => {
+    const enviar = res.send.bind(res);
+    res.send = (x) => {
+      if (typeof x === "string") {
+        if (/^\s*<!doctype html/i.test(x)) {
+          let tipo = "restaurante";
+          try { tipo = tipoDeRuta(req); } catch (_) { /* sin cambio de palabras */ }
+          if (tipo !== "restaurante") x = vocabulario.cambiarPagina(x, tipo);
+        }
+        x = vocabulario.quitarMarcas(x);
+      }
+      return enviar(x);
+    };
+    next();
+  });
 
   // Nada de esto debe quedar en caché, y las claves de los enlaces no deben
   // salir en el encabezado Referer.
@@ -1090,13 +1322,102 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(302, `/mesa/${encodeURIComponent(req.params.slug)}/${GENERAL}`);
   });
 
+  // ---------- Placas "Pide aquí" ----------
+  // Todas las placas se imprimen iguales; cada una lleva un código propio
+  // (QR + chip) que apunta a /p/CODIGO. El dueño la conecta desde su panel a
+  // una mesa, habitación o caja. Las tarjetas de reseñas (/r/) no se tocan.
+  const PLACAS_FILE = path.join(DATA_DIR, "placas.json");
+  const leerPlacas = () => leerJson(PLACAS_FILE);
+  const guardarPlacas = (p) => guardarJson(PLACAS_FILE, p);
+  const LETRAS_PLACA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sin 0/O/1/I
+  // Acepta el código o la dirección completa del QR ("…/p/ABC2345").
+  function codigoDePlaca(txt) {
+    const s = String(txt || "").trim().toUpperCase();
+    const m = s.match(/\/P\/([A-Z0-9]+)/);
+    const c = (m ? m[1] : s).replace(/[^A-Z0-9]/g, "");
+    return /^[A-Z0-9]{5,10}$/.test(c) ? c : "";
+  }
+  function placasDe(slug) {
+    return Object.entries(leerPlacas()).filter(([, p]) => p.slug === slug).map(([codigo, p]) => ({ codigo, ...p }));
+  }
+
+  app.get("/p/:codigo", limitarIntentos(60, 10), (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const codigo = codigoDePlaca(req.params.codigo);
+    const placa = codigo && leerPlacas()[codigo];
+    if (!placa) return paginaMensaje(res, 404, "Esta placa no existe", "Revisa que el código esté completo o pide ayuda en el lugar.");
+    if (placa.slug && placa.mesa && obtenerNegocio(placa.slug)) {
+      const rest = leerRestaurante(placa.slug);
+      if (rest.mesas.some((m) => m.codigo === placa.mesa)) {
+        return res.redirect(302, `/mesa/${encodeURIComponent(placa.slug)}/${placa.mesa}`);
+      }
+    }
+    if (placa.slug) return paginaMensaje(res, 404, "Esta placa todavía no tiene lugar", "Pide ayuda en el lugar. Si eres el dueño, conéctala a un lugar desde tu panel de Tapin.");
+    res.status(404).send(pagina("Placa sin conectar", ".codigo-placa{font:800 2.4rem/1 'DM Sans',sans-serif;letter-spacing:.12em;margin:18px 0;}", `
+      <div class="content" style="max-width:460px;text-align:center;">
+        <h1 class="titulo-pagina">Esta placa todavía no está conectada</h1>
+        <p class="r-suave">Si eres cliente, pide ayuda en el lugar.</p>
+        <p class="r-suave"><b>Si eres el dueño:</b> entra a tu panel de Tapin, ve a la sección de los <b>QR</b> y escribe este código en <b>Conectar una placa</b>:</p>
+        <div class="codigo-placa">${escaparHtmlBase(codigo)}</div>
+        <a class="r-btn" href="/entrar">Entrar a mi panel</a>
+      </div>`));
+  });
+
+  // Administrador de Tapin: crea códigos para mandar a imprimir.
+  app.get("/admin/placas", (req, res) => {
+    if (!adminSesionValida(req)) return paginaMensaje(res, 401, "No autorizado", "Entra primero como administrador.");
+    res.setHeader("Cache-Control", "no-store");
+    const origen = `${req.protocol}://${req.get("host")}`;
+    const todas = Object.entries(leerPlacas()).sort((a, b) => String(b[1].creado).localeCompare(String(a[1].creado)));
+    const nuevas = String(req.query.nuevas || "").split(",").filter(Boolean);
+    const filas = todas.map(([c, p]) => {
+      const n = p.slug ? obtenerNegocio(p.slug) : null;
+      const donde = !p.slug ? "Sin conectar" : `${n ? n.nombre : p.slug}${p.mesa ? "" : " (sin lugar)"}`;
+      return `<tr><td><b>${escaparHtmlBase(c)}</b></td><td>${escaparHtmlBase(donde)}</td><td><code>${escaparHtmlBase(origen + "/p/" + c)}</code></td></tr>`;
+    }).join("");
+    res.send(pagina("Placas Pide aquí", "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:8px 10px;border-bottom:1px solid #e3e3dc;text-align:left;font-size:.85rem}textarea{width:100%;height:160px;font:13px monospace}", `
+      <div class="content">
+        <h1 class="titulo-pagina">Placas "Pide aquí"</h1>
+        <p class="r-suave">Cada código va en el QR y en el chip de una placa. El dueño la conecta a su mesa, habitación o caja desde su panel.</p>
+        <form class="r-caja" method="POST" action="/admin/placas/generar">
+          <label>¿Cuántos códigos nuevos?<input class="r-campo" type="number" name="cantidad" value="20" min="1" max="500"></label>
+          <button type="submit" class="r-btn">Crear códigos</button>
+        </form>
+        ${nuevas.length ? `<div class="r-caja"><p><b>${nuevas.length} códigos nuevos.</b> Copia estas direcciones para la imprenta (una por placa):</p>
+          <textarea readonly>${nuevas.map((c) => escaparHtmlBase(origen + "/p/" + c)).join("\n")}</textarea></div>` : ""}
+        <table><tr><th>Código</th><th>Negocio</th><th>Dirección</th></tr>${filas || "<tr><td colspan='3'>Todavía no hay placas.</td></tr>"}</table>
+      </div>`));
+  });
+
+  app.post("/admin/placas/generar", limitarIntentos(20, 15), (req, res) => {
+    if (!adminSesionValida(req)) return paginaMensaje(res, 401, "No autorizado", "Entra primero como administrador.");
+    const cantidad = Math.min(500, Math.max(1, parseInt((req.body || {}).cantidad, 10) || 1));
+    const placas = leerPlacas();
+    const nuevas = [];
+    while (nuevas.length < cantidad) {
+      let c = "";
+      for (let i = 0; i < 7; i++) c += LETRAS_PLACA[crypto.randomInt(LETRAS_PLACA.length)];
+      if (placas[c]) continue;
+      placas[c] = { creado: ahoraIso() };
+      nuevas.push(c);
+    }
+    guardarPlacas(placas);
+    res.redirect(303, "/admin/placas?nuevas=" + nuevas.join(","));
+  });
+
   // Lo que el cliente puede ver de su comanda.
-  function comandaPublica(slug, rest, o) {
+  function comandaPublica(slug, rest, o, comandas) {
     return {
       pago: o.pago, pagoCon: ultimoIntento(o) ? nombreSistema(ultimoIntento(o)) : SISTEMAS[sistemaActivo(slug, rest)] || "", enLinea: !!o.pagoTx, pagoEstado: estadoPago(o), prueba: !!o.pagoPrueba, devolver: o.devolver || 0,
       pagable: puedePagarEnLinea(slug, rest, o), comoPagar: comoPagar(rest, o),
-      id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total,
-      entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad })),
+      cuentable: cuentable(slug, rest, o), cuenta: comandas ? cuentaPublica(slug, rest, comandas, o.cuentaId) : null,
+      id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total, propina: o.propina || 0,
+      entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad, precio: i.precio })),
+      // La factura electrónica que hizo el programa del negocio, para que el cliente la vea aquí.
+      factura: o.factura ? { numero: o.factura.numero, enlace: o.factura.enlace || "" } : null,
+      esperaFactura: facturacion.estadoFactura(o) === "pendiente" && Date.now() - Date.parse(o.creadaEl) < 6 * 36e5,
+      correoFactura: !!(o.clienteFactura && o.clienteFactura.correo),
+      puntos: panelPuntos ? panelPuntos.dePedido(slug, rest, o) : null,
     };
   }
 
@@ -1107,7 +1428,15 @@ module.exports = function montarRestaurante(app, deps) {
     return {
       entrega: rest.entrega,
       cobro: rest.cobro,
+      propina: propinaActiva(rest),
+      propinas: PROPINAS_SUGERIDAS,
+      factura: facturacion.activa(rest),
+      puntos: panelPuntos ? panelPuntos.paraCliente(rest) : null,
+      enlacePuntos: `/puntos/${encodeURIComponent(slug)}`,
       enLinea: EN_LINEA,
+      alFinal: AL_FINAL,
+      maxPartes: MAX_PARTES,
+      minParte: MIN_PARTE,
       sistema: SISTEMAS[activo] || "",
       pruebaPago: (rest[activo] || {}).ambiente === "test",
       enlacePago: ENLACE,
@@ -1123,11 +1452,21 @@ module.exports = function montarRestaurante(app, deps) {
       return paginaMensaje(res, 404, ctx ? "Menú no disponible" : "Mesa no encontrada", "Este enlace no está activo. Pide ayuda en la caja.");
     }
     const { negocio, rest, mesa } = ctx;
+    // En la placa de una mesa se ven las cuentas por partes abiertas: quien toca la
+    // placa puede pagar su parte. Con el enlace general no, porque la mesa la elige
+    // el cliente (ahí se comparte el enlace de la parte).
+    const comandas = leerComandas(req.params.slug);
+    const cuentasMesa = ctx.general ? [] : cuentasDe(comandas)
+      .filter((cu) => cu.mesaCodigo === mesa.codigo && cu.estado === "abierta" && Date.now() - Date.parse(cu.creadaEl) < 6 * 36e5)
+      .map((cu) => ({ partes: partesDeCuenta(comandas, cu).map((p) => ({ id: p.id, k: p.k, n: p.n, total: p.total, pagado: !!p.pagado })) }))
+      .filter((cu) => cu.partes.length > 1);
     res.send(paginaMesa(negocio.nombre, mesa.nombre, {
+      negocio: negocio.nombre, cuentasMesa,
       base: `/mesa/${encodeURIComponent(req.params.slug)}/${mesa.codigo}`,
       calificar: `/r/${encodeURIComponent(req.params.slug)}`,
       abierto: recibePedidos(ctx),
       soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
+      escanear: vocabulario.tipoValido(rest.tipoLocal) === "tienda",
       mesas: ctx.general && recibePedidos(ctx) ? [...new Set(rest.mesas.map((x) => x.nombre))] : null,
       ...opcionesDePago(req.params.slug, rest),
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
@@ -1138,16 +1477,53 @@ module.exports = function montarRestaurante(app, deps) {
   app.get("/demo-menu", (req, res) => {
     const p = (id, categoria, nombre, precio, descripcion = "", disponible = true) =>
       ({ id, categoria, nombre, precio, descripcion, disponible });
-    res.send(paginaMesa("Café de ejemplo", "Mesa 1", {
-      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true,
-      entrega: "recoger", cobro: "antes", enLinea: EN_LINEA, pagos: [EN_LINEA, ...PAGOS],
-      productos: [
+    // Un ejemplo por tipo de negocio (/demo-menu?tipo=tienda). Las palabras de
+    // la pantalla las cambia el middleware de vocabulario.
+    const EJEMPLOS = {
+      restaurante: { negocio: "Café de ejemplo", mesa: "Mesa 1", entrega: "mesa", cobro: "despues", productos: [
         p("d1", "Bebidas", "Capuchino", 8500, "Espresso con leche cremada"),
         p("d2", "Bebidas", "Limonada de coco", 11000),
         p("d3", "Bebidas", "Chocolate caliente", 9000, "Con queso", false),
         p("d4", "Para comer", "Croissant de almendras", 11000),
         p("d5", "Para comer", "Sándwich de pollo", 18500, "Pan artesanal, pollo, lechuga y tomate"),
-      ],
+      ] },
+      bar: { negocio: "Bar de ejemplo", mesa: "Mesa 4", entrega: "mesa", cobro: "despues", productos: [
+        p("d1", "Cervezas", "Cerveza nacional", 7000),
+        p("d2", "Cervezas", "Cerveza artesanal", 14000, "Rubia o roja"),
+        p("d3", "Cócteles", "Mojito", 24000, "Ron, hierbabuena y limón"),
+        p("d4", "Para picar", "Picada para dos", 38000, "Chorizo, papa criolla y arepitas"),
+      ] },
+      hotel: { negocio: "Hotel de ejemplo", mesa: "Habitación 204", entrega: "mesa", cobro: "despues", productos: [
+        p("d1", "Desayunos", "Desayuno americano", 28000, "Huevos, pan, fruta y café"),
+        p("d2", "A la habitación", "Club sándwich", 32000),
+        p("d3", "Servicios", "Kit de aseo", 15000, "Cepillo, crema dental y jabón"),
+        p("d4", "Servicios", "Salida tarde (hasta las 3 p. m.)", 60000),
+      ] },
+      tienda: { negocio: "Minimercado de ejemplo", mesa: "Caja 1", entrega: "recoger", cobro: "antes", productos: [
+        { ...p("d1", "Despensa", "Arroz 1 kg", 5200), pasillo: "3", barras: "7700000000011" },
+        { ...p("d2", "Despensa", "Aceite 900 ml", 12900), pasillo: "3", barras: "7700000000028" },
+        { ...p("d3", "Lácteos", "Leche entera 1 L", 4800), pasillo: "1", barras: "7700000000035" },
+        { ...p("d4", "Aseo", "Jabón para ropa 1 kg", 11500, "", false), pasillo: "5", barras: "7700000000042" },
+        { ...p("d5", "Bebidas", "Gaseosa 1.5 L", 6500), pasillo: "2", barras: "7700000000059" },
+      ] },
+      servicios: { negocio: "Barbería de ejemplo", mesa: "Silla 2", entrega: "recoger", cobro: "despues", productos: [
+        p("d1", "Cortes", "Corte clásico", 25000, "Incluye lavado"),
+        p("d2", "Cortes", "Corte y barba", 38000),
+        p("d3", "Barba", "Perfilado de barba", 15000),
+        p("d4", "Productos", "Cera para el cabello", 22000),
+      ] },
+      otro: { negocio: "Negocio de ejemplo", mesa: "Punto 1", entrega: "recoger", cobro: "antes", productos: [
+        p("d1", "Lo más pedido", "Producto 1", 10000),
+        p("d2", "Lo más pedido", "Producto 2", 15000),
+        p("d3", "Servicios", "Servicio 1", 30000),
+      ] },
+    };
+    const ej = EJEMPLOS[vocabulario.tipoValido(String(req.query.tipo || ""))];
+    res.send(paginaMesa(ej.negocio, ej.mesa, {
+      demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: ej.negocio,
+      entrega: ej.entrega, cobro: ej.cobro, propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
+      maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
+      productos: ej.productos, escanear: ej === EJEMPLOS.tienda,
     }));
   });
 
@@ -1166,6 +1542,7 @@ module.exports = function montarRestaurante(app, deps) {
       .r-caja{border-radius:20px;box-shadow:0 8px 24px rgba(6,46,30,.07);}
       .m-cats{position:sticky;top:0;z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:10px 16px;background:var(--r-fondo);}
       .m-cats::-webkit-scrollbar{display:none;}
+      .m-cats[hidden]+#vista-menu{padding-top:40px;}
       .m-cats button{flex:none;min-height:44px;border-radius:99px;border:1px solid var(--r-borde);background:var(--r-caja);color:var(--r-texto);padding:8px 16px;font-weight:700;font-size:.88rem;cursor:pointer;}
       .r-cat{font-size:1.5rem;margin:24px 0 12px;scroll-margin-top:72px;}
       .m-producto{display:flex;gap:16px;align-items:center;justify-content:space-between;}
@@ -1199,6 +1576,33 @@ module.exports = function montarRestaurante(app, deps) {
       .m-pago input{width:22px;height:22px;margin:0;flex:none;accent-color:${MARCA.verde};}
       .m-pago b,.m-pago span{display:block;color:var(--r-texto);}
       .m-pago span span{color:var(--r-suave);font-size:.85rem;}
+      .m-propina{border:0;padding:0;margin:14px 0 4px;min-width:0;}
+      .m-propina legend{font-weight:800;margin-bottom:8px;padding:0;}
+      .m-propina-ops{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;}
+      .m-propina .m-pago{padding:10px 12px;gap:10px;border-radius:12px;}
+      .m-factura{border-top:1px solid var(--r-borde);margin-top:14px;padding-top:12px;}
+      .m-factura-si{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;}
+      .m-factura-si input{width:22px;height:22px;margin:0;flex:none;accent-color:${MARCA.verde};}
+      .m-subtotal{display:flex;justify-content:space-between;color:var(--r-suave);font-weight:600;margin-top:6px;}
+      .m-dividir{margin-top:12px;border:1px dashed var(--r-borde);border-radius:14px;padding:10px 14px;}
+      .m-dividir summary{cursor:pointer;font-weight:800;min-height:32px;display:flex;align-items:center;}
+      .m-dividir .r-cant{justify-content:flex-start;margin:10px 0;}
+      .m-dividir-res{font-size:1.1rem;font-weight:800;}
+      .m-cuenta{scroll-margin-top:16px;}
+      .m-dividir .r-cant b{padding:0 12px;white-space:nowrap;}
+      .m-cuenta-titulo{font-size:1.35rem;margin:0;}
+      .m-boton-ancho{display:flex;width:100%;align-items:center;justify-content:center;margin-top:12px;min-height:50px;border-radius:14px;font-size:1rem;}
+      .m-modos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;}
+      .m-quien{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--r-borde);padding:6px 0;}
+      .m-quien span{min-width:0;overflow-wrap:anywhere;}
+      .m-quien select{width:auto;margin:0;flex:none;}
+      .m-dividir-lista{margin:10px 0;padding-left:18px;font-weight:700;}
+      .m-barra{height:10px;border-radius:99px;background:var(--r-tenue);overflow:hidden;margin:-6px 0 12px;}
+      .m-barra span{display:block;height:100%;background:${MARCA.verde};border-radius:99px;}
+      .m-parte{border:1px solid var(--r-borde);border-radius:14px;padding:12px;margin-top:10px;}
+      .m-parte.pagada{background:var(--r-tenue);}
+      .m-parte-estado{font-weight:700;margin-top:4px;}
+      .m-parte-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
       .r-barra{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--r-caja);border-top:1px solid var(--r-borde);box-shadow:0 -10px 30px rgba(6,46,30,.12);z-index:50;}
       .r-barra .r-btn{width:100%;max-width:648px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;border-radius:16px;font-size:1.02rem;padding:12px 20px;}
       html.tapin-dark .r-barra .r-btn,html.tapin-dark .m-pagar{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
@@ -1230,11 +1634,32 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cats button[aria-current]{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
       html.tapin-dark .m-cats button[aria-current]{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
       .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
+      .m-puntos{border-top:1px solid var(--r-borde);margin-top:14px;padding-top:12px;}
+      .m-puntos p{margin:0 0 8px;}
+      .m-puntos-acepto{display:flex;gap:8px;align-items:flex-start;font-size:.9rem;margin:-4px 0 6px;}
+      .m-puntos-acepto input{width:20px;height:20px;flex:none;margin-top:1px;accent-color:${MARCA.verde};}
       .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
+      .m-lugar{font-size:.8rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
+      .m-escanear{display:flex;align-items:center;justify-content:space-between;gap:14px;}
+      .m-escanear[hidden]{display:none;}
+      .m-escanear b{display:block;}
+      .m-escanear .r-suave{font-size:.88rem;}
+      .m-escanear .r-btn{width:auto;margin:0;flex:none;}
+      .m-ruta h3{font-family:inherit;font-size:1.05rem;margin:0 0 2px;}
+      .m-ruta>p{margin:0 0 10px;font-size:.88rem;}
+      .m-ruta ol{list-style:none;margin:0;padding:0;}
+      .m-parada{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;border-top:1px solid var(--r-borde);padding:10px 0;}
+      .m-parada:first-child{border-top:0;}
+      .m-parada>span{width:28px;height:28px;border-radius:50%;background:var(--r-tenue);display:grid;place-items:center;font-weight:800;font-size:.85rem;}
+      .m-parada b{align-self:center;}
+      .m-parada label{grid-column:2;display:flex;align-items:center;gap:10px;min-height:36px;cursor:pointer;overflow-wrap:anywhere;}
+      .m-parada input{width:20px;height:20px;margin:0;flex:none;accent-color:${MARCA.verde};}
+      .m-parada input:checked+span{text-decoration:line-through;color:var(--r-suave);}
+      ${datos.escanear ? modInventario.ESTILO_CAMARA : ""}
     `, `
       <header class="m-hero"><div>
-        <div class="m-chips"><span class="m-mesa">${escaparHtml(nombreMesa)}</span>
+        <div class="m-chips"><span class="m-mesa">${nombreMesa === "Menú" ? "Menú" /* enlace general: se cambia según el tipo */ : escaparHtml(nombreMesa)}</span>
           <span class="m-abierto${datos.abierto ? "" : " no"}">${datos.abierto ? "Recibiendo pedidos" : "Solo menú"}</span></div>
         <h1>${escaparHtml(nombreNegocio)}</h1>
         <p>${datos.abierto ? "Elige, toca + y envía tu pedido desde aquí." : "Mira nuestro menú."}</p>
@@ -1253,16 +1678,41 @@ module.exports = function montarRestaurante(app, deps) {
           <option value="">Elige tu mesa</option>${datos.mesas.map((x) => `<option value="${escaparHtml(x)}">${escaparHtml(x)}</option>`).join("")}
         </select></label></div>` : ""}
         <div id="ordenes" aria-live="polite"></div>
+        <div class="r-caja m-escanear" id="escanear-caja" hidden><div><b>¿Ya lo tienes en la mano?</b><span class="r-suave">Escanea el código de barras y se agrega a tu pedido.</span></div><button type="button" class="r-btn" id="escanear">Escanear</button></div>
         <nav class="m-cats" id="categorias" aria-label="Categorías del menú" hidden></nav>
         <div id="vista-menu"></div>
         <div id="vista-carrito" hidden>
           <button type="button" class="r-btn claro" id="volver" style="margin-top:12px;">← Seguir viendo el menú</button>
           <h2 class="r-cat">Tu pedido</h2>
+          <div id="ruta"></div>
           <div id="lineas"></div>
           <div class="r-caja">
             <label><b>Tu nombre</b><input class="r-campo" id="nombre" maxlength="40" autocomplete="given-name" placeholder="Para llamarte cuando esté listo"></label>
             <p class="r-suave m-privacidad">Tu nombre y tus notas solo se usan para atender este pedido y se borran a los ${DIAS_DATOS_CLIENTE} días. <a href="/privacidad#pedidos" target="_blank" rel="noopener">Privacidad</a></p>
+            <fieldset class="m-propina" id="propinas" hidden><legend>Propina voluntaria para el equipo</legend>
+              <div class="m-propina-ops" id="propina-ops"></div>
+              <label id="propina-otra-caja" hidden>¿Cuánto quieres dejar?<input class="r-campo" id="propina-otra" inputmode="numeric" maxlength="9" placeholder="Ej: 5000" style="margin-bottom:0;"></label>
+            </fieldset>
+            <div id="factura-caja" class="m-factura" hidden>
+              <label class="m-factura-si"><input type="checkbox" id="factura-si" aria-controls="factura-datos"> <b>Quiero factura a mi nombre</b></label>
+              <div id="factura-datos" hidden>
+                <label>Tipo de documento<select class="r-campo" id="factura-tipo">${Object.entries(facturacion.TIPOS_DOCUMENTO).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+                <label>Número de documento<input class="r-campo" id="factura-documento" maxlength="20" autocomplete="off"></label>
+                <label>Nombre completo o empresa<input class="r-campo" id="factura-nombre" maxlength="100" autocomplete="name"></label>
+                <label>Correo para la factura<input class="r-campo" id="factura-correo" type="email" maxlength="120" autocomplete="email"></label>
+                <p class="r-suave">Estos datos los usa el negocio y su programa de facturación para hacer tu factura. Tapin los borra a los ${DIAS_DATOS_CLIENTE} días.</p>
+              </div>
+            </div>
+            ${datos.puntos ? `<div class="m-puntos" id="puntos-caja">
+              <p><b>Suma puntos con esta compra</b><br><span class="r-suave">${escaparHtml((datos.puntos.regla || "").replace(/^./, (x) => x.toUpperCase()))}.${datos.puntos.premios[0] ? ` Con ${datos.puntos.premios[0].puntos} puntos: ${escaparHtml(datos.puntos.premios[0].premio)}.` : ""} <a href="${escaparHtml(datos.enlacePuntos)}" target="_blank" rel="noopener">Ver premios y mis puntos</a></span></p>
+              <label>Tu celular (opcional)<input class="r-campo" id="puntos-cel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="Ej.: 300 123 4567"></label>
+              <label>Tu correo, para que te lleguen tus puntos (opcional)<input class="r-campo" id="puntos-correo" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="nombre@correo.com"></label>
+              <label class="m-puntos-acepto"><input type="checkbox" id="puntos-acepta"> <span>Acepto que este negocio guarde mi celular (y mi correo, si lo escribo) para darme puntos.</span></label>
+            </div>` : ""}
+            <div class="m-subtotal" id="fila-subtotal" hidden><span>Productos</span><span id="subtotal"></span></div>
+            <div class="m-subtotal" id="fila-propina" hidden><span>Propina</span><span id="propina-valor"></span></div>
             <div class="m-total"><span>Total</span><span id="total"></span></div>
+            <div id="dividir-carrito"></div>
           </div>
           <fieldset class="m-pagos" id="pagos"><legend>¿Cómo quieres pagar?</legend></fieldset>
           <p class="r-suave" id="aviso-cobro" aria-live="polite"></p>
@@ -1271,15 +1721,24 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
-      <script>(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
     `);
+  }
+
+  // Número corto que arranca en 1 cada día, en la hora local del negocio. Guarda rest.
+  function siguienteNumero(slug, rest) {
+    const dia = new Date().toLocaleDateString("en-CA", { timeZone: zonaDe(obtenerNegocio(slug)) });
+    if (!rest.contador || rest.contador.dia !== dia) rest.contador = { dia, n: 0 };
+    rest.contador.n += 1;
+    guardarRestaurante(slug, rest);
+    return rest.contador.n;
   }
 
   app.post("/mesa/:slug/:codigo/pedir", limitePorEnlace(20, 200), (req, res) => {
     const ctx = buscarMesa(req);
     if (!ctx) return res.status(404).json({ error: "Mesa no encontrada." });
     const { slug } = req.params;
-    const { negocio, rest, mesa } = ctx;
+    const { rest, mesa } = ctx;
     const body = req.body || {};
 
     const intento = texto(body.intento, 64);
@@ -1289,7 +1748,7 @@ module.exports = function montarRestaurante(app, deps) {
     // devolvemos el que ya existe en vez de cobrarlo y prepararlo dos veces.
     const comandas = leerComandas(slug);
     const repetida = comandas.ordenes.find((o) => o.intento === intento && o.mesaCodigo === mesa.codigo);
-    if (repetida) return res.json(comandaPublica(slug, rest, repetida));
+    if (repetida) return res.json(comandaPublica(slug, rest, repetida, comandas));
 
     if (!recibePedidos(ctx)) return res.status(409).json({ error: "En este momento no estamos recibiendo pedidos." });
 
@@ -1303,7 +1762,11 @@ module.exports = function montarRestaurante(app, deps) {
     if (body.pago === ENLACE && !rest.enlaceCobro) {
       return res.status(409).json({ error: "El enlace de pago no está disponible. Elige otra forma de pago.", recargar: true });
     }
-    if (![EN_LINEA, ENLACE, ...PAGOS].includes(body.pago)) return res.status(400).json({ error: "Elige cómo vas a pagar." });
+    // "Al final" solo si el restaurante cobra al final; si lo cambió, el celular se recarga.
+    if (body.pago === AL_FINAL && rest.cobro !== "despues") {
+      return res.status(409).json({ error: "Este restaurante cobra antes de preparar. Elige cómo vas a pagar.", recargar: true });
+    }
+    if (![EN_LINEA, ENLACE, AL_FINAL, ...PAGOS].includes(body.pago)) return res.status(400).json({ error: "Elige cómo vas a pagar." });
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 40) {
       return res.status(400).json({ error: "Tu pedido está vacío o es demasiado grande." });
     }
@@ -1319,41 +1782,266 @@ module.exports = function montarRestaurante(app, deps) {
       if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 20) {
         return res.status(400).json({ error: "Puedes pedir entre 1 y 20 unidades de cada producto." });
       }
-      items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140) });
+      items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140), ...(producto.codigo ? { codigo: producto.codigo } : {}) });
     }
-    const total = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+    const inv = inventario.paraPedido(slug, items);
+    const falta = inventario.noAlcanza(slug, inv);
+    if (falta) {
+      return res.status(409).json({ recargar: true, error: falta.quedan
+        ? `De ${falta.nombre} solo ${falta.quedan === 1 ? "queda 1" : "quedan " + falta.quedan}. Cambia la cantidad y vuelve a pedir.`
+        : `${falta.nombre} se acaba de agotar. Revisa tu pedido.` });
+    }
+    const subtotal = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+    // Propina voluntaria (Ley 1935 de 2018): el cliente elige; el monto lo
+    // calcula el servidor. Lo sugerido nunca pasa del 10%.
+    const propina = calcularPropina(rest, subtotal, body.propina);
+    if (propina === null) {
+      return res.status(409).json({ error: "Revisa la propina antes de pedir.", recargar: !propinaActiva(rest) });
+    }
+    const total = subtotal + propina;
     if (body.total !== total) {
       return res.status(409).json({ error: "Los precios cambiaron. Revisa el total antes de pedir.", recargar: true });
+    }
+    const conFactura = facturacion.activa(rest);
+    const clienteFactura = conFactura ? facturacion.leerCliente(body.factura) : undefined;
+    if (clienteFactura === null) return res.status(400).json({ error: "Revisa los datos para tu factura: documento, nombre y correo." });
+    // Puntos: solo si el negocio los tiene activos y el cliente aceptó guardar su celular.
+    let puntosCel = null, puntosCorreo = null;
+    if (puntos.activa(rest) && body.puntos && body.puntos.celular) {
+      puntosCel = puntos.celularValido(body.puntos.celular);
+      if (!puntosCel) return res.status(400).json({ error: "Revisa tu celular para los puntos: 10 dígitos, por ejemplo 300 123 4567." });
+      if (body.puntos.acepta !== true) return res.status(400).json({ error: "Para sumar puntos, marca que aceptas guardar tu celular." });
+      if (body.puntos.correo && String(body.puntos.correo).trim()) {
+        puntosCorreo = puntos.correoValido(body.puntos.correo);
+        if (!puntosCorreo) return res.status(400).json({ error: "Revisa tu correo para los puntos, o déjalo vacío." });
+      }
     }
     const nuevas = comandas.ordenes.filter((o) => o.mesaCodigo === mesa.codigo && o.mesa === nombreMesa && o.estado === "nuevo").length;
     if (nuevas >= MAX_NUEVAS_POR_MESA) {
       return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
     }
 
-    // Número corto que arranca en 1 cada día, en la hora local del negocio.
-    const dia = new Date().toLocaleDateString("en-CA", { timeZone: zonaDe(negocio) });
-    if (!rest.contador || rest.contador.dia !== dia) rest.contador = { dia, n: 0 };
-    rest.contador.n += 1;
-    guardarRestaurante(slug, rest);
-
     const orden = {
-      id: aleatorio(16), intento, numero: rest.contador.n,
+      id: aleatorio(16), intento, numero: siguienteNumero(slug, rest),
       mesaCodigo: mesa.codigo, mesa: nombreMesa, mesaElegida: !!ctx.general, nombre, pago: body.pago,
       items, total, estado: "nuevo", pagado: false,
+      ...(propina ? { subtotal, propina } : {}),
+      ...(conFactura ? { facturar: true } : {}),
+      ...(clienteFactura ? { clienteFactura } : {}),
+      ...(puntosCel ? { puntosCel } : {}), ...(puntosCorreo ? { puntosCorreo } : {}),
       entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
+      ...(inv ? { inv } : {}),
     };
     comandas.ordenes.push(orden);
     guardarComandas(slug, comandas);
-    res.status(201).json(comandaPublica(slug, rest, orden));
+    res.status(201).json(comandaPublica(slug, rest, orden, comandas));
   });
 
   app.get("/mesa/:slug/:codigo/orden/:id", (req, res) => {
     const ctx = buscarMesa(req);
-    const orden = ctx && leerComandas(req.params.slug).ordenes
-      .find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const orden = comandas && comandas.ordenes.find((o) => o.id === req.params.id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
-    revisarPendientes(req.params.slug, [orden]);
-    res.json(comandaPublica(req.params.slug, ctx.rest, orden));
+    const cu = orden.cuentaId && cuentasDe(comandas).find((x) => x.id === orden.cuentaId);
+    revisarPendientes(req.params.slug, [orden, ...(cu ? partesDeCuenta(comandas, cu) : [])]);
+    res.json(comandaPublica(req.params.slug, ctx.rest, orden, comandas));
+  });
+
+  // Arma la cuenta con los pedidos de este celular: un solo pago, partes iguales
+  // o "cada uno lo suyo". El celular dice qué y cómo; los montos salen del servidor.
+  app.post("/mesa/:slug/:codigo/cuenta", limitePorEnlace(20, 200), (req, res) => {
+    const ctx = buscarMesa(req);
+    if (!ctx || !ctx.rest.habilitado) return res.status(404).json({ error: "Mesa no encontrada." });
+    const { slug } = req.params;
+    const { rest } = ctx;
+    const body = req.body || {};
+    if (!cobraEnLinea(slug, rest)) return res.status(409).json({ error: "El pago en línea no está disponible. Paga con el mesero.", recargar: true });
+    const ids = Array.isArray(body.ordenes) ? [...new Set(body.ordenes.filter((x) => typeof x === "string"))] : [];
+    if (ids.length < 1 || ids.length > 30 || ids.length !== body.ordenes.length) return res.status(400).json({ error: "No hay pedidos para pagar." });
+    const intento = texto(body.intento, 64);
+    if (intento.length < 16) return res.status(400).json({ error: "Recarga la página e inténtalo de nuevo." });
+
+    const comandas = leerComandas(slug);
+    const ordenes = ids.map((id) => comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo));
+    if (ordenes.some((o) => !o)) return res.status(404).json({ error: "Uno de tus pedidos ya no está. Recarga la página.", recargar: true });
+    // Doble toque o mala señal: se devuelve la misma cuenta.
+    const misma = cuentasDe(comandas).find((cu) => cu.intento === intento && cu.mesaCodigo === ctx.mesa.codigo && cu.estado !== "anulada");
+    if (misma) return res.json({ cuenta: cuentaPublica(slug, rest, comandas, misma.id) });
+    // Si ya estaban en otra cuenta, se rehace, pero solo si esa no tiene dinero.
+    const previas = [...new Set(ordenes.map((o) => o.cuentaId).filter(Boolean))]
+      .map((id) => cuentasDe(comandas).find((cu) => cu.id === id)).filter(Boolean);
+    if (previas.some((cu) => cu.estado !== "abierta" || cuentaTocada(comandas, cu))) {
+      return res.status(409).json({ error: "Esta cuenta ya se está pagando. Revisa las partes." });
+    }
+    const libres = (o) => o.cuentaId ? previas.some((cu) => cu.id === o.cuentaId) : true;
+    if (ordenes.some((o) => !libres(o) || !cuentable(slug, rest, { ...o, cuentaId: undefined }))) {
+      return res.status(409).json({ error: "Uno de tus pedidos ya se pagó o tiene un pago en curso. Recarga la página.", recargar: true });
+    }
+
+    const yaNoHay = ordenes.map((o) => inventario.yaNoHay(slug, o)).find(Boolean);
+    if (yaNoHay) return res.status(409).json({ error: `Pasó mucho tiempo sin pagar y ya no alcanza: ${yaNoHay.nombre}. Haz un pedido nuevo.` });
+
+    // Propina voluntaria sobre lo consumido. Si algún pedido ya la tiene, no se pide otra.
+    const subtotal = ordenes.reduce((s, o) => s + o.total, 0);
+    const sinPropinas = ordenes.reduce((s, o) => s + o.total - (o.propina || 0), 0);
+    const yaTienePropina = ordenes.some((o) => o.propina);
+    const propina = yaTienePropina
+      ? (!body.propina || body.propina.tipo === "0" ? 0 : null)
+      : calcularPropina(rest, sinPropinas, body.propina);
+    if (propina === null) return res.status(409).json({ error: "Revisa la propina antes de pagar.", recargar: !propinaActiva(rest) });
+    const total = subtotal + propina;
+    if (body.total !== total) return res.status(409).json({ error: "La cuenta cambió. Revisa el total antes de pagar." });
+
+    // Cuánto paga cada parte, y qué productos lleva (si cada uno paga lo suyo).
+    let montos;
+    let detalle = [];
+    if (body.modo === "uno") {
+      montos = [total];
+    } else if (body.modo === "iguales") {
+      const n = body.n;
+      if (!Number.isInteger(n) || n < 2 || n > MAX_PARTES) return res.status(400).json({ error: `Divide entre 2 y ${MAX_PARTES} personas.` });
+      const r = repartir(total, n);
+      montos = [...Array(n - 1).fill(r.cada), r.ultimo];
+    } else if (body.modo === "productos") {
+      const asignadas = body.partes;
+      if (!Array.isArray(asignadas) || asignadas.length < 2 || asignadas.length > MAX_PARTES) {
+        return res.status(400).json({ error: `Divide entre 2 y ${MAX_PARTES} personas.` });
+      }
+      const usado = new Map();
+      const bases = [];
+      for (const lista of asignadas) {
+        if (!Array.isArray(lista) || lista.length < 1 || lista.length > 200) {
+          return res.status(400).json({ error: "Cada persona debe tener al menos un producto." });
+        }
+        let base = 0;
+        const suyos = new Map();
+        for (const x of lista) {
+          const o = x && ordenes.find((y) => y.id === x.o);
+          const it = o && Number.isInteger(x.i) && x.i >= 0 ? o.items[x.i] : null;
+          if (!it || !Number.isInteger(x.c) || x.c < 1 || x.c > it.cantidad) return res.status(400).json({ error: "Revisa quién pidió cada producto." });
+          const clave = `${o.id}:${x.i}`;
+          usado.set(clave, (usado.get(clave) || 0) + x.c);
+          base += it.precio * x.c;
+          suyos.set(it.nombre, (suyos.get(it.nombre) || 0) + x.c);
+        }
+        bases.push(base);
+        detalle.push([...suyos].map(([nombre, cantidad]) => ({ nombre, cantidad })));
+      }
+      // Cada producto pedido tiene que quedar con alguien, ni más ni menos.
+      const completos = ordenes.every((o) => o.items.every((it, i) => usado.get(`${o.id}:${i}`) === it.cantidad))
+        && [...usado.keys()].every((k) => ordenes.some((o) => k.startsWith(o.id + ":")));
+      if (!completos) return res.status(400).json({ error: "Falta asignar algún producto, o hay uno repetido." });
+      const sumaBases = bases.reduce((s, x) => s + x, 0);
+      if (sumaBases > total) return res.status(409).json({ error: "La cuenta cambió. Revisa el total antes de pagar." });
+      // Propinas (y cualquier diferencia) se reparten según lo que consumió cada uno.
+      const extra = proporcional(total - sumaBases, bases);
+      montos = bases.map((b, i) => b + extra[i]);
+    } else {
+      return res.status(400).json({ error: "Elige cómo van a pagar." });
+    }
+    if (montos.length > 1 && montos.some((m) => m < MIN_PARTE)) {
+      return res.status(409).json({ error: `Cada parte debe ser de al menos ${pesos(MIN_PARTE)}. Dividan entre menos personas.` });
+    }
+    if (montos.reduce((s, x) => s + x, 0) !== total) return res.status(500).json({ error: "No pudimos dividir la cuenta. Inténtalo otra vez." });
+
+    for (const cu of previas) anularCuenta(comandas, cu);
+    const ahora = new Date().toISOString();
+    const n = montos.length;
+    const cu = {
+      id: aleatorio(16), intento, mesaCodigo: ctx.mesa.codigo, mesa: ordenes[0].mesa,
+      numero: Math.min(...ordenes.map((o) => o.numero)), ordenes: ids, modo: body.modo,
+      subtotal, propina, total, estado: "abierta", creadaEl: ahora,
+    };
+    cuentasDe(comandas).push(cu);
+    montos.forEach((monto, i) => partesDe(comandas).push({
+      id: aleatorio(16), cuentaId: cu.id, k: i + 1, n,
+      // Así aparece en el sistema de pago del restaurante.
+      numero: n === 1 ? `${cu.numero} cuenta completa` : `${cu.numero} parte ${i + 1} de ${n}`,
+      nombre: "Cliente", mesaCodigo: cu.mesaCodigo, mesa: cu.mesa, total: monto, pago: EN_LINEA,
+      estado: "abierta", pagado: false, creadaEl: ahora, ...(detalle[i] ? { items: detalle[i] } : {}),
+    }));
+    for (const o of ordenes) o.cuentaId = cu.id;
+    guardarComandas(slug, comandas);
+    res.status(201).json({ cuenta: cuentaPublica(slug, rest, comandas, cu.id) });
+  });
+
+  // Deshace la división (por ejemplo, para dividir entre más personas). Solo si
+  // nadie ha pagado ni está pagando. Hace falta el código de la cuenta, que solo
+  // conoce el celular que la armó (los enlaces de las partes no lo llevan).
+  app.post("/mesa/:slug/:codigo/cuenta/:id/anular", limitePorEnlace(20, 200), (req, res) => {
+    const ctx = buscarMesa(req);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const cu = comandas && cuentasDe(comandas).find((x) => x.id === req.params.id && x.mesaCodigo === ctx.mesa.codigo);
+    if (!cu || cu.estado === "anulada") return res.status(404).json({ error: "Esa cuenta ya no está." });
+    if (cu.estado !== "abierta" || cuentaTocada(comandas, cu)) {
+      return res.status(409).json({ error: "Alguien ya pagó o está pagando una parte. Ya no se puede cambiar la división." });
+    }
+    anularCuenta(comandas, cu);
+    guardarComandas(req.params.slug, comandas);
+    res.json({ ok: true });
+  });
+
+  // La parte de un amigo: la abre en su celular con el enlace compartido (o
+  // tocando la placa de la mesa) y paga solo lo suyo.
+  function buscarParte(req) {
+    const ctx = buscarMesa(req);
+    const comandas = ctx && leerComandas(req.params.slug);
+    const parte = comandas && partesDe(comandas).find((p) => p.id === req.params.id && p.mesaCodigo === ctx.mesa.codigo);
+    const cu = parte && cuentasDe(comandas).find((x) => x.id === parte.cuentaId);
+    return parte && cu ? { ctx, comandas, parte, cu } : null;
+  }
+  function parteConCuenta(slug, d) {
+    const partes = partesDeCuenta(d.comandas, d.cu);
+    return {
+      ...parteParaCliente(slug, d.ctx.rest, d.parte),
+      anulada: d.parte.estado === "cancelado", mesa: d.cu.mesa,
+      cuenta: {
+        estado: d.cu.estado, total: d.cu.total, n: partes.length, pagadas: partes.filter((p) => p.pagado).length,
+        falta: partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      },
+    };
+  }
+  app.get("/mesa/:slug/:codigo/parte/:id/datos", (req, res) => {
+    const d = buscarParte(req);
+    if (!d) return res.status(404).json({ error: "Esta parte ya no está." });
+    revisarPendientes(req.params.slug, [d.parte]);
+    res.json(parteConCuenta(req.params.slug, d));
+  });
+  app.get("/mesa/:slug/:codigo/parte/:id", (req, res) => {
+    const d = buscarParte(req);
+    if (!d) return paginaMensaje(res, 404, "Esta parte ya no está", "Puede que cambiaran la división de la cuenta. Pide el enlace nuevo o paga con el mesero.");
+    const base = `/mesa/${encodeURIComponent(req.params.slug)}/${d.ctx.mesa.codigo}`;
+    const datos = {
+      base, negocio: d.ctx.negocio.nombre, sistema: SISTEMAS[sistemaActivo(req.params.slug, d.ctx.rest)] || "",
+      pruebaPago: (d.ctx.rest[sistemaActivo(req.params.slug, d.ctx.rest)] || {}).ambiente === "test",
+      parte: parteConCuenta(req.params.slug, d), datos: `${base}/parte/${encodeURIComponent(d.parte.id)}/datos`,
+      pagar: `${base}/orden/${encodeURIComponent(d.parte.id)}/pagar`, aviso: `${base}/aviso`,
+      general: !!d.ctx.general,
+    };
+    res.send(pagina(`Tu parte — ${d.ctx.negocio.nombre}`, `
+      .content{max-width:460px;padding:24px 16px 60px;}
+      .pt-monto{font-size:2.4rem;font-weight:800;margin:6px 0;font-variant-numeric:tabular-nums;}
+      .pt-barra{height:12px;border-radius:99px;background:var(--r-tenue);overflow:hidden;margin:10px 0 6px;}
+      .pt-barra span{display:block;height:100%;background:${MARCA.verde};border-radius:99px;transition:width .4s;}
+      .pt-estado{border-radius:12px;padding:12px 14px;font-weight:700;margin:12px 0;background:var(--r-tenue);}
+      .pt-estado.alerta{background:#fff3cd;color:#5c4400;}
+      .pt-pagar{display:flex;align-items:center;justify-content:center;min-height:56px;border-radius:16px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;font-size:1.05rem;text-decoration:none;margin-top:12px;}
+      .pt-items{margin:8px 0 0;padding-left:18px;}
+    `, `
+      <div class="content">
+        <p class="r-suave" style="margin:0;">${escaparHtml(d.ctx.negocio.nombre)} · ${escaparHtml(d.cu.mesa || "")}</p>
+        <h1 class="titulo-pagina" id="pt-titulo" style="margin:4px 0 0;">Tu parte de la cuenta</h1>
+        <div class="r-caja" style="margin-top:14px;">
+          <div class="pt-monto" id="pt-monto"></div>
+          <ul class="pt-items r-suave" id="pt-items" hidden></ul>
+          <div class="pt-barra" aria-hidden="true"><span id="pt-barra"></span></div>
+          <div class="r-suave" id="pt-avance" role="status"></div>
+          <div class="pt-estado" id="pt-estado" role="status"></div>
+          <div id="pt-acciones"></div>
+        </div>
+        <p class="r-suave" id="pt-nota"></p>
+      </div>
+      <script>(${clienteParte.toString()})(${jsonScript(datos)});</script>`));
   });
 
   // Mercado Pago y Bold: crea el cobro en la cuenta del restaurante, o sigue con
@@ -1363,7 +2051,7 @@ module.exports = function montarRestaurante(app, deps) {
     const leerTodo = () => {
       const ctx = buscarMesa(req);
       const comandas = ctx && leerComandas(slug);
-      const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+      const orden = comandas && cobrables(comandas).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
       return orden ? { ctx, comandas, orden, sistema: sistemaActivo(slug, ctx.rest) } : null;
     };
     const enCurso = () => paginaMensaje(res, 409, "Estamos revisando tu pago anterior", "No pagues de nuevo. Espera unos minutos o acércate a la caja.");
@@ -1397,7 +2085,7 @@ module.exports = function montarRestaurante(app, deps) {
     // PlacetoPay lleva una referencia más corta, por si limita su tamaño.
     const referencia = sistema === "placetopay" ? `t-${id.slice(0, 24)}-${numero}` : `tapinmenu-${id}-${numero}`;
     const vence = Date.now() + MINUTOS_PAGO * 60 * 1000;
-    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${base}/volver`, {
+    const creado = await crearCobro(sistema, con, d.orden, referencia, vence, `${req.protocol}://${req.get("host")}${volverA(base, d.orden)}`, {
       ip: String(req.ip || "").replace(/^::ffff:/, "").slice(0, 46) || "127.0.0.1",
       navegador: String(req.get("user-agent") || "navegador").slice(0, 255),
     });
@@ -1423,18 +2111,23 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(303, creado.url);
   }
 
+  // A dónde vuelve el cliente después de pagar: la parte vuelve a su propia página.
+  const volverA = (base, x) => (esParte(x) ? `${base}/parte/${encodeURIComponent(x.id)}` : `${base}/volver`);
+
   // Manda a la página de pago del sistema que usa el restaurante. El monto sale
-  // del pedido guardado, así que no se puede cambiar desde el celular.
+  // del pedido (o de la parte) guardado, así que no se puede cambiar desde el celular.
   app.get("/mesa/:slug/:codigo/orden/:id/pagar", limitePorEnlace(40, 400), (req, res, next) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
     const comandas = ctx && leerComandas(slug);
-    const orden = comandas && comandas.ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    const orden = comandas && cobrables(comandas).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
     const previo = ultimoIntento(orden);
     const previoExterno = !!(previo && !previo.estado && previo.sistema && previo.sistema !== "wompi");
     if (!previoExterno && !puedePagarEnLinea(slug, ctx.rest, orden)) return res.redirect(303, base);
+    const yaNoHay = inventario.yaNoHay(slug, orden);
+    if (yaNoHay) return paginaMensaje(res, 409, "Ya no alcanza", `Pasó mucho tiempo sin pagar y se vendió: ${yaNoHay.nombre}. No se cobró nada. Haz un pedido nuevo.`);
     if (previoExterno || sistemaActivo(slug, ctx.rest) !== "wompi") {
       return conTurno(`pagar:${slug}:${id}`, () => irAPagar(req, res, base)).catch(next);
     }
@@ -1460,7 +2153,7 @@ module.exports = function montarRestaurante(app, deps) {
     const datos = new URLSearchParams({
       "public-key": cred.publica, currency: "COP", "amount-in-cents": centavos, reference: intento.referencia,
       "signature:integrity": sha256(intento.referencia + centavos + "COP" + intento.vence + cred.integridad),
-      "redirect-url": `${req.protocol}://${req.get("host")}${base}/volver`,
+      "redirect-url": `${req.protocol}://${req.get("host")}${volverA(base, orden)}`,
       "expiration-time": intento.vence,
     });
     res.redirect(303, `https://checkout.wompi.co/p/?${datos}`);
@@ -1469,7 +2162,7 @@ module.exports = function montarRestaurante(app, deps) {
   app.get("/mesa/:slug/:codigo/orden/:id/ir-a-pagar", limitePorEnlace(40, 400), (req, res) => {
     const { slug, id } = req.params;
     const ctx = buscarMesa(req);
-    const orden = ctx && leerComandas(slug).ordenes.find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
+    const orden = ctx && cobrables(leerComandas(slug)).find((o) => o.id === id && o.mesaCodigo === ctx.mesa.codigo);
     if (!orden) return paginaMensaje(res, 404, "Pedido no encontrado", "Acércate a la caja.");
     const base = `/mesa/${encodeURIComponent(slug)}/${ctx.mesa.codigo}`;
     const i = ultimoIntento(orden);
@@ -1527,17 +2220,18 @@ module.exports = function montarRestaurante(app, deps) {
     if (aviso.event !== "transaction.updated" || ambiente !== cred.ambiente || !/^[\w-]{1,80}$/.test(tx.id)) return res.json({ ok: true });
     const comandas = leerComandas(slug);
     let intento;
-    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+    const orden = cobrables(comandas).find((o) => (intento = (o.intentosPago || [])
       .find((i) => i.referencia === tx.reference && i.ambiente === ambiente)));
     if (!orden) return res.json({ ok: true });
     if (tx.currency !== "COP" || tx.amount_in_cents !== orden.total * 100) {
       console.error(`[pagos] ${slug}: el monto o la moneda no coincide con el pedido ${orden.id}`);
       return res.json({ ok: true });
     }
-    // Una transacción solo puede pagar un pedido, aunque el aviso se repita.
-    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
+    // Una transacción solo puede pagar un pedido (o una parte), aunque el aviso se repita.
+    const deOtro = cobrables(comandas).some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === tx.id));
     if (!deOtro && aplicarTransaccion(orden, intento, tx)) {
       orden.actualizadaEl = new Date().toISOString();
+      trasCobro(comandas, orden);
       guardarComandas(slug, comandas);
     }
     res.json({ ok: true });
@@ -1567,7 +2261,7 @@ module.exports = function montarRestaurante(app, deps) {
     if (!estado || !/^[\w-]{1,70}$/.test(idTx)) return res.json({ ok: true });
     const comandas = leerComandas(slug);
     let intento;
-    const orden = comandas.ordenes.find((o) => (intento = (o.intentosPago || [])
+    const orden = cobrables(comandas).find((o) => (intento = (o.intentosPago || [])
       .find((i) => i.sistema === "redeban" && i.referencia === tx.dev_reference)));
     // Puede ser una venta del restaurante que no es de Tapin: se responde 200.
     if (!orden || String(aviso.user.id) !== orden.id || intento.ambiente !== con.ambiente
@@ -1577,9 +2271,10 @@ module.exports = function montarRestaurante(app, deps) {
       return res.json({ ok: true });
     }
     const t = { id: `redeban-${idTx}`, status: estado };
-    const deOtro = comandas.ordenes.some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === t.id));
+    const deOtro = cobrables(comandas).some((o) => o !== orden && (o.transacciones || []).some((x) => x.id === t.id));
     if (!deOtro && aplicarTransaccion(orden, intento, t)) {
       orden.actualizadaEl = new Date().toISOString();
+      trasCobro(comandas, orden);
       guardarComandas(slug, comandas);
     }
     res.json({ ok: true });
@@ -1971,6 +2666,7 @@ module.exports = function montarRestaurante(app, deps) {
           <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}<span class="r-perfil">${PERFILES[rol].nombre}</span></h1>
           <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
+          ${rol === "cocina" && inventario.activo(req.params.slug) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(`${datos.base}/caja${datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""}`)}">Vender en la caja</a>` : ""}
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
@@ -1984,11 +2680,15 @@ module.exports = function montarRestaurante(app, deps) {
   }
 
   function datosEquipo(req, res) {
-    const { ordenes, avisos } = leerComandas(req.params.slug);
-    revisarPendientes(req.params.slug, ordenes);
+    const comandas = leerComandas(req.params.slug);
+    const { ordenes, avisos } = comandas;
+    revisarPendientes(req.params.slug, cobrables(comandas));
     res.json({
-      ordenes: ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-        ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) })),
+      ordenes: [
+        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, puntosCel, puntosCorreo, puntosDados, puntosAbrio, ...o }) =>
+          ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })), cuenta: cuentaParaEquipo(comandas, o) })),
+        ...partesPorDevolver(comandas).map(({ mesaCodigo, ...p }) => p),
+      ],
       avisos: avisos.map(({ mesaCodigo, ...a }) => a),
     });
   }
@@ -2004,12 +2704,57 @@ module.exports = function montarRestaurante(app, deps) {
   });
   app.post("/cocina/:slug/orden/:id", exigirCocina, (req, res) => accionOrden(req, res));
 
+  // Una parte de una cuenta: el equipo la cobra en efectivo o datáfono, o anota
+  // que devolvió su dinero.
+  function accionParte(req, res, comandas, parte) {
+    const { slug } = req.params;
+    const { accion } = req.body || {};
+    const quien = (req.quien && req.quien.nombre) || "Equipo";
+    let hecho;
+    if (accion === "pagar") {
+      if (parte.estado === "cancelado") return res.status(409).json({ error: "Esa parte ya no está: cambiaron la división de la cuenta." });
+      if (parte.pagado) return res.json({ ok: true });
+      parte.pagado = true;
+      parte.pagadoCon = "";
+      delete parte.pagoAnulado;
+      hecho = "Cobró en el restaurante";
+    } else if (accion === "devuelto") {
+      if (!parte.devolver) return res.status(409).json({ error: "Esa parte no tiene pagos por devolver." });
+      parte.devuelto = (parte.devuelto || 0) + parte.devolver;
+      delete parte.devolver;
+      hecho = "Registró la devolución de";
+    } else {
+      return res.status(400).json({ error: "Acción no válida." });
+    }
+    parte.actualizadaEl = new Date().toISOString();
+    parte.historial = [...(parte.historial || []), { cuando: parte.actualizadaEl, quien, que: hecho }].slice(-20);
+    trasCobro(comandas, parte);
+    guardarComandas(slug, comandas);
+    const rest = leerRestaurante(slug);
+    anotar(rest, quien, `${hecho} la parte ${parte.k} de ${parte.n} de la cuenta #${parte.numero.split(" ")[0]} (${parte.mesa || "sin mesa"}, ${pesos(parte.total)})`);
+    guardarRestaurante(slug, rest);
+    res.json({ ok: true });
+  }
+
   function accionOrden(req, res) {
     const { slug, id } = req.params;
     const { accion, desde } = req.body || {};
     const comandas = leerComandas(slug);
     const orden = comandas.ordenes.find((o) => o.id === id);
-    if (!orden) return res.status(404).json({ error: "Pedido no encontrado." });
+    if (!orden) {
+      const parte = partesDe(comandas).find((p) => p.id === id);
+      if (parte) return accionParte(req, res, comandas, parte);
+      return res.status(404).json({ error: "Pedido no encontrado." });
+    }
+    // Pedido dentro de una cuenta por partes. Si nadie ha pagado, la cuenta se
+    // deshace y el pedido sigue como siempre. Si ya hay dinero, se cobran las partes.
+    const cuenta = orden.cuentaId && cuentasDe(comandas).find((cu) => cu.id === orden.cuentaId && cu.estado === "abierta");
+    if (cuenta && ["pagar", "sinpagar", "cancelar"].includes(accion)) {
+      if (!cuentaTocada(comandas, cuenta)) anularCuenta(comandas, cuenta);
+      else if (accion !== "cancelar") {
+        return res.status(409).json({ error: "Este pedido está en una cuenta por partes que ya empezaron a pagar. Cobra las partes que faltan." });
+      }
+    }
 
     if (accion === "pagar") {
       if (orden.estado === "cancelado") return res.status(409).json({ error: "Ese pedido fue cancelado." });
@@ -2103,7 +2848,7 @@ module.exports = function montarRestaurante(app, deps) {
       return res.status(402).send(pagina(fallo ? "Falta el pago" : "Tu prueba terminó", "", `
         <div class="content" style="max-width:480px;text-align:center;">
           <h1 class="titulo-pagina">${fallo ? "No pudimos cobrar tu mensualidad" : "Tus 30 días gratis terminaron"}</h1>
-          <p class="r-suave">${fallo ? "Tu tarjeta fue rechazada varias veces y tu menú quedó en pausa." : "Tu menú, tus mesas y tus pedidos siguen guardados."} ${fallo ? "No se borró nada. Pon otra tarjeta" : "Agrega tu tarjeta"} para seguir usando Tapin: $${PRECIO_MES.toLocaleString("es-CO")} al mes, sin permanencia.</p>
+          <p class="r-suave">${fallo ? "Tu tarjeta fue rechazada varias veces y tu menú quedó en pausa." : "Tu menú, tus mesas y tus pedidos siguen guardados."} ${fallo ? "No se borró nada. Pon otra tarjeta" : "Agrega tu tarjeta"} para seguir usando Tapin: $${precioMensualDe(slug, negocio).toLocaleString("es-CO")} al mes, sin permanencia.</p>
           <p style="margin-top:22px;"><a class="r-btn" href="${escaparHtml(paraPagar)}">${fallo ? "Cambiar mi tarjeta" : "Agregar tarjeta y seguir"}</a></p>
           <p class="r-suave" style="margin-top:16px;">¿Dudas? Escríbenos por <a href="https://wa.me/573003489609" target="_blank" rel="noopener">WhatsApp</a>.</p>
         </div>`));
@@ -2118,6 +2863,25 @@ module.exports = function montarRestaurante(app, deps) {
   const urlPanel = (req, sub = "") =>
     `/mi-panel/${encodeURIComponent(req.params.slug)}/restaurante${sub}?key=${encodeURIComponent(req.claveDueno)}`;
 
+  const panelFacturacion = facturacion.montar(app, {
+    leerRestaurante, guardarRestaurante, todosRestaurantes, leerComandas, guardarComandas, anotar,
+    exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, pesos,
+    nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+    correoDe: (slug) => (obtenerNegocio(slug) || {}).email || "",
+    enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
+  });
+  panelPuntos = puntos.montar(app, {
+    DATA_DIR, leerRestaurante, guardarRestaurante, anotar, exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina,
+    escaparHtml, pesos, limitarIntentos, logoSvg, nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+    enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
+  });
+  const panelInventario = modInventario.montar(app, inventario, {
+    leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
+    puntosActiva: puntos.activa, celularPuntos: puntos.celularValido, correoPuntos: puntos.correoValido, puntosDePedido: (slug, rest, o) => panelPuntos.dePedido(slug, rest, o),
+    exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
+    datosProducto, MAX_PRODUCTOS,
+    nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+  });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
     const rest = leerRestaurante(slug);
@@ -2147,13 +2911,14 @@ module.exports = function montarRestaurante(app, deps) {
       <label>Categoría<input class="r-campo" name="categoria" maxlength="40" required list="categorias" placeholder="Ej: Bebidas calientes" value="${e(p.categoria)}"></label>
       <label>Precio en COP<input class="r-campo" name="precio" data-precio inputmode="decimal" maxlength="14" autocomplete="off" required placeholder="Ej: 75.5 = $75.500" value="${e(p.precio)}"></label>
       <p class="r-suave" data-precio-ver role="status"></p>
-      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>`;
+      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>${facturacion.activa(rest) ? `
+      <label>Código en tu programa de facturación (opcional)<input class="r-campo" name="codigo" maxlength="40" autocomplete="off" value="${e(p.codigo || "")}"></label>` : ""}`;
     const opcion = (valor, actual, nombre) => `<option value="${valor}"${valor === actual ? " selected" : ""}>${nombre}</option>`;
 
     const categorias = [...new Set(rest.productos.map((p) => p.categoria))];
     const producto = (p) => `
       <details class="r-caja">
-        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible ? "" : " · <b>Agotado</b>"}</summary>
+        <summary><b>${e(p.nombre)}</b> · ${pesos(p.precio)}${p.foto ? " · 📷" : ""}${p.disponible && !inventario.agotado(slug, p) ? "" : " · <b>Agotado</b>"}</summary>
         <div class="p-foto">
           ${p.foto ? `<img class="p-foto-img" src="${e(urlFoto(slug, p))}" alt="Foto de ${e(p.nombre)}" width="96" height="96">` : `<div class="p-foto-img p-foto-vacia" aria-hidden="true">🍽️</div>`}
           <div>
@@ -2196,9 +2961,23 @@ module.exports = function montarRestaurante(app, deps) {
       </details>`;
     }).join("");
 
+    const misPlacas = placasDe(slug);
+    const placaDe = (mesa) => misPlacas.filter((p) => p.mesa === mesa);
+    const quitarPlaca = (p) => `<form method="POST" action="${url(`/placa/${p.codigo}/quitar`)}" style="display:inline;" data-confirmar="La placa ${e(p.codigo)} dejará de abrir esta mesa. ¿Desconectarla?">
+          <button type="submit" class="r-btn claro">Desconectar</button></form>`;
+    const conectarPlaca = rest.mesas.length ? `
+        <h3 class="p-sub">Conectar una placa</h3>
+        <form class="r-caja" method="POST" action="${url("/placa")}">
+          <p class="r-suave">Escanea tu placa Tapin con el celular: te muestra su código. Escríbelo aquí y elige dónde va. Si la cambias de lugar, solo la vuelves a conectar.</p>
+          <label>Código de la placa<input class="r-campo" name="codigo" maxlength="80" required autocomplete="off" autocapitalize="characters" placeholder="Ej: K7P2M9Q"></label>
+          <label>Va en<select class="r-campo" name="mesa" required>${rest.mesas.map((m) => `<option value="${e(m.codigo)}">${e(m.nombre)}</option>`).join("")}</select></label>
+          <button type="submit" class="r-btn">Conectar placa</button>
+        </form>
+        ${misPlacas.filter((p) => !rest.mesas.some((m) => m.codigo === p.mesa)).map((p) => `<div class="r-caja"><b>Placa ${e(p.codigo)}</b> <span class="r-suave">sin lugar: conéctala otra vez.</span> ${quitarPlaca(p)}</div>`).join("")}` : "";
     const mesas = rest.mesas.map((m) => `
       <details class="r-caja">
-        <summary><b>${e(m.nombre)}</b></summary>
+        <summary><b>${e(m.nombre)}</b>${placaDe(m.codigo).length ? ` <span class="m-cuenta">Con placa</span>` : ""}</summary>
+        ${placaDe(m.codigo).map((p) => `<p>Placa <b>${e(p.codigo)}</b> ${quitarPlaca(p)}</p>`).join("")}
         ${enlace(`${origen}/mesa/${s}/${m.codigo}`)}
         <form method="POST" action="${url(`/mesa/${m.codigo}/borrar`)}" data-confirmar="La tarjeta de esta mesa dejará de funcionar. ¿Borrarla?">
           <button type="submit" class="r-btn rojo">Borrar mesa</button>
@@ -2290,12 +3069,20 @@ module.exports = function montarRestaurante(app, deps) {
       [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
     ];
     const listo = pasos.every((p) => p[0]);
+    // Lo que no hace falta para vender, pero ayuda. Se muestra cuando ya se puede vender.
+    const invActivo = inventario.activo(slug);
+    const extras = [
+      [invActivo, "Activa el inventario: cada venta descuenta sola", "#inventario"],
+      [invActivo && !!inventario.ver(slug).ultimoConteo, "Haz tu primer conteo, una cosa a la vez", "#inventario"],
+      [puntos.activa(rest), "Activa los puntos para que tus clientes vuelvan", "#puntos"],
+      [facturacion.activa(rest), "Conecta tu programa de facturación electrónica", "#facturacion"],
+    ];
     // Fila de 4 cifras arriba de cada sección: el mismo tablero en todo el panel.
     const tablero = (cifras, etiqueta) => `
         <div class="v-cifras t-cifras" role="group" aria-label="${e(etiqueta)}">${cifras.map(([valor, texto, tono]) => `
           <div class="v-cifra${tono ? " " + tono : ""}"><b>${e(String(valor))}</b><span>${e(texto)}</span></div>`).join("")}
         </div>`;
-    const agotados = rest.productos.filter((p) => p.disponible === false).length;
+    const agotados = rest.productos.filter((p) => p.disponible === false || inventario.agotado(slug, p)).length;
     const conFoto = rest.productos.filter((p) => p.foto).length;
     const activoAhora = sistemaActivo(slug, rest);
     const contarRol = (r) => equipos.filter((d) => d.rol === r).length;
@@ -2325,7 +3112,7 @@ module.exports = function montarRestaurante(app, deps) {
     ], "Cifras del equipo");
     const seccionResumen = `
         <section class="p-seccion" id="resumen" data-seccion>
-        <h2>Resumen</h2>
+        <h2>Ventas</h2>
         <p class="r-suave">Así te va con los pedidos desde la mesa. Se actualiza cada vez que abres esta página.</p>
         ${n.enCurso || n.porCobrar ? `
         <a class="r-caja n-alerta" href="${rest.enlaceCocinaApagado ? "#cocina" : e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}"${rest.enlaceCocinaApagado ? "" : ` target="_blank" rel="noopener"`}>
@@ -2335,12 +3122,17 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="r-caja">
           <p><b>Para empezar a recibir pedidos</b></p>
           ${pasos.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
+        </div>` : !extras.every((p) => p[0]) ? `
+        <div class="r-caja">
+          <p><b>Para sacarle más a Tapin</b> <span class="r-suave">(opcional)</span></p>
+          ${extras.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
         </div>` : ""}
         <div class="n-tarjetas">
           <div class="r-caja n-tarjeta"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
           <div class="r-caja n-tarjeta"><span>Últimos 7 días</span><b>${pesos(n.ventas7)}</b><small>${n.pedidos7} ${n.pedidos7 === 1 ? "pedido" : "pedidos"}</small>${cambio(n.ventas7, n.ventasAnterior, "vs. semana anterior")}</div>
           <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>últimos 30 días</small></div>
           <div class="r-caja n-tarjeta"><span>Últimos 30 días</span><b>${pesos(n.ventas30)}</b><small>${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"}${n.cancelados30 ? ` · ${n.cancelados30} cancelados` : ""}</small></div>
+          ${n.propinas30 || propinaActiva(rest) ? `<div class="r-caja n-tarjeta"><span>Propinas (30 días)</span><b>${pesos(n.propinas30)}</b><small>${n.conPropina30} de ${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"} · no suman a ventas</small></div>` : ""}
         </div>
         ${!n.total ? `<div class="r-caja n-vacio"><p><b>Todavía no tienes pedidos.</b></p><p class="r-suave">Cuando tus clientes pidan desde la mesa, aquí verás tus ventas, lo que más se vende y tus horas con más movimiento.</p></div>` : `
         <div class="r-caja">
@@ -2416,6 +3208,18 @@ module.exports = function montarRestaurante(app, deps) {
       .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
+      .p-ajustes{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:16px;}
+      .content .p-ajustes a{display:flex;flex-direction:column;gap:3px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:16px 18px;text-decoration:none;color:var(--r-texto);transition:border-color .15s;}
+      .content .p-ajustes a:hover{border-color:#0d432b;transform:none;}
+      .p-ajustes b{font-size:1rem;}
+      .p-ajustes span{color:var(--r-suave);font-size:.86rem;}
+      .p-ajustes small{margin-top:8px;font-size:.78rem;font-weight:700;color:var(--r-suave);}
+      .p-ajustes small.p-ok{color:#146542;}
+      .p-ajustes small.p-aviso{color:#9a6a00;}
+      html.tapin-dark .p-ajustes small.p-ok{color:#8fd3ae;}
+      html.tapin-dark .p-ajustes small.p-aviso{color:#f2c86b;}
+      .content a.p-volver{display:inline-block;margin:0 0 10px;font-size:.88rem;font-weight:600;text-decoration:none;color:var(--r-suave);}
+      .content a.p-volver:hover{color:var(--r-texto);}
       .content .p-nav a[aria-current]{background:${MARCA.verdeOscuro};color:#fff;}
       .p-nav a[aria-current] small{color:#dcebe1;}
       html.tapin-dark .content .p-nav a[aria-current],html.tapin-dark .p-nav a[aria-current] small{color:#062e1e;}
@@ -2454,9 +3258,9 @@ module.exports = function montarRestaurante(app, deps) {
         .dashboard-main .content{padding:20px 14px 40px;}
         .dashboard-main .p-nav{display:flex;overflow-x:auto;gap:4px;position:sticky;top:0;z-index:20;scrollbar-width:none;}
         .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
-        .dashboard-main .p-nav a{flex:none;min-width:84px;min-height:50px;}
+        .dashboard-main .p-nav a{flex:1 1 0;min-width:0;min-height:50px;}
       }
-      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}
+      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}${panelPuntos.ESTILO}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
       .imp-fila{border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
@@ -2521,7 +3325,7 @@ module.exports = function montarRestaurante(app, deps) {
       .v-cifra b{display:block;font-size:1.5rem;line-height:1.15;font-variant-numeric:tabular-nums;}
       .v-cifra span{color:var(--r-suave);font-size:.8rem;}
       .v-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff5d9;border:1px solid ${MARCA.oro};border-radius:14px;padding:12px 14px;margin:0 0 14px;font-weight:700;color:#062e1e;}
-      .v-banner a{color:#062e1e;}
+      .v-banner a:not(.r-btn){color:#062e1e;}
       #v-alertas{display:grid;gap:8px;margin:0 0 14px;}
       #v-alertas:empty{display:none;}
       .v-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 16px;min-height:56px;cursor:pointer;background:${MARCA.verde};color:#fff;}
@@ -2614,12 +3418,29 @@ module.exports = function montarRestaurante(app, deps) {
         <nav class="p-nav" aria-label="Secciones del panel">
           <a href="#en-vivo"><b>En vivo</b><small>Mesas</small></a>
           <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
-          <a href="#atencion"><b>Atención</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
-          <a href="#mesas"><b>Mesas</b><small>${rest.mesas.length}</small></a>
-          <a href="#pagos"><b>Cobros</b><small>${1 + (cobraEnLinea(slug, rest) ? 1 : 0) + (enlaceCobro ? 1 : 0) + (cuentas.length ? 1 : 0)}</small></a>
-          <a href="#cocina"><b>Equipo</b><small>${(rest.dispositivos || []).length} equipos</small></a>
+          <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
+          <a href="#puntos"><b>Puntos</b><small>${panelPuntos.resumen(rest)}</small></a>
+          <a href="#ajustes"><b>Ajustes</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
         </nav>
+        <section class="p-seccion" id="ajustes" data-seccion>
+          <h2>Ajustes</h2>
+          <p class="r-suave">Lo que se configura una vez. En el día a día casi no necesitas entrar aquí.</p>
+          <h3 class="p-sub">Cómo atiendes y cobras</h3>
+          <div class="p-ajustes">
+            <a href="#atencion"><b>Atención</b><span>Abrir o cerrar, horario y propina</span><small class="${rest.activo ? "p-ok" : "p-aviso"}">${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
+            <a href="#mesas"><b>Mesas y QR</b><span>Tus mesas y los códigos para imprimir</span><small>${rest.mesas.length} ${rest.mesas.length === 1 ? "mesa" : "mesas"}</small></a>
+            <a href="#pagos"><b>Cobros</b><span>Cómo te pagan tus clientes</span><small>${cobraEnLinea(slug, rest) ? "Pago en línea activo" : "Solo pago en el local"}</small></a>
+            <a href="#facturacion"><b>Facturación</b><span>Conexión con tu programa de facturas</span><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
+            <a href="#cocina"><b>Equipo</b><span>Pantallas de cocina, meseros y caja</span><small>${(rest.dispositivos || []).length} ${(rest.dispositivos || []).length === 1 ? "equipo" : "equipos"}</small></a>
+          </div>
+          <h3 class="p-sub">Tu cuenta</h3>
+          <div class="p-ajustes">
+            <a href="/mi-panel/${s}/editar?key=${e(encodeURIComponent(req.claveDueno))}"><b>Datos del negocio</b><span>Nombre, dirección, correo y enlace de reseñas</span><small>${e(req.negocio.nombre)}</small></a>
+            <a href="/mi-panel/${s}/configuracion?key=${e(encodeURIComponent(req.claveDueno))}"><b>Cuenta y seguridad</b><span>Clave, acceso de solo lectura, reportes y pausa</span><small>Tu acceso</small></a>
+            <a href="/suscripcion/${s}?key=${e(encodeURIComponent(req.claveDueno))}"><b>Plan y pago</b><span>Tu plan de Tapin y la tarjeta</span><small>Suscripción</small></a>
+          </div>
+        </section>
         <section class="p-seccion" id="en-vivo" data-seccion>
           <div class="v-cabeza"><h2>Mesas en vivo</h2>
             <span id="v-act" class="r-suave" aria-live="polite">Cargando…</span>
@@ -2645,9 +3466,13 @@ ${seccionResumen}
           [rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado", "atención", rest.activo ? "t-bien" : rest.soloMenu ? "" : "t-aviso"],
           [rest.entrega === "mesa" ? "A la mesa" : "En la barra", "entrega"],
           [rest.cobro === "despues" ? "Al final" : "Antes", "momento del pago"],
+          [propinaActiva(rest) ? "Sí" : "No", "propina"],
           [general === "pedir" ? "Pedir" : general === "no" ? "Apagado" : "Ver menú", "QR general"],
         ], "Cómo atiendes")}
         <form class="r-caja" method="POST" action="${url("/config")}">
+          <label>Tipo de negocio<select class="r-campo" name="tipoLocal">
+            ${Object.entries(vocabulario.TIPOS).map(([k, t]) => opcion(k, vocabulario.tipoValido(rest.tipoLocal), escaparHtml(t.nombre))).join("")}</select></label>
+          <p class="r-suave">${escaparHtml("Cambia las palabras que ven tú, tu equipo y tus clientes. Por ejemplo, en un hotel \"mesa\" pasa a ser \"habitación\"; en una tienda, \"caja\", y \"menú\" pasa a ser \"catálogo\". Tus productos no cambian.")}</p>
           <label>¿Qué puede hacer el cliente?<select class="r-campo" name="activo">
             ${opcion("no", modo, "Nada todavía (cerrado)")}${opcion("menu", modo, "Solo ver el menú")}${opcion("si", modo, "Ver el menú y pedir desde la mesa")}</select></label>
           <p class="r-suave">La entrega y el momento del pago solo se usan si el cliente puede pedir.</p>
@@ -2656,8 +3481,12 @@ ${seccionResumen}
             <option value="USD" disabled>USD: dólar (próximamente)</option></select></label>
           <label>Cuando el pedido está listo<select class="r-campo" name="entrega">
             ${opcion("recoger", rest.entrega, "El cliente lo recoge en la barra")}${opcion("mesa", rest.entrega, "Se lo llevamos a la mesa")}</select></label>
-          <label>El cliente paga<select class="r-campo" name="cobro">
-            ${opcion("antes", rest.cobro, "Antes de prepararlo")}${opcion("despues", rest.cobro, "Al final")}</select></label>
+          <label>¿Cuándo paga el cliente?<select class="r-campo" name="cobro">
+            ${opcion("despues", rest.cobro, "Al final, como en un restaurante normal")}${opcion("antes", rest.cobro, "Antes de preparar el pedido (comidas rápidas)")}</select></label>
+          <p class="r-suave"><b>Al final:</b> el cliente pide sin pagar, puede pedir varias veces y, al terminar, paga la cuenta desde su celular: toda junta o dividida, y cada persona paga su parte desde su propio celular. También puede pagarle al mesero. <b>Antes:</b> la cocina empieza cuando el pedido está pagado.</p>
+          <label>Propina voluntaria<select class="r-campo" name="propina">
+            ${opcion("no", propinaActiva(rest) ? "si" : "no", "No preguntar")}${opcion("si", propinaActiva(rest) ? "si" : "no", "Ofrecer propina: sin propina, 5%, 10% u otro valor")}</select></label>
+          <p class="r-suave">La propina es voluntaria: el cliente la elige al pedir y siempre puede dejarla en cero. Por ley lo sugerido no pasa del 10%. Se suma al pago, pero no cuenta como venta: la ves aparte en "Ventas".</p>
           <button type="submit" class="r-btn">Guardar</button>
         </form>
 
@@ -2712,6 +3541,9 @@ ${seccionResumen}
 
         </section>
 
+        ${panelInventario.seccion({ slug, rest, url, fecha, tablero })}
+        ${panelPuntos.seccion({ slug, rest, url, fecha, tablero })}
+
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
         <p class="r-suave">Cada enlace identifica su mesa. Puedes usarlo en un QR o en una tarjeta NFC. También sirve para un punto como "Barra".</p>
@@ -2721,6 +3553,7 @@ ${seccionResumen}
           <label>Nombre<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Mesa 1"></label>
           <button type="submit" class="r-btn">Agregar mesa</button>
         </form>
+        ${conectarPlaca}
 
         <h3 class="p-sub">¿Ya tienes un QR?</h3>
         <div class="r-caja">
@@ -2914,6 +3747,8 @@ ${seccionResumen}
 
         </section>
 
+        ${panelFacturacion.seccion({ slug, rest, url, fecha, tablero })}
+
         <section class="p-seccion" id="cocina" data-seccion>
         <h2>Cocina y equipo</h2>
         <p class="r-suave">Cada persona de tu equipo usa su propio celular o tablet, y ve solo lo que necesita. Nadie entra sin que tú o tu encargado lo activen.</p>
@@ -2974,10 +3809,10 @@ ${seccionResumen}
         </section>
       </div>
       ${htmlSidebarNegocio ? `</main></div>` : ""}
-      <script>${leerPrecioCOP.toString()}
+      <script>${DATO}${leerPrecioCOP.toString()}
 ${leerMenuPegado.toString()}
 ${lectorLocal.textoDePaginaPdf.toString()}
-${lectorLocal.prepararTextoLeido.toString()}
+${lectorLocal.prepararTextoLeido.toString()}${DATO}
 (${clientePanel.toString()})(${jsonScript({
         guardar: urlPanel(req, "/importar"), leer: urlPanel(req, "/leer-menu"), leerEnlace: urlPanel(req, "/leer-enlace"),
         ia: lectorMenu.disponible(), local: "/lector-local/", leePdf: lectorLocal.leePdf, leeFotos: lectorLocal.leeFotos,
@@ -3306,6 +4141,8 @@ ${lectorLocal.prepararTextoLeido.toString()}
     rest.soloMenu = completo && req.body.activo === "menu";
     rest.entrega = req.body.entrega === "mesa" ? "mesa" : "recoger";
     rest.cobro = req.body.cobro === "despues" ? "despues" : "antes";
+    rest.propina = req.body.propina === "si" ? "si" : "no";
+    if (req.body.tipoLocal) rest.tipoLocal = vocabulario.tipoValido(req.body.tipoLocal);
     guardarRestaurante(req.params.slug, rest);
     res.redirect(303, urlPanel(req) + (quiereActivar && !completo ? "&error=vacio" : "") + "#atencion");
   });
@@ -3318,6 +4155,8 @@ ${lectorLocal.prepararTextoLeido.toString()}
       categoria: texto(p.categoria, 40),
       descripcion: texto(p.descripcion, 200),
       precio: leerPrecioCOP(p.precio),
+      // Opcional: el mismo código que tiene en el programa de facturación.
+      ...(typeof p.codigo === "string" ? { codigo: texto(p.codigo, 40) } : {}),
     };
     return datos.nombre && datos.categoria && datos.precio !== null ? datos : null;
   }
@@ -3466,7 +4305,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       // base sin la clave: también se usa para guardar el carrito en el navegador.
       demo: true, vistaPrevia: true, base: `/vista-previa/${encodeURIComponent(req.params.slug)}`, calificar: urlPanel(req, "") + "#menu",
       revisado: urlPanel(req, "/menu-revisado"), porRevisar: !!rest.menuPorRevisar, volver: urlPanel(req, "") + "#menu",
-      abierto: true, ...opcionesDePago(req.params.slug, rest),
+      abierto: true, ...opcionesDePago(req.params.slug, rest), escanear: vocabulario.tipoValido(rest.tipoLocal) === "tienda",
       productos: paraCliente(req.params.slug, rest), fotosCategoria: fotosDeCategorias(req.params.slug, rest),
     }));
   });
@@ -3600,6 +4439,47 @@ ${lectorLocal.prepararTextoLeido.toString()}
     const rest = leerRestaurante(req.params.slug);
     rest.mesas = rest.mesas.filter((m) => m.codigo !== req.params.codigo);
     guardarRestaurante(req.params.slug, rest);
+    // Sus placas siguen siendo del negocio, pero sin lugar hasta reconectarlas.
+    const placas = leerPlacas();
+    let cambio = false;
+    for (const p of Object.values(placas)) if (p.slug === req.params.slug && p.mesa === req.params.codigo) { delete p.mesa; cambio = true; }
+    if (cambio) guardarPlacas(placas);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/placa`, exigirDueno, limitarIntentos(30, 15), (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const codigo = codigoDePlaca((req.body || {}).codigo);
+    const mesa = rest.mesas.find((m) => m.codigo === String((req.body || {}).mesa || ""));
+    const placas = leerPlacas();
+    const placa = codigo && placas[codigo];
+    if (!placa) return paginaMensaje(res, 400, "Ese código no existe", "Escanea la placa con el celular y copia el código que aparece, sin espacios.");
+    if (placa.slug && placa.slug !== slug) return paginaMensaje(res, 400, "Esa placa es de otro negocio", "Si la compraste usada, escríbenos para liberarla.");
+    if (!mesa) return paginaMensaje(res, 400, "Elige dónde va", "Vuelve al panel y elige la mesa de la placa.");
+    placa.slug = slug;
+    placa.mesa = mesa.codigo;
+    placa.conectada = ahoraIso();
+    guardarPlacas(placas);
+    anotar(rest, quienPanel(req), `Conectó la placa ${codigo} a ${mesa.nombre}`);
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/placa/:codigo/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const placas = leerPlacas();
+    const codigo = codigoDePlaca(req.params.codigo);
+    const placa = codigo && placas[codigo];
+    if (placa && placa.slug === slug) {
+      delete placa.slug;
+      delete placa.mesa;
+      delete placa.conectada;
+      guardarPlacas(placas);
+      const rest = leerRestaurante(slug);
+      anotar(rest, quienPanel(req), `Desconectó la placa ${codigo}`);
+      guardarRestaurante(slug, rest);
+    }
     res.redirect(303, urlPanel(req) + "#mesas");
   });
 
@@ -3677,15 +4557,16 @@ ${lectorLocal.prepararTextoLeido.toString()}
     const comandas = leerComandas(slug);
     const ordenes = comandas.ordenes || [];
     const avisos = comandas.avisos || [];
-    revisarPendientes(slug, ordenes);
+    revisarPendientes(slug, cobrables(comandas));
     const ahora = Date.now();
     const mesas = rest.mesas || [];
     const codigoDe = (x) => {
       const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
       return m ? m.codigo : null;
     };
-    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, ...o }) =>
-      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })) });
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, puntosCel, puntosCorreo, puntosDados, puntosAbrio, ...o }) =>
+      ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })),
+        cuenta: cuentaParaEquipo(comandas, { ...o, id: o.id }) });
     const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
     const porCobrarDe = (os) => os.filter((o) => !o.pagado && !o.pagoPrueba && o.estado !== "cancelado").reduce((s, o) => s + o.total, 0);
     const mas = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b);
@@ -3727,6 +4608,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
       const marcas = [];
       if (vivas.some((o) => o.cobro === "antes" && !o.pagado && !o.pagoPrueba)) marcas.push("Sin pagar");
       if (vivas.some((o) => estadoPago(o) === "iniciado")) marcas.push("Revisa el pago");
+      if (vivas.some((o) => o.cuentaId && !o.pagado)) marcas.push("Pagando por partes");
       if (os.some((o) => o.devolver)) marcas.push("Devolver dinero");
       return {
         codigo: m.codigo, nombre: m.nombre, estado, desde,
@@ -3752,7 +4634,7 @@ ${lectorLocal.prepararTextoLeido.toString()}
     const alertas = [];
     for (const t of tarjetas) for (const a of t.avisos) alertas.push({ tipo: a.tipo, mesa: t.nombre, codigo: t.codigo, desde: a.creadoEl, avisoId: a.id });
     for (const a of avisosSinMesa) alertas.push({ tipo: a.tipo, mesa: a.mesa || "Sin mesa", codigo: null, desde: a.creadoEl, avisoId: a.id });
-    for (const o of abiertas.filter((x) => x.devolver)) {
+    for (const o of [...abiertas.filter((x) => x.devolver), ...partesPorDevolver(comandas)]) {
       alertas.push({ tipo: "devolver", mesa: o.mesa || "Sin mesa", codigo: codigoDe(o), desde: o.actualizadaEl || o.creadaEl, ordenId: o.id, monto: o.devolver, numero: o.numero, nombre: o.nombre });
     }
     alertas.sort((a, b) => Date.parse(a.desde) - Date.parse(b.desde));
@@ -3800,13 +4682,19 @@ ${lectorLocal.prepararTextoLeido.toString()}
     todasLasComandas() {
       return Object.fromEntries([...negociosConComandas].map((slug) => [slug, copia(comandasDe(slug) || {})]));
     },
+    todosLosInventarios: () => inventario.todos(),
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
     },
+    // Un texto con las palabras de su tipo de negocio ("Menú" → "Catálogo" en una tienda).
+    palabras(slug, texto) {
+      try { return vocabulario.cambiarTexto(texto, leerRestaurante(slug).tipoLocal); } catch { return texto; }
+    },
     // Restaurante que se registró solo: queda activado con N días gratis.
-    iniciarPrueba(slug, dias) {
+    iniciarPrueba(slug, dias, tipoLocal) {
       const rest = leerRestaurante(slug);
       rest.habilitado = true;
+      rest.tipoLocal = vocabulario.tipoValido(tipoLocal);
       rest.pruebaHasta = new Date(Date.now() + dias * 24 * 60 * 60 * 1000).toISOString();
       guardarRestaurante(slug, rest);
       return rest.pruebaHasta;
@@ -3849,31 +4737,113 @@ function clienteMesa(D) {
     try { return JSON.parse(localStorage.getItem(D.base + k)) || defecto; } catch (_) { return defecto; }
   };
   const guardar = (k, v) => { try { localStorage.setItem(D.base + k, JSON.stringify(v)); } catch (_) {} };
+  const aleatorioHex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  // "Al final" (como en un restaurante normal): se pide sin pagar y, al terminar,
+  // se paga la cuenta desde aquí: toda junta, por partes o con el mesero.
+  const alFinal = D.cobro === "despues" && !!D.alFinal;
+  const propinaAlPedir = D.propina && !alFinal; // al final, la propina va en la cuenta
+  const pagaEnLinea = (D.pagos || []).includes(D.enLinea);
+  // Mismas cuentas que el servidor (que es el que manda): partes de $100 y lo que
+  // sobra del redondeo para el último.
+  function repartir(monto, n) {
+    const cada = Math.ceil(monto / n / 100) * 100;
+    const ultimo = monto - cada * (n - 1);
+    if (ultimo <= 0) return { cada: Math.floor(monto / n), ultimo: monto - Math.floor(monto / n) * (n - 1) };
+    return { cada, ultimo };
+  }
+  function proporcional(extra, pesosLista) {
+    const suma = pesosLista.reduce((s, x) => s + x, 0);
+    if (!extra || !suma) return pesosLista.map(() => 0);
+    const partes = pesosLista.map((x) => Math.floor((extra * x) / suma));
+    partes[partes.length - 1] += extra - partes.reduce((s, x) => s + x, 0);
+    return partes;
+  }
+  function montoPropina(elegida, base) {
+    if (!D.propina || elegida.tipo === "0") return 0;
+    if (elegida.tipo === "otro") return Math.min(elegida.valor, base);
+    return Math.round((base * Number(elegida.tipo)) / 100);
+  }
 
   // En la demo, "red" responde como el servidor, pero todo queda en la página.
   const simuladas = {};
+  const cuentasDemo = {};
   async function redDemo(url, opciones) {
     const responder = (status, cuerpo) =>
       ({ ok: status < 400, status, headers: { get: () => "application/json" }, json: async () => cuerpo });
+    const resumenDemo = (cu) => {
+      const pagadas = cu.partes.filter((p) => p.pagado);
+      return {
+        ...cu, n: cu.partes.length, pagadas: pagadas.length, cambiable: !pagadas.length,
+        estado: pagadas.length === cu.partes.length ? "pagada" : "abierta",
+        falta: cu.partes.filter((p) => !p.pagado).reduce((s, p) => s + p.total, 0),
+      };
+    };
     if (url.endsWith("/aviso")) return responder(200, { ok: true });
     if (url.endsWith("/pedir")) {
       const pedido = JSON.parse(opciones.body);
       const id = "demo" + Date.now();
+      const items = pedido.items.map((i) => {
+        const p = D.productos.find((x) => x.id === i.id);
+        return { nombre: p.nombre, cantidad: i.cantidad, precio: p.precio };
+      });
+      const enLinea = pedido.pago === D.enLinea;
       simuladas[id] = {
         inicio: Date.now(),
         orden: {
-          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total,
-          pagado: pedido.pago === D.enLinea, enLinea: pedido.pago === D.enLinea, pagoEstado: "", pagable: false,
-          entrega: D.entrega, cobro: D.cobro,
-          items: pedido.items.map((i) => ({ nombre: D.productos.find((p) => p.id === i.id).nombre, cantidad: i.cantidad })),
+          id, numero: Object.keys(simuladas).length + 1, pago: pedido.pago, total: pedido.total, propina: pedido.total - items.reduce((s, i) => s + i.precio * i.cantidad, 0),
+          pagado: enLinea, enLinea, pagoEstado: "", pagable: false, cuentable: !enLinea && pedido.pago === D.alFinal,
+          entrega: D.entrega, cobro: D.cobro, items,
         },
       };
       return responder(201, { ...simuladas[id].orden, estado: "nuevo" });
     }
+    if (url.endsWith("/cuenta")) {
+      const pedido = JSON.parse(opciones.body);
+      const ordenes = pedido.ordenes.map((id) => simuladas[id].orden);
+      const base = ordenes.reduce((s, o) => s + o.total, 0);
+      const propina = montoPropina(pedido.propina, base);
+      const total = base + propina;
+      let montos = [total];
+      let detalle = [];
+      if (pedido.modo === "iguales") {
+        const r = repartir(total, pedido.n);
+        montos = [...Array(pedido.n - 1).fill(r.cada), r.ultimo];
+      } else if (pedido.modo === "productos") {
+        const bases = pedido.partes.map((lista) => lista.reduce((s, x) => s + simuladas[x.o].orden.items[x.i].precio * x.c, 0));
+        detalle = pedido.partes.map((lista) => lista.map((x) => ({ nombre: simuladas[x.o].orden.items[x.i].nombre, cantidad: x.c })));
+        const extra = proporcional(total - bases.reduce((s, x) => s + x, 0), bases);
+        montos = bases.map((b, i) => b + extra[i]);
+      }
+      const id = "cuenta" + Date.now();
+      cuentasDemo[id] = {
+        id, subtotal: base, propina, total,
+        partes: montos.map((m, i) => ({ id: id + "-" + (i + 1), k: i + 1, n: montos.length, total: m, pagado: false, pagable: true, pagoEstado: "", items: detalle[i] || null })),
+      };
+      for (const o of ordenes) o.cuentaId = id;
+      return responder(201, { cuenta: resumenDemo(cuentasDemo[id]) });
+    }
+    if (url.endsWith("/anular")) {
+      const id = url.split("/").slice(-2)[0];
+      for (const s of Object.values(simuladas)) if (s.orden.cuentaId === id) delete s.orden.cuentaId;
+      delete cuentasDemo[id];
+      return responder(200, { ok: true });
+    }
+    if (url.includes("/pagar-demo/")) { // "pagar" una parte en la demo: no se cobra nada
+      const id = url.split("/").pop();
+      for (const cu of Object.values(cuentasDemo)) for (const p of cu.partes) if (p.id === id) { p.pagado = true; p.pagable = false; }
+      return responder(200, { ok: true });
+    }
     const s = simuladas[url.split("/").pop()];
     if (!s) return responder(404, {});
     const paso = Math.min(3, Math.floor((Date.now() - s.inicio) / 6000));
-    return responder(200, { ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado: s.orden.pagado || paso > 0 });
+    const cu = s.orden.cuentaId && cuentasDemo[s.orden.cuentaId];
+    const cuenta = cu ? resumenDemo(cu) : null;
+    const pagado = s.orden.pagado || (cuenta ? cuenta.estado === "pagada" : !alFinal && paso > 0);
+    return responder(200, {
+      ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado,
+      cuentable: !pagado && !cu && s.orden.pago === D.alFinal, cuenta,
+    });
   }
   const red = D.demo ? redDemo : (url, opciones) => fetch(url, opciones);
 
@@ -3885,7 +4855,7 @@ function clienteMesa(D) {
   let enCarrito = false;
   let enviando = false;
   // No se recuerda entre visitas: la próxima vez puede estar en otra mesa.
-  const pagoElegido = () => (document.querySelector("input[name=pago]:checked") || {}).value;
+  const pagoElegido = () => (alFinal ? D.alFinal : (document.querySelector("input[name=pago]:checked") || {}).value);
   const mesaElegida = () => (D.mesas ? $("mesa-elegida").value : "");
   function faltaMesa() {
     if (!D.mesas || mesaElegida()) return false;
@@ -3895,8 +4865,95 @@ function clienteMesa(D) {
     return true;
   }
 
+  // Con inventario, nadie puede agregar más de lo que queda.
+  const tope = (p) => Math.min(20, p && p.quedan != null ? p.quedan : 20);
+  for (const p of D.productos) if (carrito[p.id] && carrito[p.id].cantidad > tope(p)) carrito[p.id].cantidad = tope(p);
   const lineas = () => D.productos.filter((p) => p.disponible && carrito[p.id]).map((p) => ({ p, ...carrito[p.id] }));
-  const total = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
+  const subtotal = () => lineas().reduce((s, l) => s + l.p.precio * l.cantidad, 0);
+  // Propina voluntaria: el servidor vuelve a calcularla, aquí solo se muestra.
+  let propinaElegida = { tipo: "0", valor: 0 };
+  const propinaMonto = () => (propinaAlPedir ? montoPropina(propinaElegida, subtotal()) : 0);
+  const total = () => subtotal() + propinaMonto();
+  // Factura a nombre del cliente: no se recuerda en el celular.
+  const quiereFactura = () => !!D.factura && $("factura-si").checked;
+  if (D.factura) {
+    $("factura-caja").hidden = false;
+    $("factura-si").onchange = () => {
+      $("factura-datos").hidden = !$("factura-si").checked;
+      carritoCambio();
+      pintar();
+    };
+    for (const id of ["tipo", "documento", "nombre", "correo"]) $("factura-" + id).onchange = () => { carritoCambio(); pintar(); };
+  }
+  function faltaFactura() {
+    if (!quiereFactura()) return false;
+    const mal = (id, mensaje) => { error(mensaje); $("factura-" + id).focus(); return true; };
+    if (!/^[A-Za-z0-9-]{4,20}$/.test($("factura-documento").value.replace(/[.\s]/g, ""))) return mal("documento", "Revisa el número de documento para la factura.");
+    if ($("factura-nombre").value.trim().length < 3) return mal("nombre", "Escribe el nombre para la factura.");
+    if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/.test($("factura-correo").value.trim())) return mal("correo", "Revisa el correo para la factura.");
+    return false;
+  }
+  function armarPropinas() {
+    if (!propinaAlPedir) return;
+    $("propinas").hidden = false;
+    const ops = [["0", "Sin propina"], ...(D.propinas || []).map((p) => [String(p), p + "%"]), ["otro", "Otro valor"]];
+    for (const [valor, nombre] of ops) {
+      const label = crear("label", "m-pago");
+      const r = crear("input");
+      r.type = "radio";
+      r.name = "propina";
+      r.value = valor;
+      r.checked = valor === propinaElegida.tipo;
+      r.onchange = () => {
+        propinaElegida = { tipo: valor, valor: propinaElegida.valor };
+        $("propina-otra-caja").hidden = valor !== "otro";
+        if (valor === "otro") $("propina-otra").focus();
+        carritoCambio();
+        pintar();
+      };
+      const texto = crear("span");
+      texto.append(crear("b", "", nombre), crear("span", "", ""));
+      texto.lastChild.dataset.propinaMonto = valor;
+      label.append(r, texto);
+      $("propina-ops").append(label);
+    }
+    $("propina-otra").oninput = () => {
+      const limpio = $("propina-otra").value.replace(/\D/g, "").slice(0, 9);
+      $("propina-otra").value = limpio;
+      propinaElegida = { tipo: "otro", valor: Number(limpio) || 0 };
+      carritoCambio();
+      pintar();
+    };
+  }
+  // "Dividir la cuenta" (calculadora): cuánto pone cada uno, redondeado a $100
+  // (el último paga lo que falta, para que la suma dé exacto).
+  const personas = { n: 2 };
+  function divisor(monto, titulo) {
+    const caja = crear("details", "m-dividir");
+    if (personas.abierto) caja.open = true;
+    caja.ontoggle = () => { personas.abierto = caja.open; };
+    caja.append(crear("summary", "", "👥 " + titulo));
+    const res = crear("div", "m-dividir-res");
+    const fila = crear("div", "r-cant con");
+    const cuenta = crear("b", "", "");
+    const pintarRes = () => {
+      cuenta.textContent = personas.n + " personas";
+      const r = repartir(monto, personas.n);
+      res.textContent = r.cada === r.ultimo ? "Cada uno pone " + pesos(r.cada)
+        : (personas.n - 1) + (personas.n - 1 === 1 ? " pone " : " ponen ") + pesos(r.cada) + " y 1 pone " + pesos(r.ultimo);
+    };
+    const boton = (signo, delta, etiqueta) => {
+      const b = crear("button", delta > 0 ? "r-btn" : "r-btn claro", signo);
+      b.type = "button";
+      b.setAttribute("aria-label", etiqueta);
+      b.onclick = () => { personas.n = Math.max(2, Math.min(20, personas.n + delta)); pintarRes(); };
+      return b;
+    };
+    fila.append(boton("−", -1, "Una persona menos"), cuenta, boton("+", 1, "Una persona más"));
+    pintarRes();
+    caja.append(fila, res, crear("div", "r-suave", "¿Prefieren que cada uno pague lo suyo? Cada persona puede escanear la placa y hacer su propio pedido desde su celular."));
+    return caja;
+  }
   const error = (msg) => {
     $("error").textContent = msg || "";
     $("error").hidden = !msg;
@@ -3912,7 +4969,7 @@ function clienteMesa(D) {
   function cambiar(id, delta) {
     if (enviando) return;
     const actual = carrito[id] || { cantidad: 0, nota: "" };
-    const cantidad = Math.min(20, actual.cantidad + delta);
+    const cantidad = Math.min(tope(D.productos.find((p) => p.id === id)), actual.cantidad + delta);
     if (cantidad < 1) delete carrito[id];
     else carrito[id] = { cantidad, nota: actual.nota };
     carritoCambio();
@@ -3929,7 +4986,7 @@ function clienteMesa(D) {
       const b = crear("button", delta > 0 ? "r-btn" : "r-btn claro", signo);
       b.type = "button";
       b.setAttribute("aria-label", etiqueta + " " + p.nombre);
-      b.disabled = enviando;
+      b.disabled = enviando || (delta > 0 && cantidad >= tope(p));
       b.dataset.producto = p.id;
       b.dataset.delta = delta;
       b.onclick = () => cambiar(p.id, delta);
@@ -3940,6 +4997,22 @@ function clienteMesa(D) {
     return caja;
   }
 
+  // Tiendas: el cliente escanea lo que ya tiene en la mano. Sin lector de códigos
+  // en el navegador (pasa en iPhone) no se muestra: busca en la lista.
+  const puedeEscanear = !!D.escanear && !!D.abierto && !D.soloMenu && "BarcodeDetector" in window
+    && D.productos.some((p) => p.barras) && typeof abrirCamara === "function";
+  if (puedeEscanear) {
+    $("escanear").onclick = () => abrirCamara((codigo) => {
+      const p = D.productos.find((x) => x.barras && x.barras.toLowerCase() === codigo.toLowerCase());
+      if (!p) return "Este producto no está en la lista de la tienda. Pregunta en la caja.";
+      if (!p.disponible) return p.nombre + ": agotado.";
+      const antes = carrito[p.id] ? carrito[p.id].cantidad : 0;
+      cambiar(p.id, 1);
+      const ahora = carrito[p.id] ? carrito[p.id].cantidad : 0;
+      if (ahora === antes) return p.nombre + ": no quedan más.";
+      return "Agregado: " + p.nombre + (ahora > 1 ? " (llevas " + ahora + ")" : "") + ". Total " + pesos(total()) + ".";
+    }, "No pudimos abrir la cámara. Busca el producto en la lista.");
+  }
   const categorias = [...new Set(D.productos.map((p) => p.categoria))];
   function pintarMenu() {
     const vista = $("vista-menu");
@@ -3975,6 +5048,8 @@ function clienteMesa(D) {
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
         info.append(crear("div", "r-precio", pesos(p.precio)));
+        if (lugar(p)) info.append(crear("div", "m-lugar", lugar(p)));
+        if (p.disponible && p.quedan != null && p.quedan <= 5) info.append(crear("div", "r-suave", p.quedan === 1 ? "Queda 1" : "Quedan " + p.quedan));
         caja.append(info);
         if (!p.disponible) caja.append(crear("span", "m-etiqueta", "Agotado"));
         else if (D.abierto) caja.append(control(p));
@@ -3982,7 +5057,54 @@ function clienteMesa(D) {
       }
     });
   }
+  // Dónde está cada producto (tiendas): "3" se lee "Pasillo 3".
+  const lugar = (p) => (!p.pasillo ? "" : /^\d+[A-Za-z]?$/.test(p.pasillo) ? "Pasillo " + p.pasillo : p.pasillo);
+  // Orden del recorrido: primero los pasillos con número (1, 2, 10), luego los demás por nombre.
+  const ordenLugar = (a, b) => {
+    const na = parseInt(a, 10), nb = parseInt(b, 10);
+    if (!isNaN(na) || !isNaN(nb)) return isNaN(na) ? 1 : isNaN(nb) ? -1 : na - nb || a.localeCompare(b, "es");
+    return a.localeCompare(b, "es");
+  };
+  const recogidos = new Set(leer(":recogidos", []));
+  function pintarRuta() {
+    const caja = $("ruta");
+    caja.replaceChildren();
+    const ls = lineas();
+    if (!ls.some((l) => l.p.pasillo)) return;
+    const paradas = new Map();
+    for (const l of ls) {
+      const k = l.p.pasillo || "";
+      if (!paradas.has(k)) paradas.set(k, []);
+      paradas.get(k).push(l);
+    }
+    const orden = [...paradas.keys()].filter((k) => k).sort(ordenLugar);
+    if (paradas.has("")) orden.push("");
+    const r = crear("section", "r-caja m-ruta");
+    r.setAttribute("aria-label", "Tu recorrido en la tienda");
+    r.append(crear("h3", "", "Tu recorrido"), crear("p", "r-suave", "Ve en este orden y marca lo que ya tienes."));
+    const ol = crear("ol");
+    orden.forEach((k, i) => {
+      const li = crear("li", "m-parada");
+      li.append(crear("span", "", String(i + 1)), crear("b", "", k ? lugar({ pasillo: k }) : "Pregunta en la caja"));
+      for (const l of paradas.get(k)) {
+        const label = crear("label");
+        const c = crear("input");
+        c.type = "checkbox";
+        c.checked = recogidos.has(l.p.id);
+        c.onchange = () => {
+          if (c.checked) recogidos.add(l.p.id); else recogidos.delete(l.p.id);
+          guardar(":recogidos", [...recogidos]);
+        };
+        label.append(c, crear("span", "", l.p.nombre + (l.cantidad > 1 ? " × " + l.cantidad : "")));
+        li.append(label);
+      }
+      ol.append(li);
+    });
+    r.append(ol);
+    caja.append(r);
+  }
   function pintarCarrito() {
+    pintarRuta();
     const vista = $("lineas");
     vista.replaceChildren();
     for (const l of lineas()) {
@@ -3993,7 +5115,7 @@ function clienteMesa(D) {
       fila.append(info, control(l.p));
       const nota = crear("input", "r-campo");
       nota.maxLength = 140;
-      nota.placeholder = "¿Algún cambio? Ej: sin cebolla";
+      nota.placeholder = D.escanear ? "¿Algún detalle? Ej: otra marca" : "¿Algún cambio? Ej: sin cebolla";
       nota.setAttribute("aria-label", "Nota para " + l.p.nombre);
       nota.value = l.nota;
       nota.disabled = enviando;
@@ -4015,12 +5137,13 @@ function clienteMesa(D) {
     if (D.mesas) $("mesa-elegida").disabled = enviando;
     for (const x of document.querySelectorAll("input[name=pago]")) x.disabled = enviando;
     $("categorias").hidden = enCarrito || categorias.length < 2;
+    $("escanear-caja").hidden = enCarrito || !puedeEscanear;
     $("ordenes").hidden = enCarrito;
     $("barra").hidden = !D.abierto || !n;
     $("principal").disabled = enviando;
     const elegido = pagoElegido();
     // El botón repite cómo va a pagar, para que nadie se sorprenda después.
-    const comoPaga = elegido === D.enLinea ? "Pedir y pagar en línea"
+    const comoPaga = alFinal ? "Enviar pedido" : elegido === D.enLinea ? "Pedir y pagar en línea"
       : elegido === D.enlacePago || (elegido === "Transferencia" && D.medio) ? "Pedir y ver cómo pagar"
         : elegido === "Efectivo" ? "Pedir · pago en efectivo"
           : elegido === "Tarjeta" ? "Pedir · pago con tarjeta"
@@ -4030,7 +5153,24 @@ function clienteMesa(D) {
         : comoPaga + (D.mesas && mesaElegida() ? " · " + mesaElegida() : "");
     $("principal-total").textContent = pesos(total());
     $("total").textContent = pesos(total());
-    $("aviso-cobro").textContent = pagoElegido() === D.enLinea
+    for (const x of document.querySelectorAll("input[name=propina]")) x.disabled = enviando;
+    if (propinaAlPedir) {
+      $("propina-otra").disabled = enviando;
+      for (const el of document.querySelectorAll("[data-propina-monto]")) {
+        const v = el.dataset.propinaMonto;
+        el.textContent = v === "0" || v === "otro" ? "" : pesos(Math.round((subtotal() * Number(v)) / 100));
+      }
+      const hay = propinaMonto() > 0;
+      $("fila-subtotal").hidden = !hay;
+      $("fila-propina").hidden = !hay;
+      $("subtotal").textContent = pesos(subtotal());
+      $("propina-valor").textContent = pesos(propinaMonto());
+    }
+    // Al final se divide la cuenta entera; no hace falta en cada pedido.
+    if (enCarrito && !alFinal) $("dividir-carrito").replaceChildren(divisor(total(), "Dividir la cuenta"));
+    $("aviso-cobro").textContent = alFinal
+      ? "Pagas al final. Puedes pedir más cosas cuando quieras. Al terminar, en «Tu cuenta» pagan todo junto, la dividen (cada uno paga desde su celular) o le pagan al mesero."
+      : pagoElegido() === D.enLinea
       ? (D.demo ? "Esto es una demostración: no se abrirá ningún pago ni se cobrará nada."
         : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
           : "Te llevaremos a " + D.sistema + " para pagar. El dinero va directo al restaurante.")
@@ -4053,8 +5193,10 @@ function clienteMesa(D) {
   // [texto, necesita atención]
   function mensajePago(o) {
     if (o.devolver) return ["Hay un pago por devolver. Muestra este pedido en la caja.", true];
-    if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : "Pagado", false];
+    if (o.pagado) return [o.enLinea ? (D.demo ? "Pagado en línea (simulado)" : "Pagado en línea") : o.cuenta ? "Pagado con la cuenta" : "Pagado", false];
     if (o.prueba) return ["Pago de prueba aprobado. No es dinero real.", true];
+    if (o.cuenta) return ["En la cuenta de abajo: " + o.cuenta.pagadas + " de " + o.cuenta.n + (o.cuenta.n === 1 ? " pago" : " partes pagadas"), false];
+    if (o.pago === D.alFinal && o.estado !== "cancelado") return ["Pagas al final, en «Tu cuenta»", false];
     if (o.comoPagar) return ["Pago pendiente. El restaurante tiene que comprobar que llegó.", true];
     if (o.pagoEstado === "iniciado") return ["Esperando a que " + (o.pagoCon || "el sistema de pago") + " confirme el pago. Si ya pagaste, no pagues otra vez. Si demora, avisa en la caja.", true];
     if (o.estado === "cancelado") return null;
@@ -4107,7 +5249,9 @@ function clienteMesa(D) {
       const caja = crear("section", "r-caja" + (o.estado === "listo" ? " r-listo" : ""));
       const fila = crear("div", "r-fila");
       fila.append(crear("b", "", "Pedido #" + o.numero), crear("span", "r-precio", pesos(o.total)));
-      caja.append(fila, crear("div", "r-estado", mensajeEstado(o)));
+      caja.append(fila);
+      if (o.propina) caja.append(crear("div", "r-suave", "Incluye propina de " + pesos(o.propina) + ". ¡Gracias!"));
+      caja.append(crear("div", "r-estado", mensajeEstado(o)));
       const paso = ["nuevo", "preparando", "listo", "entregado"].indexOf(o.estado);
       if (paso >= 0) {
         const pasos = crear("ol", "m-pasos");
@@ -4122,7 +5266,7 @@ function clienteMesa(D) {
       const pago = mensajePago(o);
       if (pago) caja.append(crear("div", "m-estado-pago" + (pago[1] ? " alerta" : ""), pago[0]));
       if (o.comoPagar) caja.append(datosDePago(o));
-      if (o.pagable) {
+      if (o.pagable && o.pago !== D.alFinal) {
         const a = crear("a", "m-pagar", (o.pagoEstado === "iniciado" ? "Continuar con el pago" : o.pagoEstado === "fallo" ? "Intentar otra vez" : "Pagar en línea")
           + (D.pruebaPago ? " (PRUEBA)" : "") + " · " + pesos(o.total));
         a.href = D.base + "/orden/" + o.id + "/pagar";
@@ -4131,6 +5275,25 @@ function clienteMesa(D) {
         }
         caja.append(a);
       }
+      if (o.factura) {
+        const f = crear("div", "m-estado-pago m-factura", "Factura electrónica " + o.factura.numero + (o.correoFactura ? ". También te llega al correo." : "."));
+        if (/^https:\/\//.test(o.factura.enlace)) {
+          const a = crear("a", "", "Ver factura");
+          a.href = o.factura.enlace;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          f.append(" ", a);
+        }
+        caja.append(f);
+      } else if (o.esperaFactura) {
+        caja.append(crear("div", "m-estado-pago m-factura", "Tu factura electrónica se está haciendo. Aparecerá aquí" + (o.correoFactura ? " y te llegará al correo." : ".")));
+      }
+      if (o.puntos && o.estado !== "cancelado") {
+        caja.append(crear("div", "m-estado-pago", o.puntos.dados
+          ? (o.puntos.n ? "Ganaste " + o.puntos.n + (o.puntos.n === 1 ? " punto" : " puntos") + ". " : "") + "Ahora tienes " + o.puntos.total + (o.puntos.total === 1 ? " punto." : " puntos.")
+          : o.puntos.n ? "Ganarás " + o.puntos.n + (o.puntos.n === 1 ? " punto" : " puntos") + " cuando quede pagado." : "Esta compra no alcanza para un punto."));
+        if (o.puntos.codigo) caja.append(crear("div", "m-estado-pago", "Tu código de puntos: " + o.puntos.codigo + ". Dilo en la caja cuando quieras un premio."));
+      }
       if (o.estado === "entregado") {
         const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos en Google");
         a.href = D.calificar;
@@ -4138,8 +5301,373 @@ function clienteMesa(D) {
       }
       return caja;
     }));
+    // Partes de una cuenta abierta en esta mesa (quien toca la placa paga la suya).
+    const deLaMesa = (D.cuentasMesa || []).filter((cu) => !visibles.some((o) => o.cuenta && o.cuenta.partes.some((p) => p.id === cu.partes[0].id)));
+    for (const cu of deLaMesa) {
+      const caja = crear("section", "r-caja m-cuenta");
+      caja.append(crear("b", "", "¿Vienes a pagar tu parte de la cuenta?"),
+        crear("p", "r-suave", "Alguien de esta mesa dividió la cuenta. Toca tu parte para pagarla desde tu celular."));
+      for (const p of cu.partes) {
+        if (p.pagado) { caja.append(crear("div", "m-parte", "Parte " + p.k + " de " + p.n + " · " + pesos(p.total) + " · ✓ Pagada")); continue; }
+        const a = crear("a", "m-pagar", "Pagar la parte " + p.k + " de " + p.n + " · " + pesos(p.total));
+        a.href = D.base + "/parte/" + p.id;
+        caja.append(a);
+      }
+      $("ordenes").prepend(caja);
+    }
+    const caja = crear("div");
+    caja.id = "tu-cuenta";
+    $("ordenes").append(caja);
+    pintarCuenta();
   }
-  const terminada = (o) => o && !o.devolver && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
+
+  // ---------- Tu cuenta: pagar todo, dividir o pagarle al mesero ----------
+  const cuentaUI = { propina: { tipo: "0", valor: 0 }, abierto: false, modo: "iguales", n: 2, quien: {}, intento: "", enviando: false, error: "" };
+  const cambioCuenta = () => { cuentaUI.intento = ""; cuentaUI.error = ""; };
+  function pintarCuenta() {
+    const caja = $("tu-cuenta");
+    if (!caja) return;
+    const visibles = mias.map(({ id }) => estados[id]).filter(Boolean);
+    const piezas = [];
+    const vistas = new Set();
+    for (const o of visibles) {
+      if (o.cuenta && !vistas.has(o.cuenta.id)) {
+        vistas.add(o.cuenta.id);
+        piezas.push(panelCuenta(o.cuenta));
+      }
+    }
+    const porPagar = visibles.filter((o) => o.cuentable);
+    if (porPagar.length && pagaEnLinea) piezas.push(panelPagar(porPagar));
+    else {
+      // Sin pago en línea: la cuenta y la calculadora para repartirla, y el mesero cobra.
+      const sinPagar = visibles.filter((o) => o.estado !== "cancelado" && !o.pagado && !o.cuenta);
+      const suma = sinPagar.reduce((s, o) => s + o.total, 0);
+      if (suma > 0) {
+        const cuenta = crear("section", "r-caja");
+        const fila = crear("div", "r-fila");
+        fila.append(crear("b", "", "Tu cuenta" + (sinPagar.length > 1 ? " (" + sinPagar.length + " pedidos)" : "")), crear("span", "r-precio", pesos(suma)));
+        cuenta.append(fila, divisor(suma, "Dividir esta cuenta"));
+        if (alFinal) cuenta.append(botonMesero());
+        piezas.push(cuenta);
+      }
+    }
+    caja.replaceChildren(...piezas);
+  }
+  function botonMesero() {
+    const b = crear("button", "r-btn claro m-boton-ancho", "🙋 Pagar con el mesero (efectivo o tarjeta)");
+    b.type = "button";
+    b.onclick = () => avisar("cuenta", b);
+    return b;
+  }
+  function boton(texto, clase, alTocar) {
+    const b = crear("button", "r-btn " + clase, texto);
+    b.type = "button";
+    b.disabled = cuentaUI.enviando;
+    b.onclick = alTocar;
+    return b;
+  }
+  function stepper(etiqueta, valor, min, max, alCambiar) {
+    const fila = crear("div", "r-cant con");
+    const menos = crear("button", "r-btn claro", "−");
+    const mas = crear("button", "r-btn", "+");
+    menos.type = mas.type = "button";
+    menos.setAttribute("aria-label", "Una persona menos");
+    mas.setAttribute("aria-label", "Una persona más");
+    menos.disabled = valor <= min;
+    mas.disabled = valor >= max;
+    menos.onclick = () => alCambiar(Math.max(min, valor - 1));
+    mas.onclick = () => alCambiar(Math.min(max, valor + 1));
+    fila.append(menos, crear("b", "", valor + " " + etiqueta), mas);
+    return fila;
+  }
+  // Cada unidad pedida, para decir quién se la comió.
+  function unidades(porPagar) {
+    const lista = [];
+    for (const o of porPagar) {
+      o.items.forEach((it, i) => {
+        for (let u = 0; u < it.cantidad; u++) lista.push({ clave: o.id + ":" + i + ":" + u, o: o.id, i, nombre: it.nombre, precio: it.precio, u, de: it.cantidad });
+      });
+    }
+    return lista;
+  }
+  function panelPagar(porPagar) {
+    const s = crear("section", "r-caja m-cuenta");
+    s.id = "pagar-cuenta";
+    const base = porPagar.reduce((t, o) => t + o.total, 0);
+    const ofrecePropina = D.propina && !porPagar.some((o) => o.propina);
+    const sinPropinas = porPagar.reduce((t, o) => t + o.total - (o.propina || 0), 0);
+    const propina = ofrecePropina ? montoPropina(cuentaUI.propina, sinPropinas) : 0;
+    const total = base + propina;
+    const fila = crear("div", "r-fila");
+    fila.append(crear("h2", "m-cuenta-titulo", "Tu cuenta"), crear("span", "r-precio", pesos(base)));
+    s.append(fila, crear("div", "r-suave", porPagar.map((o) => o.items.map((i) => i.cantidad + " × " + i.nombre).join(", ")).join(" · ")));
+    if (ofrecePropina) {
+      const f = crear("fieldset", "m-propina");
+      f.append(crear("legend", "", "Propina voluntaria para el equipo"));
+      const ops = crear("div", "m-propina-ops");
+      for (const [valor, nombre] of [["0", "Sin propina"], ...(D.propinas || []).map((p) => [String(p), p + "%"]), ["otro", "Otro valor"]]) {
+        const label = crear("label", "m-pago");
+        const r = crear("input");
+        Object.assign(r, { type: "radio", name: "propina-cuenta", value: valor, checked: cuentaUI.propina.tipo === valor, disabled: cuentaUI.enviando });
+        r.onchange = () => { cuentaUI.propina = { tipo: valor, valor: cuentaUI.propina.valor }; cambioCuenta(); pintarCuenta(); };
+        const t = crear("span");
+        t.append(crear("b", "", nombre), crear("span", "", valor === "0" || valor === "otro" ? "" : pesos(Math.round((sinPropinas * Number(valor)) / 100))));
+        label.append(r, t);
+        ops.append(label);
+      }
+      f.append(ops);
+      if (cuentaUI.propina.tipo === "otro") {
+        const l = crear("label", "", "¿Cuánto quieres dejar?");
+        const inp = crear("input", "r-campo");
+        Object.assign(inp, { inputMode: "numeric", maxLength: 9, placeholder: "Ej: 5000", value: cuentaUI.propina.valor ? String(cuentaUI.propina.valor) : "" });
+        inp.onchange = () => {
+          const limpio = inp.value.replace(/\D/g, "").slice(0, 9);
+          cuentaUI.propina = { tipo: "otro", valor: Math.min(Number(limpio) || 0, sinPropinas) };
+          cambioCuenta();
+          pintarCuenta();
+        };
+        l.append(inp);
+        f.append(l);
+      }
+      s.append(f);
+    }
+    if (propina) {
+      const a = crear("div", "m-subtotal"); a.append(crear("span", "", "Productos"), crear("span", "", pesos(base)));
+      const b = crear("div", "m-subtotal"); b.append(crear("span", "", "Propina"), crear("span", "", pesos(propina)));
+      s.append(a, b);
+    }
+    const t = crear("div", "m-total");
+    t.append(crear("span", "", "Total"), crear("span", "", pesos(total)));
+    s.append(t);
+    const err = crear("div", "r-error", cuentaUI.error);
+    err.setAttribute("role", "alert");
+    err.hidden = !cuentaUI.error;
+    s.append(err);
+
+    // 1) Todo junto
+    s.append(boton((cuentaUI.enviando ? "Un momento…" : "Pagar todo en línea · " + pesos(total)) + (D.pruebaPago ? " (PRUEBA)" : ""), "m-boton-ancho", () =>
+      crearCuenta(porPagar, { modo: "uno" }, total)));
+
+    // 2) Dividir: cada uno paga su parte desde su celular
+    const det = crear("details", "m-dividir");
+    det.open = cuentaUI.abierto;
+    det.ontoggle = () => { cuentaUI.abierto = det.open; };
+    det.append(crear("summary", "", "👥 Dividir: cada uno paga su parte desde su celular"));
+    const modos = crear("div", "m-modos");
+    modos.setAttribute("role", "group");
+    for (const [m, nombre] of [["iguales", "Partes iguales"], ["productos", "Cada uno lo suyo"]]) {
+      const b = crear("button", "r-btn" + (cuentaUI.modo === m ? "" : " claro"), nombre);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(cuentaUI.modo === m));
+      b.onclick = () => { cuentaUI.modo = m; cambioCuenta(); pintarCuenta(); };
+      modos.append(b);
+    }
+    det.append(modos);
+    const max = Math.min(D.maxPartes || 20, Math.max(2, Math.floor(total / (D.minParte || 1000))));
+    if (cuentaUI.n > max) cuentaUI.n = max;
+    det.append(stepper("personas", cuentaUI.n, 2, max, (n) => { cuentaUI.n = n; cambioCuenta(); pintarCuenta(); }));
+    let pedido = null;
+    if (cuentaUI.modo === "iguales") {
+      const r = repartir(total, cuentaUI.n);
+      det.append(crear("div", "m-dividir-res", r.cada === r.ultimo ? "Cada uno paga " + pesos(r.cada)
+        : (cuentaUI.n - 1) + (cuentaUI.n - 1 === 1 ? " paga " : " pagan ") + pesos(r.cada) + " y 1 paga " + pesos(r.ultimo)));
+      pedido = { modo: "iguales", n: cuentaUI.n };
+    } else {
+      // Quién se comió qué: cada unidad va a una persona.
+      const lista = unidades(porPagar);
+      det.append(crear("p", "r-suave", "Elige de quién es cada cosa. La propina se reparte según lo que consumió cada uno."));
+      const bases = Array(cuentaUI.n).fill(0);
+      for (const u of lista) {
+        let quien = cuentaUI.quien[u.clave];
+        if (!(quien >= 1 && quien <= cuentaUI.n)) quien = cuentaUI.quien[u.clave] = 1;
+        bases[quien - 1] += u.precio;
+        const l = crear("label", "m-quien");
+        l.append(crear("span", "", u.nombre + (u.de > 1 ? " (" + (u.u + 1) + " de " + u.de + ")" : "") + " · " + pesos(u.precio)));
+        const sel = crear("select", "r-campo");
+        for (let k = 1; k <= cuentaUI.n; k++) {
+          const op = crear("option", "", "Persona " + k);
+          op.value = String(k);
+          op.selected = k === quien;
+          sel.append(op);
+        }
+        sel.onchange = () => { cuentaUI.quien[u.clave] = Number(sel.value); cambioCuenta(); pintarCuenta(); };
+        l.append(sel);
+        det.append(l);
+      }
+      const extra = proporcional(total - bases.reduce((a, b) => a + b, 0), bases);
+      const res = crear("ul", "m-dividir-lista");
+      bases.forEach((b, k) => res.append(crear("li", "", "Persona " + (k + 1) + ": " + (b ? pesos(b + extra[k]) : "sin productos"))));
+      det.append(res);
+      const vacias = bases.filter((b) => !b).length;
+      if (vacias) det.append(crear("div", "r-suave", "Cada persona necesita al menos un producto: baja el número de personas o reparte de otra forma."));
+      else {
+        const partes = Array.from({ length: cuentaUI.n }, () => []);
+        for (const u of lista) {
+          const lst = partes[cuentaUI.quien[u.clave] - 1];
+          const ya = lst.find((x) => x.o === u.o && x.i === u.i);
+          if (ya) ya.c += 1; else lst.push({ o: u.o, i: u.i, c: 1 });
+        }
+        pedido = { modo: "productos", partes };
+      }
+    }
+    if (pedido) {
+      det.append(boton(cuentaUI.enviando ? "Un momento…" : "Crear las partes y compartirlas", "m-boton-ancho", () => crearCuenta(porPagar, pedido, total)));
+      det.append(crear("p", "r-suave", "Cada persona recibe su enlace por WhatsApp (o toca la placa de la mesa) y paga solo lo suyo. Cuando todos pagan, la cuenta queda saldada."));
+    }
+    s.append(det);
+
+    // 3) Con el mesero
+    s.append(botonMesero());
+    s.append(crear("p", "r-suave", D.demo ? "Demostración: no se cobra nada."
+      : D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
+        : "Pagas con " + (D.sistema || "el sistema del restaurante") + ". El dinero va directo al restaurante."));
+    return s;
+  }
+  async function crearCuenta(porPagar, como, total) {
+    if (cuentaUI.enviando) return;
+    if (!cuentaUI.intento) cuentaUI.intento = aleatorioHex();
+    const ofrecePropina = D.propina && !porPagar.some((o) => o.propina);
+    const sinPropinas = porPagar.reduce((t, o) => t + o.total - (o.propina || 0), 0);
+    const elegida = ofrecePropina ? { tipo: cuentaUI.propina.tipo, valor: cuentaUI.propina.tipo === "otro" ? Math.min(cuentaUI.propina.valor, sinPropinas) : 0 } : { tipo: "0", valor: 0 };
+    cuentaUI.enviando = true;
+    cuentaUI.error = "";
+    pintarCuenta();
+    try {
+      const r = await red(D.base + "/cuenta", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ordenes: porPagar.map((o) => o.id), intento: cuentaUI.intento, propina: elegida, total, ...como }),
+      });
+      const tipo = r.headers.get("content-type") || "";
+      const datos = tipo.includes("json") ? await r.json() : { error: "Espera unos minutos e inténtalo de nuevo, o paga con el mesero." };
+      if (r.ok && datos.cuenta) {
+        for (const o of porPagar) estados[o.id] = { ...estados[o.id], cuentable: false, cuenta: datos.cuenta };
+        cuentaUI.intento = "";
+        cuentaUI.abierto = false;
+        cuentaUI.enviando = false;
+        firmaOrdenes = "";
+        pintarOrdenes();
+        // Un solo pago: directo a pagar. Por partes: se muestran para compartirlas.
+        if (datos.cuenta.n === 1 && datos.cuenta.partes[0].pagable) irAPagarParte(datos.cuenta.partes[0]);
+        else if ($("cuenta-" + datos.cuenta.id)) $("cuenta-" + datos.cuenta.id).scrollIntoView({ block: "start" });
+        return;
+      }
+      cuentaUI.error = datos.error || "No se pudo preparar la cuenta.";
+      if (datos.recargar) setTimeout(() => location.reload(), 2500);
+    } catch (_) {
+      cuentaUI.error = "No hay conexión. Inténtalo otra vez: no se va a duplicar.";
+    }
+    cuentaUI.enviando = false;
+    pintarCuenta();
+  }
+  function irAPagarParte(p) {
+    if (D.demo) {
+      red(D.base + "/pagar-demo/" + p.id).then(() => { firmaOrdenes = ""; actualizarOrdenes(); });
+      return;
+    }
+    location.href = D.base + "/orden/" + p.id + "/pagar";
+  }
+  function enlaceParte(p) {
+    return location.origin + D.base + "/parte/" + p.id;
+  }
+  async function compartirParte(p, boton) {
+    const texto = "Tu parte de la cuenta en " + (D.negocio || "el restaurante") + ": " + pesos(p.total) + ". Págala aquí:";
+    const url = enlaceParte(p);
+    if (D.demo) { boton.textContent = "En la demostración no se comparte"; return; }
+    try {
+      if (navigator.share) { await navigator.share({ title: "Tu parte de la cuenta", text: texto, url }); return; }
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+    window.open("https://wa.me/?text=" + encodeURIComponent(texto + " " + url), "_blank", "noopener");
+  }
+  async function copiarParte(p, boton) {
+    try {
+      await navigator.clipboard.writeText(enlaceParte(p));
+      boton.textContent = "Enlace copiado";
+    } catch (_) {
+      boton.textContent = "No se pudo copiar";
+    }
+    setTimeout(() => { boton.textContent = "Copiar enlace"; }, 2000);
+  }
+  function estadoParte(p) {
+    if (p.devolver) return "Hay un pago por devolver: avisa en la caja";
+    if (p.pagado) return "✓ Pagada";
+    if (p.prueba) return "Pago de prueba (no es dinero real)";
+    if (p.pagoEstado === "iniciado") return "Esperando la confirmación del pago";
+    if (p.pagoEstado === "fallo") return "El pago no se completó";
+    return "Pendiente";
+  }
+  function panelCuenta(c) {
+    const s = crear("section", "r-caja m-cuenta" + (c.estado === "pagada" ? " r-listo" : ""));
+    s.id = "cuenta-" + c.id;
+    const fila = crear("div", "r-fila");
+    fila.append(crear("h2", "m-cuenta-titulo", c.n === 1 ? "Tu cuenta" : "Cuenta dividida"), crear("span", "r-precio", pesos(c.total)));
+    s.append(fila);
+    if (c.propina) s.append(crear("div", "r-suave", "Incluye propina de " + pesos(c.propina) + ". ¡Gracias!"));
+    if (c.estado === "pagada") {
+      s.append(crear("div", "r-estado", "✓ Cuenta pagada. ¡Gracias por venir!"));
+      return s;
+    }
+    if (c.n > 1) {
+      s.append(crear("div", "r-estado", c.pagadas + " de " + c.n + " pagaron · faltan " + pesos(c.falta)));
+      const barra = crear("div", "m-barra");
+      const lleno = crear("span");
+      lleno.style.width = Math.round((100 * c.pagadas) / c.n) + "%";
+      barra.append(lleno);
+      s.append(barra);
+    }
+    for (const p of c.partes) {
+      const caja = crear("div", "m-parte" + (p.pagado ? " pagada" : ""));
+      const f = crear("div", "r-fila");
+      f.append(crear("b", "", c.n === 1 ? "Total" : "Parte " + p.k + " de " + p.n), crear("span", "r-precio", pesos(p.total)));
+      caja.append(f);
+      if (p.items) caja.append(crear("div", "r-suave", p.items.map((i) => i.cantidad + " × " + i.nombre).join(", ")));
+      caja.append(crear("div", "m-parte-estado", estadoParte(p)));
+      if (!p.pagado && !p.devolver) {
+        const acc = crear("div", "m-parte-acciones");
+        if (p.pagable || (D.demo && !p.pagado)) {
+          const pagar = crear("button", "r-btn", (p.pagoEstado === "iniciado" ? "Continuar el pago" : c.n === 1 ? "Pagar" : "Pagar esta parte") + (D.pruebaPago ? " (PRUEBA)" : ""));
+          pagar.type = "button";
+          pagar.onclick = () => {
+            if (p.pagoEstado === "iniciado" && !confirm("¿Todavía no terminaste de pagar? Si ya pagaste, espera la confirmación.")) return;
+            irAPagarParte(p);
+          };
+          acc.append(pagar);
+        }
+        if (c.n > 1) {
+          const comp = crear("button", "r-btn claro", "Enviar por WhatsApp");
+          comp.type = "button";
+          comp.onclick = () => compartirParte(p, comp);
+          const cop = crear("button", "r-btn claro", "Copiar enlace");
+          cop.type = "button";
+          cop.onclick = () => copiarParte(p, cop);
+          acc.append(comp, cop);
+        }
+        caja.append(acc);
+      }
+      s.append(caja);
+    }
+    if (c.n > 1) s.append(crear("p", "r-suave", D.mesas ? "Envía a cada persona su enlace. Cada uno paga su parte desde su celular."
+      : "Envía a cada persona su enlace, o que toquen la placa de la mesa. Cada uno paga su parte desde su celular."));
+    if (c.cambiable) {
+      const b = crear("button", "r-btn claro m-boton-ancho", c.n === 1 ? "Mejor dividir la cuenta" : "Cambiar la división");
+      b.type = "button";
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await red(D.base + "/cuenta/" + c.id + "/anular", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || "No se pudo cambiar."); }
+        } catch (_) { alert("No hay conexión. Inténtalo otra vez."); }
+        if (c.n === 1) cuentaUI.abierto = true;
+        firmaOrdenes = "";
+        await actualizarOrdenes();
+      };
+      s.append(b);
+    }
+    s.append(botonMesero());
+    return s;
+  }
+  const terminada = (o) => o && !o.devolver && !o.esperaFactura && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
   async function actualizarOrdenes() {
     for (const { id } of [...mias]) {
       if (terminada(estados[id])) continue;
@@ -4163,6 +5691,12 @@ function clienteMesa(D) {
     if (faltaMesa()) return;
     const nombre = $("nombre").value.trim();
     if (!nombre) { error("Escribe tu nombre para poder llamarte."); $("nombre").focus(); return; }
+    if (faltaFactura()) return;
+    const celPuntos = $("puntos-cel") ? $("puntos-cel").value.trim() : "";
+    if (celPuntos && !/^(\+?57)?3\d{9}$/.test(celPuntos.replace(/[\s().-]/g, ""))) { error("Revisa tu celular para los puntos: 10 dígitos, por ejemplo 300 123 4567."); $("puntos-cel").focus(); return; }
+    if (celPuntos && !$("puntos-acepta").checked) { error("Para sumar puntos, marca que aceptas que el negocio guarde tu celular."); $("puntos-acepta").focus(); return; }
+    const correoPuntos = celPuntos && $("puntos-correo") ? $("puntos-correo").value.trim() : "";
+    if (correoPuntos && !/^[^\s@<>"']+@[^\s@<>"']+\.[A-Za-z]{2,}$/.test(correoPuntos)) { error("Revisa tu correo para los puntos, o déjalo vacío."); $("puntos-correo").focus(); return; }
     error("");
     if (!intento) {
       intento = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -4171,7 +5705,10 @@ function clienteMesa(D) {
     }
     const pedido = {
       intento, nombre, mesa: mesaElegida(), pago: pagoElegido(), total: total(),
+      propina: propinaAlPedir ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
       items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
+      ...(quiereFactura() ? { factura: { tipo: $("factura-tipo").value, documento: $("factura-documento").value, nombre: $("factura-nombre").value, correo: $("factura-correo").value } } : {}),
+      ...(celPuntos ? { puntos: { celular: celPuntos, acepta: true, ...(correoPuntos ? { correo: correoPuntos } : {}) } } : {}),
     };
     enviando = true;
     pintar();
@@ -4183,10 +5720,14 @@ function clienteMesa(D) {
       const datos = tipo.includes("json") ? await r.json() : { error: "Espera unos minutos e inténtalo de nuevo, o acércate a la caja." };
       if (r.ok) {
         guardar(":nombre", nombre);
+        if (celPuntos) guardar(":cel", celPuntos);
+        if (correoPuntos) guardar(":correo", correoPuntos);
         mias.unshift({ id: datos.id, t: Date.now() });
         guardar(":ordenes", mias);
         estados[datos.id] = datos;
         for (const id of Object.keys(carrito)) delete carrito[id];
+        recogidos.clear();
+        guardar(":recogidos", []);
         carritoCambio();
         pintarOrdenes();
         window.scrollTo({ top: 0 });
@@ -4219,7 +5760,9 @@ function clienteMesa(D) {
     Transferencia: D.medio ? D.medio + ". Verás los datos después de pedir" : "Pide los datos en la caja",
   };
   const desdeCelular = (p) => p === D.enLinea || p === D.enlacePago || (p === "Transferencia" && !!D.medio);
-  const grupoPagos = [D.pagos.filter(desdeCelular), D.pagos.filter((p) => !desdeCelular(p))];
+  // Al final no se elige cómo pagar al pedir: se decide con la cuenta.
+  $("pagos").hidden = alFinal;
+  const grupoPagos = alFinal ? [[], []] : [D.pagos.filter(desdeCelular), D.pagos.filter((p) => !desdeCelular(p))];
   const conTitulos = grupoPagos[0].length > 0 && grupoPagos[1].length > 0;
   grupoPagos.flat().forEach((p, i) => {
     if (conTitulos && (i === 0 || i === grupoPagos[0].length)) {
@@ -4268,6 +5811,7 @@ function clienteMesa(D) {
     requestAnimationFrame(() => { marcando = false; marcarCategoria(); });
   }, { passive: true });
   $("nombre").value = leer(":nombre", "");
+  if ($("puntos-cel")) { $("puntos-cel").value = leer(":cel", ""); $("puntos-correo").value = leer(":correo", ""); $("puntos-acepta").checked = !!$("puntos-cel").value; }
   $("volver").onclick = () => { enCarrito = false; error(""); pintar(); };
   $("principal").onclick = () => {
     if (enCarrito) return enviar();
@@ -4275,24 +5819,123 @@ function clienteMesa(D) {
     pintar();
     window.scrollTo({ top: 0 });
   };
+  async function avisar(tipo, b) {
+    if (faltaMesa()) return;
+    b.disabled = true;
+    let texto;
+    try {
+      const r = await red(D.base + "/aviso", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo, mesa: mesaElegida() }),
+      });
+      texto = !r.ok ? "No pudimos avisar. Acércate a la caja."
+        : tipo === "cuenta" ? "✓ Listo, el mesero ya viene a cobrarte." : "✓ Listo, el mesero ya viene.";
+    } catch (_) {
+      texto = "No hay conexión. Acércate a la caja.";
+    }
+    $("aviso-ok").textContent = texto;
+    // Si el botón está abajo, en la cuenta, el aviso también se ve ahí.
+    if (!b.dataset.aviso) {
+      const nota = crear("div", "m-estado-pago", texto);
+      nota.setAttribute("role", "status");
+      b.after(nota);
+      setTimeout(() => nota.remove(), 6000);
+    }
+    setTimeout(() => { b.disabled = false; }, 5000);
+  }
   for (const b of document.querySelectorAll("[data-aviso]")) {
-    b.onclick = async () => {
-      if (faltaMesa()) return;
-      b.disabled = true;
-      try {
-        const r = await red(D.base + "/aviso", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: b.dataset.aviso, mesa: mesaElegida() }),
-        });
-        $("aviso-ok").textContent = !r.ok ? "No pudimos avisar. Acércate a la caja."
-          : b.dataset.aviso === "cuenta" ? "✓ Listo, ya pedimos tu cuenta." : "✓ Listo, el mesero ya viene.";
-      } catch (_) {
-        $("aviso-ok").textContent = "No hay conexión. Acércate a la caja.";
+    b.onclick = () => {
+      // "Pedir la cuenta" con pago en línea: primero se muestra la cuenta para pagarla
+      // desde el celular (ahí también está el botón para pagarle al mesero).
+      const cuenta = b.dataset.aviso === "cuenta" && pagaEnLinea ? document.querySelector("#tu-cuenta .m-cuenta") : null;
+      if (cuenta) {
+        cuenta.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+        $("aviso-ok").textContent = "Tu cuenta está abajo: págala desde aquí o toca «Pagar con el mesero».";
+        return;
       }
-      setTimeout(() => { b.disabled = false; }, 5000);
+      avisar(b.dataset.aviso, b);
     };
   }
+  armarPropinas();
   pintar();
   marcarCategoria();
+  ciclo();
+}
+
+// La página de una parte de la cuenta: la abre cada amigo en su celular.
+function clienteParte(D) {
+  const $ = (id) => document.getElementById(id);
+  const crear = (tag, clase, contenido) => {
+    const el = document.createElement(tag);
+    if (clase) el.className = clase;
+    if (contenido != null) el.textContent = contenido;
+    return el;
+  };
+  const pesos = (n) => "$" + Number(n).toLocaleString("es-CO");
+  let p = D.parte;
+  let avisado = "";
+  function pintar() {
+    const c = p.cuenta;
+    $("pt-titulo").textContent = p.n === 1 ? "La cuenta de la mesa" : "Tu parte de la cuenta";
+    $("pt-monto").textContent = pesos(p.total);
+    $("pt-items").hidden = !p.items;
+    if (p.items) $("pt-items").replaceChildren(...p.items.map((i) => crear("li", "", i.cantidad + " × " + i.nombre)));
+    $("pt-barra").style.width = Math.round((100 * c.pagadas) / Math.max(1, c.n)) + "%";
+    $("pt-avance").textContent = c.estado === "pagada" ? "Toda la cuenta está pagada."
+      : c.n > 1 ? "Parte " + p.k + " de " + p.n + " · " + c.pagadas + " de " + c.n + " pagaron · faltan " + pesos(c.falta) : "";
+    let estado = "Pendiente de pago", alerta = false;
+    if (p.anulada) { estado = "Cambiaron la división de la cuenta. Pide el enlace nuevo a quien la dividió, o paga con el mesero."; alerta = true; }
+    else if (p.devolver) { estado = "Hay un pago por devolver. Muéstrale esta pantalla al mesero."; alerta = true; }
+    else if (p.pagado) estado = "✓ Tu parte está pagada. ¡Gracias!";
+    else if (p.prueba) { estado = "Pago de prueba aprobado. No es dinero real."; alerta = true; }
+    else if (p.pagoEstado === "iniciado") { estado = "Esperando a que " + (D.sistema || "el sistema de pago") + " confirme tu pago. Si ya pagaste, no pagues otra vez."; alerta = true; }
+    else if (p.pagoEstado === "fallo") { estado = "El pago no se completó. Inténtalo otra vez o paga con el mesero."; alerta = true; }
+    $("pt-estado").textContent = estado;
+    $("pt-estado").className = "pt-estado" + (alerta ? " alerta" : "");
+    const acc = [];
+    if (!p.pagado && !p.anulada && !p.devolver) {
+      if (p.pagable) {
+        const a = crear("a", "pt-pagar", (p.pagoEstado === "iniciado" ? "Continuar el pago" : "Pagar " + pesos(p.total)) + (D.pruebaPago ? " (PRUEBA)" : ""));
+        a.href = D.pagar;
+        if (p.pagoEstado === "iniciado") {
+          a.onclick = (ev) => { if (!confirm("¿Todavía no terminaste de pagar? Si ya pagaste, espera la confirmación.")) ev.preventDefault(); };
+        }
+        acc.push(a);
+      }
+      const b = crear("button", "r-btn claro", avisado || "🙋 Pagar con el mesero (efectivo o tarjeta)");
+      b.type = "button";
+      b.style.cssText = "width:100%;margin-top:10px;min-height:50px;";
+      b.disabled = !!avisado;
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await fetch(D.aviso, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: "cuenta", mesa: p.mesa }) });
+          avisado = r.ok ? "✓ El mesero ya viene a cobrarte" : "";
+          if (!r.ok) b.textContent = "No pudimos avisar. Acércate a la caja.";
+        } catch (_) {
+          b.textContent = "No hay conexión. Acércate a la caja.";
+        }
+        if (avisado) pintar();
+        else setTimeout(() => { b.disabled = false; }, 4000);
+      };
+      acc.push(b);
+    }
+    $("pt-acciones").replaceChildren(...acc);
+    $("pt-nota").textContent = D.pruebaPago ? "PAGO DE PRUEBA: no es dinero real y el restaurante no lo tomará como pago."
+      : p.pagado || p.anulada ? "" : "Pagas con " + (D.sistema || "el sistema del restaurante") + ". El dinero va directo al restaurante.";
+  }
+  async function cargar() {
+    try {
+      const r = await fetch(D.datos);
+      if (r.ok) p = await r.json();
+      else if (r.status === 404) p = { ...p, anulada: true };
+    } catch (_) { /* sin señal: se reintenta */ }
+    pintar();
+  }
+  async function ciclo() {
+    await cargar();
+    if (!p.anulada && !(p.pagado && p.cuenta.estado === "pagada")) setTimeout(ciclo, 5000);
+  }
+  pintar();
   ciclo();
 }
 
@@ -4386,6 +6029,25 @@ function clienteCocina(D) {
     b.onclick = async () => { b.disabled = true; await alTocar(); b.disabled = false; };
     return b;
   }
+  // Pedido en una cuenta por partes: cómo va, y cobrar en el restaurante las partes que falten.
+  function infoCuenta(o, conBotones) {
+    const c = o.cuenta;
+    const caja = crear("div", "r-nota");
+    caja.append(crear("div", "", "🧾 Cuenta por partes" + (c.pedidos.length > 1 ? " (pedidos #" + c.pedidos.join(", #") + ")" : "")
+      + ": " + c.pagadas + " de " + c.n + " pagadas · faltan " + pesos(c.falta)));
+    if (conBotones && c.principal) {
+      const acc = crear("div", "r-acciones");
+      for (const p of c.partes) {
+        if (p.pagado) continue;
+        acc.append(boton("Cobrar parte " + p.k + " · " + pesos(p.total), "claro", async () => {
+          const ojo = p.pagoEstado === "iniciado" ? " Ojo: esa persona empezó a pagar en línea con " + p.pagoCon + ". Revisa tu cuenta antes." : "";
+          if (confirm("¿Ya cobraste la parte " + p.k + " de " + p.n + " (" + pesos(p.total) + ") en efectivo o con datáfono?" + ojo)) await enviar("/orden/" + p.id, { accion: "pagar" });
+        }));
+      }
+      caja.append(acc);
+    }
+    return caja;
+  }
   function tarjeta(o, textoAvanzar, soloVer) {
     const caja = crear("div", "r-caja");
     const fila = crear("div", "r-fila");
@@ -4409,13 +6071,15 @@ function clienteCocina(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
-          : "Sin pagar (" + o.pago + ")")));
+          : o.cuenta ? "Sin pagar (cuenta por partes)"
+            : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (o.cuenta && !o.pagado) caja.append(infoCuenta(o, !soloVer));
     if (soloVer) {
       caja.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
       return caja;
@@ -4426,10 +6090,12 @@ function clienteCocina(D) {
     if (textoAvanzar && !faltaPago) {
       acciones.append(boton(textoAvanzar, "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
     }
-    if (!o.pagado) {
+    // En una cuenta que ya empezaron a pagar por partes, se cobran las partes (arriba).
+    if (!o.pagado && !(o.cuenta && o.cuenta.tocada)) {
       acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
         if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        if (o.cuenta && !confirm("El cliente dividió la cuenta para pagar desde los celulares. Si cobras este pedido aquí, esa división se deshace. ¿Seguir?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
     }
@@ -4835,7 +6501,7 @@ function clienteEnVivo(D) {
     const grid = $("v-grid");
     if (!d.mesas.length) {
       const vacio = crear("div", "r-caja v-vacio");
-      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién está sentado y qué pidió."));
+      vacio.append(crear("p", "", "Todavía no tienes mesas. Créalas para ver aquí quién pidió y qué falta cobrar."));
       const a = crear("a", "r-btn", "Crear mis mesas");
       a.href = "#mesas";
       vacio.append(a);
@@ -4923,21 +6589,42 @@ function clienteEnVivo(D) {
       caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
       if (i.nota) caja.append(crear("div", "r-nota", i.nota));
     }
-    caja.append(crear("b", "", pesos(o.total) + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : "Pagado")
+    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
-          : "Sin pagar (" + o.pago + ")")));
+          : o.cuenta ? "Sin pagar (cuenta por partes)"
+            : "Sin pagar (" + o.pago + ")")));
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
     if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
     if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (o.cuenta && !o.pagado && o.estado !== "cancelado") {
+      // Cuenta por partes: cómo va, y cobrar en el restaurante las partes que falten.
+      const c = o.cuenta;
+      const nota = crear("div", "r-nota");
+      nota.append(crear("div", "", "🧾 Cuenta por partes" + (c.pedidos.length > 1 ? " (pedidos #" + c.pedidos.join(", #") + ")" : "")
+        + ": " + c.pagadas + " de " + c.n + " pagadas · faltan " + pesos(c.falta)));
+      if (c.principal) {
+        const partes = crear("div", "r-acciones");
+        for (const p of c.partes) {
+          if (p.pagado) continue;
+          partes.append(boton("Cobrar parte " + p.k + " · " + pesos(p.total), "claro", async () => {
+            const ojo = p.pagoEstado === "iniciado" ? " Ojo: esa persona empezó a pagar en línea con " + p.pagoCon + ". Revisa tu cuenta antes." : "";
+            if (confirm("¿Ya cobraste la parte " + p.k + " de " + p.n + " (" + pesos(p.total) + ") en efectivo o con datáfono?" + ojo)) await enviar("/orden/" + encodeURIComponent(p.id), { accion: "pagar" });
+          }));
+        }
+        nota.append(partes);
+      }
+      caja.append(nota);
+    }
     const acc = crear("div", "r-acciones");
     const ruta = "/orden/" + encodeURIComponent(o.id);
     const faltaPago = o.cobro === "antes" && !o.pagado;
     if (AVANZAR[o.estado] && !faltaPago) acc.append(boton(AVANZAR[o.estado], "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
-    if (!o.pagado && o.estado !== "cancelado") {
+    if (!o.pagado && o.estado !== "cancelado" && !(o.cuenta && o.cuenta.tocada)) {
       acc.append(boton("Marcar pagado", faltaPago ? "" : "claro", async () => {
         if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
+        if (o.cuenta && !confirm("El cliente dividió la cuenta para pagar desde los celulares. Si cobras este pedido aquí, esa división se deshace. ¿Seguir?")) return;
         await enviar(ruta, { accion: "pagar" });
       }));
     }
@@ -5053,19 +6740,35 @@ function clienteEnVivo(D) {
 function clientePanel(D) {
   const $ = (id) => document.getElementById(id);
   const secciones = [...document.querySelectorAll("[data-seccion]")];
+  // Lo que se configura una vez va dentro de "Ajustes del servicio".
+  const DE_AJUSTES = ["atencion", "mesas", "pagos", "facturacion", "cocina"];
+  for (const id of DE_AJUSTES) {
+    const s = document.getElementById(id);
+    if (s && !s.querySelector(".p-volver")) s.insertAdjacentHTML("afterbegin", '<a class="p-volver" href="#ajustes">← Ajustes del servicio</a>');
+  }
   function mostrarSeccion(mover) {
     const pedida = location.hash.slice(1);
     const actual = secciones.some((s) => s.id === pedida) ? pedida : D.inicial;
     for (const s of secciones) s.hidden = s.id !== actual;
+    const marcada = DE_AJUSTES.includes(actual) ? "ajustes" : actual;
     for (const a of document.querySelectorAll(".p-nav a, .sidebar-nav a[href^='#']")) {
-      const es = a.hash === "#" + actual;
+      const es = a.hash === "#" + marcada;
       if (es) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
       if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);
     }
-    // "Mesas en vivo" queda marcado en la barra mientras se esté en pedidos.
+    // Barra: en el celular, "Pedidos" o "Ajustes" quedan marcados según el grupo;
+    // en el computador solo se ve en blanco la sección abierta.
     const vivo = document.querySelector(".sidebar-nav [data-sb='en-vivo']");
-    if (vivo) vivo.classList.toggle("aqui", actual === "en-vivo");
+    const aj = document.querySelector(".sidebar-nav [data-sb='ajustes']");
+    if (vivo) { vivo.classList.toggle("activo", marcada !== "ajustes"); vivo.classList.toggle("aqui", actual === "en-vivo"); }
+    if (aj) { aj.classList.toggle("activo", marcada === "ajustes"); aj.classList.toggle("aqui", marcada === "ajustes"); }
+    // El título grande solo en "en vivo"; en las demás, el título es el de la sección.
+    const titulo = document.querySelector(".content > .titulo-pagina"), sub = document.querySelector(".content > .subtitulo");
+    if (titulo) titulo.hidden = actual !== "en-vivo";
+    if (sub) sub.hidden = actual !== "en-vivo";
+    const ceja = document.querySelector(".content > .eyebrow");
+    if (ceja) ceja.hidden = actual !== "en-vivo";
     if (mover && pedida === actual) {
       const nav = document.querySelector(".p-nav");
       (nav && nav.offsetParent ? nav : document.getElementById(actual)).scrollIntoView({ block: "start" });
