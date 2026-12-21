@@ -38,6 +38,7 @@ const facturacion = require("./facturacion"); // ventas para el programa de fact
 const puntos = require("./puntos"); // puntos de fidelización
 const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
+const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -226,9 +227,16 @@ module.exports = function montarRestaurante(app, deps) {
     }
     return { v };
   }
+  // Ver el plato sobre la mesa: solo donde se sirven platos, y si tiene foto y tamaño.
+  const TIPOS_AR = new Set(["restaurante", "bar", "hotel"]);
+  const conAr = (rest) => TIPOS_AR.has(vocabulario.tipoValido(rest.tipoLocal));
+  const urlAr = (slug, rest, p) => (conAr(rest) && p.foto && platoAr.tamanoValido(p.tamano)
+    ? `/plato-ar/${encodeURIComponent(slug)}/${p.id}-${p.foto}-${platoAr.tamanoValido(p.tamano)}` : "");
   // Lo que ve el cliente de cada producto.
-  const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto }) =>
-    inventario.paraCliente(slug, { id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }) }));
+  const paraCliente = (slug, rest) => rest.productos.map(({ id, categoria, nombre, descripcion, precio, disponible, foto, tamano }) => {
+    const ar = urlAr(slug, rest, { id, foto, tamano });
+    return inventario.paraCliente(slug, { id, categoria, nombre, descripcion, precio, disponible, foto: urlFoto(slug, { id, foto }), ...(ar ? { ar } : {}) });
+  });
   const propio = (obj, k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   const aleatorio = (bytes) => crypto.randomBytes(bytes).toString("hex");
 
@@ -1634,12 +1642,16 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cats button[aria-current]{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
       html.tapin-dark .m-cats button[aria-current]{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
       .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
+      /* Celular angosto con foto: el nombre del plato necesita ese espacio. */
+      @media(max-width:420px){.m-producto.con-foto .r-cant{min-width:0;}.m-producto.con-foto{gap:12px;}}
       .m-puntos{border-top:1px solid var(--r-borde);margin-top:14px;padding-top:12px;}
       .m-puntos p{margin:0 0 8px;}
       .m-puntos-acepto{display:flex;gap:8px;align-items:flex-start;font-size:.9rem;margin:-4px 0 6px;}
       .m-puntos-acepto input{width:20px;height:20px;flex:none;margin-top:1px;accent-color:${MARCA.verde};}
       .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
+      .m-ver-mesa{display:inline-block;max-width:100%;margin:8px 0 0;line-height:0;border-radius:16px;}
+      .m-ver-mesa img{display:block;width:130px;max-width:100%;height:auto;}
       .m-lugar{font-size:.8rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
       .m-escanear{display:flex;align-items:center;justify-content:space-between;gap:14px;}
       .m-escanear[hidden]{display:none;}
@@ -2911,7 +2923,9 @@ module.exports = function montarRestaurante(app, deps) {
       <label>Categoría<input class="r-campo" name="categoria" maxlength="40" required list="categorias" placeholder="Ej: Bebidas calientes" value="${e(p.categoria)}"></label>
       <label>Precio en COP<input class="r-campo" name="precio" data-precio inputmode="decimal" maxlength="14" autocomplete="off" required placeholder="Ej: 75.5 = $75.500" value="${e(p.precio)}"></label>
       <p class="r-suave" data-precio-ver role="status"></p>
-      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>${facturacion.activa(rest) ? `
+      <label>Descripción (opcional)<input class="r-campo" name="descripcion" maxlength="200" value="${e(p.descripcion)}"></label>${conAr(rest) ? `
+      <label>Tamaño del plato en cm (opcional)<input class="r-campo" name="tamano" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="Ej: 27" value="${e(platoAr.tamanoValido(p.tamano) || "")}"></label>
+      <p class="r-suave">Mídelo de borde a borde. Con foto y tamaño, tu cliente toca «Ver en mi mesa» y lo ve sobre su mesa, en tamaño real, con la cámara del celular.</p>` : ""}${facturacion.activa(rest) ? `
       <label>Código en tu programa de facturación (opcional)<input class="r-campo" name="codigo" maxlength="40" autocomplete="off" value="${e(p.codigo || "")}"></label>` : ""}`;
     const opcion = (valor, actual, nombre) => `<option value="${valor}"${valor === actual ? " selected" : ""}>${nombre}</option>`;
 
@@ -4157,7 +4171,10 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
       precio: leerPrecioCOP(p.precio),
       // Opcional: el mismo código que tiene en el programa de facturación.
       ...(typeof p.codigo === "string" ? { codigo: texto(p.codigo, 40) } : {}),
+      // Opcional: tamaño real del plato (cm), para verlo sobre la mesa.
+      ...(typeof p.tamano === "string" ? { tamano: platoAr.tamanoValido(p.tamano) } : {}),
     };
+    if (typeof p.tamano === "string" && p.tamano.trim() && datos.tamano === null) return null;
     return datos.nombre && datos.categoria && datos.precio !== null ? datos : null;
   }
 
@@ -4331,6 +4348,36 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
     });
   });
 
+  // El plato en tamaño real para la cámara: .glb (Android) o .usdz (iPhone).
+  // Se arma desde la foto la primera vez y se guarda un rato en memoria.
+  const cacheAr = new Map();
+  app.get("/plato-ar/:slug/:archivo", (req, res) => {
+    const rest = propio(todosRestaurantes(), req.params.slug);
+    const m = rest && /^([A-Za-z0-9_-]{1,40})-([a-f0-9]{16})-(\d{1,2})\.(glb|usdz)$/.exec(req.params.archivo);
+    const p = m && rest.productos.find((x) => x.id === m[1] && x.foto === m[2]);
+    const cm = p && platoAr.tamanoValido(p.tamano);
+    if (!p || !conAr(rest) || cm !== Number(m[3])) return res.status(404).type("text/plain").send("No encontrado");
+    const clave = `${req.params.slug}\n${req.params.archivo}`;
+    let datos = cacheAr.get(clave);
+    if (!datos) {
+      try {
+        const jpeg = fs.readFileSync(archivoFoto(req.params.slug, p.id, p.foto));
+        datos = m[4] === "glb" ? platoAr.crearGlb(jpeg, cm, p.nombre) : platoAr.crearUsdz(jpeg, cm);
+      } catch (_) {
+        return res.status(404).type("text/plain").send("No encontrado");
+      }
+      if (cacheAr.size >= 30) cacheAr.delete(cacheAr.keys().next().value);
+      cacheAr.set(clave, datos);
+    }
+    res.set({
+      "Cache-Control": "public, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Type": m[4] === "glb" ? "model/gltf-binary" : "model/vnd.usdz+zip",
+      "Access-Control-Allow-Origin": "*", // el visor de Android la abre desde su propia app
+    });
+    res.send(datos);
+  });
+
   // El celular del dueño achica la foto a JPEG antes de enviarla; aquí se revisa otra vez.
   app.post(`${rutaPanel}/producto/:id/foto`, exigirDueno, express.json({ limit: "1mb" }), (req, res) => {
     const { slug } = req.params;
@@ -4392,7 +4439,7 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
     const rest = leerRestaurante(req.params.slug);
     const datos = datosProducto(req.body);
     if (!datos) {
-      return paginaMensaje(res, 400, "Revisa el producto", "Necesita nombre, categoría y un precio válido, como 8500, 8.500 o 8.5.");
+      return paginaMensaje(res, 400, "Revisa el producto", `Necesita nombre, categoría y un precio válido, como 8500, 8.500 o 8.5. Si pusiste el tamaño del plato, va en centímetros, entre ${platoAr.MIN_CM} y ${platoAr.MAX_CM}.`);
     }
     if (req.body.id) {
       const producto = rest.productos.find((p) => p.id === req.body.id);
@@ -5048,6 +5095,7 @@ function clienteMesa(D) {
         info.append(crear("h3", "", p.nombre));
         if (p.descripcion) info.append(crear("div", "r-suave", p.descripcion));
         info.append(crear("div", "r-precio", pesos(p.precio)));
+        if (p.ar && verEnMesa) info.append(botonMesa(p));
         if (lugar(p)) info.append(crear("div", "m-lugar", lugar(p)));
         if (p.disponible && p.quedan != null && p.quedan <= 5) info.append(crear("div", "r-suave", p.quedan === 1 ? "Queda 1" : "Quedan " + p.quedan));
         caja.append(info);
@@ -5056,6 +5104,40 @@ function clienteMesa(D) {
         vista.append(caja);
       }
     });
+  }
+  // "Ver en mi mesa": abre la cámara y pone el plato sobre la mesa, en tamaño real.
+  // iPhone/iPad: Vista rápida de Apple (.usdz). Android: visor de Google (.glb).
+  // En computador no aparece. Apple exige que el enlace tenga solo una imagen
+  // adentro, por eso el botón es una imagen.
+  const verEnMesa = (() => {
+    try { if (document.createElement("a").relList.supports("ar")) return "ios"; } catch (_) { /* sin soporte */ }
+    return /Android/i.test(navigator.userAgent) ? "android" : "";
+  })();
+  const IMG_MESA = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="130" height="32" viewBox="0 0 130 32">' +
+    '<rect x="1" y="1" width="128" height="30" rx="15" fill="#fff" stroke="#146542" stroke-width="1.4"/>' +
+    '<g fill="none" stroke="#146542" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+    '<ellipse cx="19" cy="20" rx="7.5" ry="3.3"/><ellipse cx="19" cy="19.3" rx="3.6" ry="1.4"/><path d="M19 7v7M16 10l3-3 3 3"/></g>' +
+    '<text x="32" y="20.5" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="11.5" font-weight="700" fill="#146542">Ver en mi mesa</text></svg>');
+  function botonMesa(p) {
+    const a = crear("a", "m-ver-mesa");
+    if (verEnMesa === "ios") {
+      a.rel = "ar";
+      a.href = p.ar + ".usdz#allowsContentScaling=0";
+    } else {
+      const glb = location.origin + p.ar + ".glb";
+      a.href = "intent://arvr.google.com/scene-viewer/1.0?file=" + encodeURIComponent(glb) +
+        "&mode=ar_only&resizable=false&title=" + encodeURIComponent(p.nombre) +
+        "#Intent;scheme=https;package=com.google.ar.core;action=android.intent.action.VIEW;S.browser_fallback_url=" +
+        encodeURIComponent(location.href) + ";end;";
+    }
+    const img = crear("img");
+    img.src = IMG_MESA;
+    img.width = 130;
+    img.height = 32;
+    img.alt = "Ver " + p.nombre + " en mi mesa, en tamaño real";
+    a.append(img);
+    return a;
   }
   // Dónde está cada producto (tiendas): "3" se lee "Pasillo 3".
   const lugar = (p) => (!p.pasillo ? "" : /^\d+[A-Za-z]?$/.test(p.pasillo) ? "Pasillo " + p.pasillo : p.pasillo);

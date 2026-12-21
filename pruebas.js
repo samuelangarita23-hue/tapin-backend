@@ -41,6 +41,7 @@ const PERMITIDAS = [
   /^\/mi-panel\/[a-z0-9]+\/restaurante(\/[a-z0-9/-]+)?$/,
   /^\/suscripcion\/[a-z0-9]+$/,
   /^\/foto-menu\/[a-z0-9]+\/[a-z0-9_-]+\.jpg$/,
+  /^\/plato-ar\/[a-z0-9]+\/[a-z0-9_-]+\.(glb|usdz)$/,
   // Librerías del lector de menús sin IA (lista cerrada dentro de lector-local.js).
   /^\/lector-local\/[a-z0-9_./-]+$/,
   /^\/conectar\/mercadopago\/volver$/,
