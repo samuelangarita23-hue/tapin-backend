@@ -97,7 +97,37 @@ function montar(app, d) {
     o.factura = { numero, ...(enlace ? { enlace } : {}), cuando: new Date().toISOString(), quien };
     delete o.errorFactura;
     guardarComandas(slug, comandas);
+    avisarFactura(slug, o).catch(() => {});
     return {};
+  }
+
+  // La factura ya existe: le llega al cliente (si dejó su correo) y al negocio.
+  // El programa del negocio también suele mandarla; esto es para que nadie se quede sin ella.
+  async function avisarFactura(slug, o) {
+    if (o.estado === "cancelado") return;
+    const negocio = d.nombreDe(slug) || "el negocio";
+    const f = o.factura;
+    const boton = f.enlace ? `<p><a href="${e(f.enlace)}" style="display:inline-block;background:#155C2C;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:10px;">Ver factura</a></p>` : "";
+    const detalle = `<ul>${(o.items || []).map((i) => `<li>${i.cantidad} × ${e(i.nombre)}: ${pesos(i.precio * i.cantidad)}</li>`).join("")}</ul>`
+      + `${o.propina ? `<p>Propina: ${pesos(o.propina)}</p>` : ""}<p><b>Total: ${pesos(o.total)}</b></p>`;
+    const c = o.clienteFactura;
+    if (c && c.correo) {
+      await d.enviarEmail(c.correo, `Tu factura de ${negocio}: ${f.numero}`, `
+        <p>Hola, ${e(c.nombre)}.</p>
+        <p>Esta es tu factura electrónica <b>${e(f.numero)}</b> de <b>${e(negocio)}</b>, por tu pedido #${e(String(o.numero))}.</p>
+        ${boton}${detalle}
+        <p style="color:#666;font-size:13px;">La factura la emitió ${e(negocio)} con su programa de facturación. Si algo está mal, escríbele al negocio.</p>`).catch(() => {});
+    }
+    // Al dueño solo si la devolvió su programa (si la anotó él, ya la conoce) y no apagó las copias.
+    const rest = leerRestaurante(slug);
+    const dueno = f.quien === "Programa" && !(rest.facturacion && rest.facturacion.sinCopia) && d.correoDe ? d.correoDe(slug) : "";
+    if (dueno) {
+      await d.enviarEmail(dueno, `Factura ${f.numero} lista: pedido #${o.numero}`, `
+        <p>Tu programa de facturación devolvió la factura <b>${e(f.numero)}</b> del pedido #${e(String(o.numero))} (${pesos(o.total)}).</p>
+        ${c ? `<p>A nombre de ${e(c.nombre)}, ${e(TIPOS_DOCUMENTO[c.tipoDocumento] || c.tipoDocumento)} ${e(c.documento)}. ${c.correo ? "También se la enviamos a su correo." : ""}</p>` : "<p>Sin datos del cliente (consumidor final).</p>"}
+        ${boton}
+        <p style="color:#666;font-size:13px;">El cliente también la ve en la página de su pedido. Todas tus facturas están en tu panel, en Facturación.</p>`).catch(() => {});
+    }
   }
 
   // ==================== CONEXIÓN DEL PROGRAMA ====================
@@ -207,6 +237,7 @@ function montar(app, d) {
         </ul>
         <h2>3. Devuelve el número de la factura</h2>
         ${cod(`POST ${base}/ventas/ID_DE_LA_VENTA/factura\nContent-Type: application/json\n\n{ "numero": "FE-1024", "enlace": "https://…/factura.pdf" }`)}
+        <p>Envía en <b>enlace</b> la dirección (https) donde se ve o descarga la factura. Tapin se la muestra al cliente en la página de su pedido y se la manda a su correo, con ese enlace.</p>
         <p>Guarda el <b>id</b> de la venta en tu programa antes de facturar, para no emitir dos facturas si se corta la conexión. Repetir el mismo número no causa problema. Un número distinto se rechaza con el código 409.</p>
         <h2>4. Si algo falla</h2>
         ${cod(`POST ${base}/ventas/ID_DE_LA_VENTA/error\n\n{ "mensaje": "Falta el código del producto Capuchino" }`)}
@@ -262,6 +293,15 @@ function montar(app, d) {
       </main>
       <script>document.getElementById("f-copiar").onclick=async function(){var t=document.getElementById("f-mensaje");try{await navigator.clipboard.writeText(t.value);}catch(_){t.select();document.execCommand("copy");}this.textContent="Copiado";};</script>`));
   });
+  app.post(`${rutaPanel}/facturacion/copia`, exigirDueno, (req, res) => {
+    const rest = leerRestaurante(req.params.slug);
+    if (!activa(rest)) return volver(req, res);
+    const si = req.body.copia === "si";
+    if (si) delete rest.facturacion.sinCopia; else rest.facturacion.sinCopia = true;
+    anotar(rest, quienPanel(req), si ? "Pidió copia de cada factura por correo" : "Dejó de recibir copia de las facturas por correo");
+    guardarRestaurante(req.params.slug, rest);
+    volver(req, res);
+  });
   app.post(`${rutaPanel}/facturacion/venta/:id`, exigirDueno, (req, res) => {
     const r = anotarFactura(req.params.slug, req.params.id, { numero: req.body.numero }, quienPanel(req));
     if (r.error) return paginaMensaje(res, r.estado, "No se pudo guardar", r.error);
@@ -314,6 +354,16 @@ function montar(app, d) {
     [conectado ? "Sí" : clave ? "Esperando" : "No", "programa conectado", conectado ? "t-bien" : ""],
   ], "Cifras de facturación")}
         <div class="r-caja">
+          <p><b>Así llega cada factura</b></p>
+          <ol>
+            <li>El cliente paga. Si quiere factura a su nombre, escribe sus datos al pedir.</li>
+            <li>Tu programa de facturación recoge la venta, hace la factura con tu NIT y se la devuelve a Tapin.</li>
+            <li>El cliente la ve en la página de su pedido y le llega a su correo. Tú la ves aquí${rest.facturacion.sinCopia ? "" : " y te llega una copia"}.</li>
+          </ol>
+          <form method="POST" action="${url("/facturacion/copia")}"><input type="hidden" name="copia" value="${rest.facturacion.sinCopia ? "si" : "no"}">
+            <button type="submit" class="r-btn claro">${rest.facturacion.sinCopia ? "Recibir copia de cada factura en mi correo" : "No enviarme copia por correo"}</button></form>
+        </div>
+        <div class="r-caja">
           <div class="r-fila"><b>${clave ? e(clave.programa || "Tu programa") : "Conecta tu programa"}</b><span class="cobro-estado${conectado ? " si" : ""}">${conectado ? "Conectado" : clave ? "Esperando" : "Sin conectar"}</span></div>
           ${conectado ? `<p class="r-suave">Última consulta: ${e(fecha(clave.usada))}.</p>`
     : clave ? `<p>Ya creaste la clave el ${e(fecha(clave.creada))}. Falta que tu proveedor haga la conexión.</p>`
@@ -329,6 +379,8 @@ function montar(app, d) {
         <h3 class="p-sub">Por facturar</h3>
         ${pendientes.length ? pendientes.slice(0, 50).map(filaVenta).join("") + (pendientes.length > 50 ? `<p class="r-suave">Se muestran las 50 más antiguas de ${pendientes.length}.</p>` : "")
     : `<div class="r-caja"><p class="r-suave">No hay ventas por facturar. Aparecen aquí cuando un pedido queda pagado.</p></div>`}
+        ${facturadas.length ? `<h3 class="p-sub">Últimas facturas</h3>
+        ${facturadas.slice().sort((a, b) => String(b.factura.cuando).localeCompare(String(a.factura.cuando))).slice(0, 15).map((o) => `<div class="r-caja r-fila"><span><b>Factura ${e(o.factura.numero)}</b><br><span class="r-suave">Pedido #${e(String(o.numero))} · ${pesos(o.total)} · ${e(fecha(o.factura.cuando))}${o.clienteFactura ? ` · ${e(o.clienteFactura.nombre)}` : ""}</span></span>${o.factura.enlace ? `<a class="r-btn claro" style="text-decoration:none;margin:0;" href="${e(o.factura.enlace)}" target="_blank" rel="noopener noreferrer">Ver</a>` : ""}</div>`).join("")}` : ""}
         <form method="POST" action="${url("/facturacion/activa")}" data-confirmar="Se desconectará tu programa y los pedidos nuevos no entrarán a la lista. ¿Apagar Facturación?" style="margin-top:18px;">
           <input type="hidden" name="activa" value="no"><button type="submit" class="r-btn claro">Apagar Facturación</button></form>
         </section>`;

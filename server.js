@@ -503,6 +503,17 @@ const PORT = process.env.PORT || 3000;
 // sin importar cuántas veces redespliegues.
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DATA_FILE = path.join(DATA_DIR, "data.json");
+// Lo que el administrador debe ver antes de vender: si los datos sobreviven a una
+// actualización y si los correos salen. Solo dice sí o no, nunca muestra claves.
+function estadoServidor() {
+  const enRender = !!process.env.RENDER;
+  return [
+    { ok: !enRender || (!!process.env.DATA_DIR && !path.resolve(DATA_DIR).startsWith(path.resolve(__dirname))), si: "Los datos se guardan en el disco permanente.", no: "Los datos NO están en un disco permanente: se borran con cada actualización. Pon DATA_DIR=/var/data en Render." },
+    { ok: !!(process.env.SENDGRID_API_KEY || (process.env.EMAIL_USER && process.env.EMAIL_PASS)), si: "El envío de correos está configurado.", no: "No hay envío de correos: no salen facturas, avisos ni reportes. Configura SendGrid o EMAIL_USER/EMAIL_PASS." },
+    { ok: (process.env.PAGOS_CLAVE || "").length >= 32, si: "La clave para guardar los datos de cobro está puesta.", no: "Falta PAGOS_CLAVE (32 caracteres o más) para guardar seguras las llaves de cobro de los negocios." },
+  ];
+}
+for (const x of estadoServidor()) if (!x.ok) console.warn("[AVISO] " + x.no);
 
 // ---------- Envío de correos (alertas, reportes mensuales, etc.) ----------
 // Funciona con cualquier SMTP. Para Gmail: activa verificación en 2 pasos en la
@@ -788,7 +799,8 @@ const ESTILO_SIDEBAR_NEGOCIO = `n          /* ---------- Layout tipo dashboard (
           .sidebar-nav a.sb-sub{padding:8px 12px 8px 40px;font-size:0.82rem;font-weight:500;}
           .sb-movil{display:none;}
           /* En pedidos, "Mesas en vivo" encabeza el grupo: blanco solo si es la sección abierta. */
-          .sidebar-nav a[data-sb="en-vivo"].activo:not(.aqui){background:rgba(255,255,255,0.10);color:#fff;}
+          /* En computador solo se marca en blanco lo que se está viendo; en el celular, el botón de abajo del grupo. */
+          @media (min-width:901px){.sidebar-nav a[data-sb].activo:not(.aqui){background:transparent;color:#CFE3D8;}}
           @media (max-width:900px){
             /* Celular: barra fija abajo con 3 botones grandes; las subsecciones
                van en las pestañas de cada panel. */
@@ -2261,6 +2273,9 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
           <div class="eyebrow">Administración</div>
           <h1 class="titulo-pagina">Negocios</h1>
           <div class="subtitulo">Crea o edita negocios directamente, sin tocar código.</div>
+          <ul style="list-style:none;padding:14px 16px;margin:0 0 18px;border:1px solid ${MARCA.borde};border-radius:12px;background:#fff;">
+            ${estadoServidor().map((x) => `<li style="padding:4px 0;color:${x.ok ? MARCA.verdeOscuro : MARCA.rojo};font-weight:${x.ok ? 500 : 700};">${x.ok ? "✓" : "✗"} ${escaparHtml(x.ok ? x.si : x.no)}</li>`).join("")}
+          </ul>
 
           <a class="btn-nuevo" href="/editar/nuevo?key=${key}">+ Agregar negocio nuevo</a>
 
@@ -3707,6 +3722,11 @@ app.get("/demo", (req, res) => {
 // Barra lateral única de los dos paneles del negocio. Pedidos va primero
 // (es el trabajo del día); Reseñas después. `activo`: "pedidos" | "resenas" | "actividad".
 // En el panel de pedidos sus enlaces son "#seccion"; desde reseñas son URL completas.
+// A dónde vuelve el dueño desde Datos del negocio y Cuenta y seguridad.
+function urlAjustesNegocio(req, slug) {
+  const k = encodeURIComponent(req.query.key || "");
+  return pedidosRestaurante.habilitado(slug) || adminSesionValida(req) ? `/mi-panel/${slug}/restaurante?key=${k}#ajustes` : `/mi-panel/${slug}?key=${k}`;
+}
 function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura }) {
   const k = encodeURIComponent(clave || "");
   const s = encodeURIComponent(slug);
@@ -3729,21 +3749,25 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
             ${nombre ? `<div class="sb-negocio">${escaparHtml(nombre)}</div>` : ""}
             <nav class="sidebar-nav" aria-label="Panel del negocio">
               ${verPedidos ? `
-              <div class="sb-grupo">Pedidos</div>
-              <a href="${pedidosUrl("en-vivo")}" class="sb-principal${enPedidos ? " activo" : ""}" data-sb="en-vivo">${ico.vivo}<span class="sb-txt">Mesas en vivo</span><span class="sb-movil">Pedidos</span></a>
+              <div class="sb-grupo">Hoy</div>
+              <a href="${pedidosUrl("en-vivo")}" class="sb-principal${enPedidos ? " activo" : ""}" data-sb="en-vivo">${ico.vivo}<span class="sb-txt">Pedidos en vivo</span><span class="sb-movil">Pedidos</span></a>
               ${sub("resumen", "Ventas")}
-              ${sub("menu", "Menú")}
+              <div class="sb-grupo">Tu negocio</div>
+              ${sub("menu", pedidosRestaurante.palabras ? pedidosRestaurante.palabras(slug, "Menú") : "Menú")}
               ${sub("inventario", "Inventario")}
-              ${sub("ajustes", "Ajustes del servicio")}
-              <div class="sb-grupo">Reseñas</div>` : ""}
-              <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Resumen</span><span class="sb-movil">Reseñas</span></a>
-              ${verPedidos
-                ? `<a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad</a>`
-                : `<a href="${resenasUrl}#actividad" class="sb-principal${activo === "actividad" ? " activo" : ""}">${ico.actividad}Actividad</a>`}
+              <div class="sb-grupo">Clientes</div>
+              <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Reseñas</span><span class="sb-movil">Reseñas</span></a>
+              <a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad de reseñas</a>
+              ${sub("puntos", "Puntos")}
+              <div class="sb-grupo">Ajustes</div>
+              <a href="${pedidosUrl("ajustes")}" class="sb-principal" data-sb="ajustes">${ico.ajustes}<span class="sb-txt">Ajustes del servicio</span><span class="sb-movil">Ajustes</span></a>
+              <a href="/mi-panel/${s}/editar?key=${k}" class="sb-sub${activo === "editar" ? " activo" : ""}">Datos del negocio</a>
+              <a href="/mi-panel/${s}/configuracion?key=${k}" class="sb-sub${activo === "configuracion" ? " activo" : ""}">Cuenta y seguridad</a>` : `
+              <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Reseñas</span><span class="sb-movil">Reseñas</span></a>
+              <a href="${resenasUrl}#actividad" class="sb-principal${activo === "actividad" ? " activo" : ""}">${ico.actividad}Actividad</a>
               ${!soloLectura ? `
-              ${verPedidos ? `<div class="sb-grupo">Mi negocio</div>` : ""}
-              <a href="/mi-panel/${s}/editar?key=${k}" class="sb-principal">${ico.editar}<span class="sb-txt">Opciones</span><span class="sb-movil">Negocio</span></a>
-              <a href="/mi-panel/${s}/configuracion?key=${k}" class="sb-principal">${ico.ajustes}<span class="sb-txt">Configuración</span><span class="sb-movil">Ajustes</span></a>` : ""}
+              <a href="/mi-panel/${s}/editar?key=${k}" class="sb-principal">${ico.editar}<span class="sb-txt">Datos del negocio</span><span class="sb-movil">Negocio</span></a>
+              <a href="/mi-panel/${s}/configuracion?key=${k}" class="sb-principal">${ico.ajustes}<span class="sb-txt">Cuenta y seguridad</span><span class="sb-movil">Cuenta</span></a>` : ""}`}
             </nav>
             <div class="sidebar-pie">
               <a href="/">${ico.salir}Cerrar sesión</a>
@@ -4549,13 +4573,16 @@ app.get("/mi-panel/:slug/editar", (req, res) => {
           button{margin-top:22px;width:100%;background:${MARCA.verdeOscuro};color:#fff;border:none;border-radius:9px;
                  padding:13px;font-size:0.95rem;font-weight:700;cursor:pointer;}
           .volver{display:inline-block;margin-top:14px;font-size:0.82rem;color:${MARCA.textoSuave};}
+          ${ESTILO_SIDEBAR_NEGOCIO}
         </style>
       </head>
       <body>
-        <div class="topbar"><div>${logoSvg("#FFFFFF", 30)}</div></div>
+        <div class="dashboard-layout">
+        ${htmlSidebarNegocio({ slug, clave: req.query.key, nombre: negocio.nombre, activo: "editar", pedidos: adminSesionValida(req) || pedidosRestaurante.habilitado(slug), soloLectura: false })}
+        <main class="dashboard-main">
         <div class="content">
-          <div class="eyebrow">Tu negocio</div>
-          <h1 class="titulo-pagina">Editar información</h1>
+          <div class="eyebrow">Ajustes · ${escaparHtml(negocio.nombre)}</div>
+          <h1 class="titulo-pagina">Datos del negocio</h1>
           <div class="form-card">
             <form method="POST" action="/mi-panel/${slug}/editar?key=${req.query.key}">
               <label>Nombre del negocio</label>
@@ -4583,7 +4610,9 @@ app.get("/mi-panel/:slug/editar", (req, res) => {
               <button type="submit">Guardar cambios</button>
             </form>
           </div>
-          <a class="volver" href="/mi-panel/${slug}?key=${req.query.key}">&larr; Volver a mi panel</a>
+          <a class="volver" href="${urlAjustesNegocio(req, slug)}">&larr; Volver a Ajustes</a>
+        </div>
+        </main>
         </div>
       </body>
     </html>
@@ -4865,11 +4894,11 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
         <style>
           ${ESTILO_BASE}
           .content{max-width:1120px;}
-          .config-header{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:24px;}
+          .config-header{display:flex;flex-direction:column;gap:6px;margin-bottom:24px;}
           .config-header .titulo-pagina{margin-bottom:0;}
-          .config-subtitulo{max-width:480px;color:${MARCA.textoSuave};font-size:.82rem;line-height:1.5;text-align:right;}
+          .config-subtitulo{max-width:560px;color:${MARCA.textoSuave};font-size:.88rem;line-height:1.5;}
           .config-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:stretch;
-                       grid-template-areas:"meta alert" "pause read" "clave clave" "audit audit";}
+                       grid-template-areas:"clave clave" "read alert" "meta pause" "audit audit";}
           .config-grid>.form-card:not(.config-auditoria){display:flex;flex-direction:column;height:100%;}
           .config-grid>.form-card:not(.config-auditoria)>form{margin-top:auto;}
           .config-suscripcion{grid-area:sus}.config-meta{grid-area:meta}.config-alertas{grid-area:alert}
@@ -4892,8 +4921,9 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
           .linea-audit b{color:${MARCA.texto};font-weight:600;}
           .config-auditoria .linea-audit:last-child{border-bottom:none;}
           @media(max-width:980px){
-            .config-grid{grid-template-areas:"meta alert" "pause read" "clave clave" "audit audit";}
+            .config-grid{grid-template-areas:"clave clave" "read alert" "meta pause" "audit audit";}
           }
+          ${ESTILO_SIDEBAR_NEGOCIO}
           @media(max-width:760px){
             .config-header{align-items:flex-start;flex-direction:column;}
             .config-subtitulo{text-align:left;}
@@ -4904,17 +4934,19 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
         </style>
       </head>
       <body>
-        <div class="topbar"><div>${logoSvg("#FFFFFF", 30)}</div><a class="back" href="/mi-panel/${slug}?key=${claveUsada}" style="color:#CFE3D8;">&larr; Volver al panel</a></div>
+        <div class="dashboard-layout">
+        ${htmlSidebarNegocio({ slug, clave: claveUsada, nombre: negocio.nombre, activo: "configuracion", pedidos: adminSesionValida(req) || pedidosRestaurante.habilitado(slug), soloLectura: false })}
+        <main class="dashboard-main">
         <div class="content">
           <div class="config-header">
-            <div><div class="eyebrow">Ajustes · ${negocio.nombre}</div><h1 class="titulo-pagina">Configuración</h1></div>
-            <div class="config-subtitulo">Administra tus metas, alertas, accesos y el estado del negocio desde un solo lugar.</div>
+            <div><div class="eyebrow">Ajustes · ${escaparHtml(negocio.nombre)}</div><h1 class="titulo-pagina">Cuenta y seguridad</h1></div>
+            <div class="config-subtitulo">Tu clave, quién más puede ver el panel, tus reportes y la pausa del negocio.</div>
           </div>
 
           <div class="config-grid">
 
           <div class="form-card config-meta">
-            <h3>Meta mensual</h3>
+            <h3>Meta de toques en tu tarjeta de reseñas</h3>
             <p class="nota">Te ponemos una barra de progreso en el panel hacia esta meta.</p>
             <form method="POST" action="/mi-panel/${slug}/configuracion/meta?key=${claveUsada}">
               <label>¿Cuántos toques quieres este mes?</label>
@@ -8435,6 +8467,9 @@ app.get("/", (req, res) => {
                 <li>Pedidos en vivo para quien prepara y avisos para quien atiende</li>
                 <li>Tus clientes te pagan directo a ti, sin comisión de Tapin</li>
                 <li>Invitación a dejarte una reseña en Google</li>
+                <li>Inventario que se descuenta solo y se cuenta paso a paso</li>
+                <li>Puntos para que tus clientes vuelvan</li>
+                <li>Conexión con tu programa de factura electrónica</li>
               </ul>
             </div>
           </section>
@@ -8444,7 +8479,9 @@ app.get("/", (req, res) => {
               <h2>Preguntas frecuentes</h2>
               <div class="lista">
                 <details><summary>¿Sirve para mi negocio?</summary><p>Sí, si vendes productos o servicios con precio. Al registrarte eliges tu tipo de negocio y Tapin cambia las palabras: en un hotel dice "habitación" y en una tienda, "catálogo".</p></details>
-                <details><summary>¿Lleva el inventario?</summary><p>Sí, si lo activas. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita.</p></details>
+                <details><summary>¿Lleva el inventario?</summary><p>Sí, si lo activas. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita. Para contar, Tapin te muestra una cosa a la vez y al final ves las diferencias antes de guardar.</p></details>
+                <details><summary>¿Puedo dar puntos a mis clientes?</summary><p>Sí. Tú decides cuántos puntos da cada compra y qué premios hay. El cliente suma con su celular, si acepta, y si deja su correo le llega un aviso cada vez que gana puntos. Para cambiar un premio da su código de 4 números.</p></details>
+                <details><summary>¿Sirve con mi factura electrónica?</summary><p>Tapin no hace la factura: se conecta con el programa de facturación que ya usas, si su proveedor acepta conectarse. Cuando el programa la hace, el cliente la ve en su pedido y, si dejó su correo, también le llega allí.</p></details>
                 <details><summary>¿Maneja citas o domicilios?</summary><p>Todavía no. Tus clientes pueden pedir para recoger o para que se lo lleves a su lugar dentro del negocio.</p></details>
                 <details><summary>¿Cómo paga el cliente?</summary><p>Tú eliges si paga al pedir o al final. Puede pagar en tu caja o, si conectas tu cuenta de pagos, desde su celular. Si son varios, pueden dividir la cuenta y cada uno paga su parte.</p></details>
                 <details><summary>¿Cobran comisión por cada pedido?</summary><p>No. El dinero llega directamente a tu caja o a tu cuenta de pagos. Tapin no lo recibe ni lo retiene. Si cobras en línea, tu sistema de pagos te cobra sus propias tarifas.</p></details>
@@ -9855,7 +9892,8 @@ app.get("/privacidad", (req, res) => {
           <ul>
             <li><b>De los negocios:</b> nombre del negocio, correo electrónico, dirección, categoría, enlace de reseñas de Google, y datos de facturación procesados por nuestro proveedor de pagos (Wompi).</li>
             <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario o hacer un pedido.</li>
-            <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador). Si pides factura a tu nombre, también guardamos tu documento, nombre y correo: los usan el negocio y su programa de facturación para hacerla, y Tapin los borra a los 30 días de cerrado el pedido.</li>
+            <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador). Si pides factura a tu nombre, también guardamos tu documento, nombre y correo: los usan el negocio y su programa de facturación para hacerla, y Tapin los borra a los 30 días de cerrado el pedido. Te enviamos la factura a ese correo cuando el negocio la devuelve.</li>
+            <li id="puntos"><b>De quienes suman puntos en un negocio:</b> si aceptas, ese negocio guarda tu número de celular, el nombre que des, tu correo si lo escribes, los puntos que ganas y los premios que cambias. Solo se usa para tus puntos en ese negocio: al correo te llegan avisos de tus puntos y tu código para cambiar premios. No se comparte con otros negocios ni se usa para enviarte publicidad. Mientras tengas puntos, el negocio ve los últimos 4 números de tu celular. Puedes pedir que borren tu celular y tus puntos escribiéndole al negocio o a Tapin; si no usas tus puntos en 2 años, se borran.</li>
             <li><b>De usuarios registrados (clientes con cuenta):</b> nombre, correo, y contraseña (guardada de forma cifrada, nunca en texto plano).</li>
           </ul>
 
@@ -9878,7 +9916,7 @@ app.get("/privacidad", (req, res) => {
           <p>Como titular de tus datos, tienes derecho a conocer, actualizar, rectificar y solicitar la eliminación de tus datos personales, así como a revocar la autorización otorgada para su tratamiento. Para ejercer estos derechos, escríbenos al correo de soporte indicado en la página de contacto.</p>
 
           <h2>6. Retención de datos</h2>
-          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
+          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. El celular y los puntos de un cliente se borran si pasan 2 años sin que gane ni cambie puntos. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
 
           <h2>7. Cambios a esta política</h2>
           <p>Podemos actualizar esta política ocasionalmente. Los cambios importantes se notificarán a través de nuestros canales habituales.</p>
@@ -10245,7 +10283,7 @@ const pedidosRestaurante = require("./restaurante")(app, {
   DATA_DIR, MARCA, ESTILO_BASE, logoSvg, escaparHtml, obtenerNegocio, zonaDe,
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
   generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
-  anotarFalloClave, negocioBloqueado, pagoAlDia, cobroFallido, precioMensualDe,
+  anotarFalloClave, negocioBloqueado, pagoAlDia, cobroFallido, precioMensualDe, enviarEmail,
 });
 setTimeout(() => avisarPruebasPorVencer().catch(() => {}), 60 * 1000);
 setInterval(() => avisarPruebasPorVencer().catch(() => {}), 6 * 60 * 60 * 1000);

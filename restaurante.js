@@ -35,6 +35,7 @@ const lectorMenu = require("./lector-menu");
 const enlaceMenu = require("./enlace-menu");
 const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el navegador
 const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
+const puntos = require("./puntos"); // puntos de fidelización
 const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 
@@ -98,6 +99,7 @@ module.exports = function montarRestaurante(app, deps) {
   const RESTAURANTES_FILE = path.join(DATA_DIR, "restaurantes.json");
   const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json"); // formato viejo: todos juntos
   const COMANDAS_DIR = path.join(DATA_DIR, "comandas"); // ahora: un archivo por negocio
+  let panelPuntos = null; // se monta más abajo; guardarComandas lo usa para sumar puntos
 
   // ---------- Almacenamiento ----------
   // Si el archivo está dañado NO se devuelve {} (el siguiente guardado borraría
@@ -270,6 +272,7 @@ module.exports = function montarRestaurante(app, deps) {
   const abierta = (o) => !!o.devolver || o.estado !== "cancelado" && !(o.estado === "entregado" && o.pagado);
   function guardarComandas(slug, datos) {
     inventario.conciliar(slug, datos.ordenes); // descuenta o devuelve lo que haga falta, una sola vez
+    if (panelPuntos) panelPuntos.conciliar(slug, datos.ordenes); // suma o devuelve puntos, una sola vez
     // Las ventas por facturar no se recortan (hasta MAX_POR_FACTURAR, para que no crezca sin fin).
     const conservar = datos.ordenes.length < MAX_POR_FACTURAR
       ? (o) => abierta(o) || ["pendiente", "anular"].includes(facturacion.estadoFactura(o)) : abierta;
@@ -303,6 +306,8 @@ module.exports = function montarRestaurante(app, deps) {
       if (o.datosBorrados || abierta(o) || !(Date.parse(o.creadaEl) < limite)) continue;
       o.nombre = "";
       delete o.clienteFactura;
+      delete o.puntosCorreo;
+      delete o.puntosCel; // el celular sigue solo en los puntos, porque el cliente aceptó
       for (const it of o.items || []) if (it.nota) it.nota = "";
       o.datosBorrados = true;
       cambio = true;
@@ -1408,6 +1413,11 @@ module.exports = function montarRestaurante(app, deps) {
       cuentable: cuentable(slug, rest, o), cuenta: comandas ? cuentaPublica(slug, rest, comandas, o.cuentaId) : null,
       id: o.id, numero: o.numero, estado: o.estado, pagado: o.pagado, total: o.total, propina: o.propina || 0,
       entrega: o.entrega, cobro: o.cobro, items: o.items.map((i) => ({ nombre: i.nombre, cantidad: i.cantidad, precio: i.precio })),
+      // La factura electrónica que hizo el programa del negocio, para que el cliente la vea aquí.
+      factura: o.factura ? { numero: o.factura.numero, enlace: o.factura.enlace || "" } : null,
+      esperaFactura: facturacion.estadoFactura(o) === "pendiente" && Date.now() - Date.parse(o.creadaEl) < 6 * 36e5,
+      correoFactura: !!(o.clienteFactura && o.clienteFactura.correo),
+      puntos: panelPuntos ? panelPuntos.dePedido(slug, rest, o) : null,
     };
   }
 
@@ -1421,6 +1431,8 @@ module.exports = function montarRestaurante(app, deps) {
       propina: propinaActiva(rest),
       propinas: PROPINAS_SUGERIDAS,
       factura: facturacion.activa(rest),
+      puntos: panelPuntos ? panelPuntos.paraCliente(rest) : null,
+      enlacePuntos: `/puntos/${encodeURIComponent(slug)}`,
       enLinea: EN_LINEA,
       alFinal: AL_FINAL,
       maxPartes: MAX_PARTES,
@@ -1622,6 +1634,10 @@ module.exports = function montarRestaurante(app, deps) {
       .m-cats button[aria-current]{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
       html.tapin-dark .m-cats button[aria-current]{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
       .m-producto .r-cant{min-width:132px;justify-content:flex-end;}
+      .m-puntos{border-top:1px solid var(--r-borde);margin-top:14px;padding-top:12px;}
+      .m-puntos p{margin:0 0 8px;}
+      .m-puntos-acepto{display:flex;gap:8px;align-items:flex-start;font-size:.9rem;margin:-4px 0 6px;}
+      .m-puntos-acepto input{width:20px;height:20px;flex:none;margin-top:1px;accent-color:${MARCA.verde};}
       .m-calificar{display:flex;align-items:center;justify-content:center;min-height:50px;margin-top:14px;border-radius:14px;border:2px solid ${MARCA.oro};font-weight:800;text-decoration:none;color:var(--r-texto);}
       .m-pie{text-align:center;color:var(--r-suave);font-size:.8rem;margin-top:26px;}
       .m-lugar{font-size:.8rem;font-weight:700;color:var(--r-suave);margin-top:2px;}
@@ -1687,6 +1703,12 @@ module.exports = function montarRestaurante(app, deps) {
                 <p class="r-suave">Estos datos los usa el negocio y su programa de facturación para hacer tu factura. Tapin los borra a los ${DIAS_DATOS_CLIENTE} días.</p>
               </div>
             </div>
+            ${datos.puntos ? `<div class="m-puntos" id="puntos-caja">
+              <p><b>Suma puntos con esta compra</b><br><span class="r-suave">${escaparHtml((datos.puntos.regla || "").replace(/^./, (x) => x.toUpperCase()))}.${datos.puntos.premios[0] ? ` Con ${datos.puntos.premios[0].puntos} puntos: ${escaparHtml(datos.puntos.premios[0].premio)}.` : ""} <a href="${escaparHtml(datos.enlacePuntos)}" target="_blank" rel="noopener">Ver premios y mis puntos</a></span></p>
+              <label>Tu celular (opcional)<input class="r-campo" id="puntos-cel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="Ej.: 300 123 4567"></label>
+              <label>Tu correo, para que te lleguen tus puntos (opcional)<input class="r-campo" id="puntos-correo" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="nombre@correo.com"></label>
+              <label class="m-puntos-acepto"><input type="checkbox" id="puntos-acepta"> <span>Acepto que este negocio guarde mi celular (y mi correo, si lo escribo) para darme puntos.</span></label>
+            </div>` : ""}
             <div class="m-subtotal" id="fila-subtotal" hidden><span>Productos</span><span id="subtotal"></span></div>
             <div class="m-subtotal" id="fila-propina" hidden><span>Propina</span><span id="propina-valor"></span></div>
             <div class="m-total"><span>Total</span><span id="total"></span></div>
@@ -1783,6 +1805,17 @@ module.exports = function montarRestaurante(app, deps) {
     const conFactura = facturacion.activa(rest);
     const clienteFactura = conFactura ? facturacion.leerCliente(body.factura) : undefined;
     if (clienteFactura === null) return res.status(400).json({ error: "Revisa los datos para tu factura: documento, nombre y correo." });
+    // Puntos: solo si el negocio los tiene activos y el cliente aceptó guardar su celular.
+    let puntosCel = null, puntosCorreo = null;
+    if (puntos.activa(rest) && body.puntos && body.puntos.celular) {
+      puntosCel = puntos.celularValido(body.puntos.celular);
+      if (!puntosCel) return res.status(400).json({ error: "Revisa tu celular para los puntos: 10 dígitos, por ejemplo 300 123 4567." });
+      if (body.puntos.acepta !== true) return res.status(400).json({ error: "Para sumar puntos, marca que aceptas guardar tu celular." });
+      if (body.puntos.correo && String(body.puntos.correo).trim()) {
+        puntosCorreo = puntos.correoValido(body.puntos.correo);
+        if (!puntosCorreo) return res.status(400).json({ error: "Revisa tu correo para los puntos, o déjalo vacío." });
+      }
+    }
     const nuevas = comandas.ordenes.filter((o) => o.mesaCodigo === mesa.codigo && o.mesa === nombreMesa && o.estado === "nuevo").length;
     if (nuevas >= MAX_NUEVAS_POR_MESA) {
       return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
@@ -1795,6 +1828,7 @@ module.exports = function montarRestaurante(app, deps) {
       ...(propina ? { subtotal, propina } : {}),
       ...(conFactura ? { facturar: true } : {}),
       ...(clienteFactura ? { clienteFactura } : {}),
+      ...(puntosCel ? { puntosCel } : {}), ...(puntosCorreo ? { puntosCorreo } : {}),
       entrega: rest.entrega, cobro: rest.cobro, creadaEl: new Date().toISOString(),
       ...(inv ? { inv } : {}),
     };
@@ -2651,7 +2685,7 @@ module.exports = function montarRestaurante(app, deps) {
     revisarPendientes(req.params.slug, cobrables(comandas));
     res.json({
       ordenes: [
-        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, ...o }) =>
+        ...ordenes.filter(abierta).map(({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, puntosCel, puntosCorreo, puntosDados, puntosAbrio, ...o }) =>
           ({ ...o, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })), cuenta: cuentaParaEquipo(comandas, o) })),
         ...partesPorDevolver(comandas).map(({ mesaCodigo, ...p }) => p),
       ],
@@ -2833,9 +2867,17 @@ module.exports = function montarRestaurante(app, deps) {
     leerRestaurante, guardarRestaurante, todosRestaurantes, leerComandas, guardarComandas, anotar,
     exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, pesos,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+    correoDe: (slug) => (obtenerNegocio(slug) || {}).email || "",
+    enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
+  });
+  panelPuntos = puntos.montar(app, {
+    DATA_DIR, leerRestaurante, guardarRestaurante, anotar, exigirDueno, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina,
+    escaparHtml, pesos, limitarIntentos, logoSvg, nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+    enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
   });
   const panelInventario = modInventario.montar(app, inventario, {
     leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
+    puntosActiva: puntos.activa, celularPuntos: puntos.celularValido, correoPuntos: puntos.correoValido, puntosDePedido: (slug, rest, o) => panelPuntos.dePedido(slug, rest, o),
     exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
     datosProducto, MAX_PRODUCTOS,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
@@ -3027,6 +3069,14 @@ module.exports = function montarRestaurante(app, deps) {
       [!!rest.pinActivacion, "Crea el PIN para activar a tu equipo", "#cocina"],
     ];
     const listo = pasos.every((p) => p[0]);
+    // Lo que no hace falta para vender, pero ayuda. Se muestra cuando ya se puede vender.
+    const invActivo = inventario.activo(slug);
+    const extras = [
+      [invActivo, "Activa el inventario: cada venta descuenta sola", "#inventario"],
+      [invActivo && !!inventario.ver(slug).ultimoConteo, "Haz tu primer conteo, una cosa a la vez", "#inventario"],
+      [puntos.activa(rest), "Activa los puntos para que tus clientes vuelvan", "#puntos"],
+      [facturacion.activa(rest), "Conecta tu programa de facturación electrónica", "#facturacion"],
+    ];
     // Fila de 4 cifras arriba de cada sección: el mismo tablero en todo el panel.
     const tablero = (cifras, etiqueta) => `
         <div class="v-cifras t-cifras" role="group" aria-label="${e(etiqueta)}">${cifras.map(([valor, texto, tono]) => `
@@ -3062,7 +3112,7 @@ module.exports = function montarRestaurante(app, deps) {
     ], "Cifras del equipo");
     const seccionResumen = `
         <section class="p-seccion" id="resumen" data-seccion>
-        <h2>Resumen</h2>
+        <h2>Ventas</h2>
         <p class="r-suave">Así te va con los pedidos desde la mesa. Se actualiza cada vez que abres esta página.</p>
         ${n.enCurso || n.porCobrar ? `
         <a class="r-caja n-alerta" href="${rest.enlaceCocinaApagado ? "#cocina" : e(`${origen}/cocina/${s}?k=${rest.claveCocina}`)}"${rest.enlaceCocinaApagado ? "" : ` target="_blank" rel="noopener"`}>
@@ -3072,6 +3122,10 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="r-caja">
           <p><b>Para empezar a recibir pedidos</b></p>
           ${pasos.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
+        </div>` : !extras.every((p) => p[0]) ? `
+        <div class="r-caja">
+          <p><b>Para sacarle más a Tapin</b> <span class="r-suave">(opcional)</span></p>
+          ${extras.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
         </div>` : ""}
         <div class="n-tarjetas">
           <div class="r-caja n-tarjeta"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
@@ -3151,7 +3205,7 @@ module.exports = function montarRestaurante(app, deps) {
       .content h2{font-size:1.7rem;margin:26px 0 4px;}
       .p-seccion>.r-suave{margin:0 0 18px;}
       .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
-      .p-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
       .p-ajustes{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:16px;}
@@ -3206,7 +3260,7 @@ module.exports = function montarRestaurante(app, deps) {
         .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
         .dashboard-main .p-nav a{flex:1 1 0;min-width:0;min-height:50px;}
       }
-      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}
+      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}${panelPuntos.ESTILO}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
       .imp-fila{border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
@@ -3366,17 +3420,25 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#resumen"><b>Ventas</b><small>${n.hoy.pedidos} hoy</small></a>
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
+          <a href="#puntos"><b>Puntos</b><small>${panelPuntos.resumen(rest)}</small></a>
           <a href="#ajustes"><b>Ajustes</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
         </nav>
         <section class="p-seccion" id="ajustes" data-seccion>
-          <h2>Ajustes del servicio</h2>
+          <h2>Ajustes</h2>
           <p class="r-suave">Lo que se configura una vez. En el día a día casi no necesitas entrar aquí.</p>
+          <h3 class="p-sub">Cómo atiendes y cobras</h3>
           <div class="p-ajustes">
             <a href="#atencion"><b>Atención</b><span>Abrir o cerrar, horario y propina</span><small class="${rest.activo ? "p-ok" : "p-aviso"}">${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
             <a href="#mesas"><b>Mesas y QR</b><span>Tus mesas y los códigos para imprimir</span><small>${rest.mesas.length} ${rest.mesas.length === 1 ? "mesa" : "mesas"}</small></a>
             <a href="#pagos"><b>Cobros</b><span>Cómo te pagan tus clientes</span><small>${cobraEnLinea(slug, rest) ? "Pago en línea activo" : "Solo pago en el local"}</small></a>
             <a href="#facturacion"><b>Facturación</b><span>Conexión con tu programa de facturas</span><small>${facturacion.activa(rest) ? panelFacturacion.cuantas(slug, "pendiente") + " por facturar" : "Sin activar"}</small></a>
             <a href="#cocina"><b>Equipo</b><span>Pantallas de cocina, meseros y caja</span><small>${(rest.dispositivos || []).length} ${(rest.dispositivos || []).length === 1 ? "equipo" : "equipos"}</small></a>
+          </div>
+          <h3 class="p-sub">Tu cuenta</h3>
+          <div class="p-ajustes">
+            <a href="/mi-panel/${s}/editar?key=${e(encodeURIComponent(req.claveDueno))}"><b>Datos del negocio</b><span>Nombre, dirección, correo y enlace de reseñas</span><small>${e(req.negocio.nombre)}</small></a>
+            <a href="/mi-panel/${s}/configuracion?key=${e(encodeURIComponent(req.claveDueno))}"><b>Cuenta y seguridad</b><span>Clave, acceso de solo lectura, reportes y pausa</span><small>Tu acceso</small></a>
+            <a href="/suscripcion/${s}?key=${e(encodeURIComponent(req.claveDueno))}"><b>Plan y pago</b><span>Tu plan de Tapin y la tarjeta</span><small>Suscripción</small></a>
           </div>
         </section>
         <section class="p-seccion" id="en-vivo" data-seccion>
@@ -3480,6 +3542,7 @@ ${seccionResumen}
         </section>
 
         ${panelInventario.seccion({ slug, rest, url, fecha, tablero })}
+        ${panelPuntos.seccion({ slug, rest, url, fecha, tablero })}
 
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
@@ -4501,7 +4564,7 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
       const m = mesas.find((y) => y.codigo === x.mesaCodigo) || mesas.find((y) => y.nombre === x.mesa);
       return m ? m.codigo : null;
     };
-    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, ...o }) =>
+    const publica = ({ intento, mesaCodigo, intentosPago, transacciones, clienteFactura, factura, facturasAnuladas, errorFactura, facturar, inv, puntosCel, puntosCorreo, puntosDados, puntosAbrio, ...o }) =>
       ({ ...o, elegida: !!o.mesaElegida, pagoEstado: estadoPago({ intentosPago }), pagoCon: nombreSistema(ultimoIntento({ intentosPago })),
         cuenta: cuentaParaEquipo(comandas, { ...o, id: o.id }) });
     const abiertas = ordenes.filter(abierta).filter((o) => o.estado !== "cancelado" || o.devolver);
@@ -4622,6 +4685,10 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
     todosLosInventarios: () => inventario.todos(),
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
+    },
+    // Un texto con las palabras de su tipo de negocio ("Menú" → "Catálogo" en una tienda).
+    palabras(slug, texto) {
+      try { return vocabulario.cambiarTexto(texto, leerRestaurante(slug).tipoLocal); } catch { return texto; }
     },
     // Restaurante que se registró solo: queda activado con N días gratis.
     iniciarPrueba(slug, dias, tipoLocal) {
@@ -5208,6 +5275,25 @@ function clienteMesa(D) {
         }
         caja.append(a);
       }
+      if (o.factura) {
+        const f = crear("div", "m-estado-pago m-factura", "Factura electrónica " + o.factura.numero + (o.correoFactura ? ". También te llega al correo." : "."));
+        if (/^https:\/\//.test(o.factura.enlace)) {
+          const a = crear("a", "", "Ver factura");
+          a.href = o.factura.enlace;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          f.append(" ", a);
+        }
+        caja.append(f);
+      } else if (o.esperaFactura) {
+        caja.append(crear("div", "m-estado-pago m-factura", "Tu factura electrónica se está haciendo. Aparecerá aquí" + (o.correoFactura ? " y te llegará al correo." : ".")));
+      }
+      if (o.puntos && o.estado !== "cancelado") {
+        caja.append(crear("div", "m-estado-pago", o.puntos.dados
+          ? (o.puntos.n ? "Ganaste " + o.puntos.n + (o.puntos.n === 1 ? " punto" : " puntos") + ". " : "") + "Ahora tienes " + o.puntos.total + (o.puntos.total === 1 ? " punto." : " puntos.")
+          : o.puntos.n ? "Ganarás " + o.puntos.n + (o.puntos.n === 1 ? " punto" : " puntos") + " cuando quede pagado." : "Esta compra no alcanza para un punto."));
+        if (o.puntos.codigo) caja.append(crear("div", "m-estado-pago", "Tu código de puntos: " + o.puntos.codigo + ". Dilo en la caja cuando quieras un premio."));
+      }
       if (o.estado === "entregado") {
         const a = crear("a", "m-calificar", "⭐ ¿Cómo te fue? Califícanos en Google");
         a.href = D.calificar;
@@ -5581,7 +5667,7 @@ function clienteMesa(D) {
     s.append(botonMesero());
     return s;
   }
-  const terminada = (o) => o && !o.devolver && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
+  const terminada = (o) => o && !o.devolver && !o.esperaFactura && ((o.estado === "cancelado" && o.pagoEstado !== "iniciado") || (o.estado === "entregado" && o.pagado));
   async function actualizarOrdenes() {
     for (const { id } of [...mias]) {
       if (terminada(estados[id])) continue;
@@ -5606,6 +5692,11 @@ function clienteMesa(D) {
     const nombre = $("nombre").value.trim();
     if (!nombre) { error("Escribe tu nombre para poder llamarte."); $("nombre").focus(); return; }
     if (faltaFactura()) return;
+    const celPuntos = $("puntos-cel") ? $("puntos-cel").value.trim() : "";
+    if (celPuntos && !/^(\+?57)?3\d{9}$/.test(celPuntos.replace(/[\s().-]/g, ""))) { error("Revisa tu celular para los puntos: 10 dígitos, por ejemplo 300 123 4567."); $("puntos-cel").focus(); return; }
+    if (celPuntos && !$("puntos-acepta").checked) { error("Para sumar puntos, marca que aceptas que el negocio guarde tu celular."); $("puntos-acepta").focus(); return; }
+    const correoPuntos = celPuntos && $("puntos-correo") ? $("puntos-correo").value.trim() : "";
+    if (correoPuntos && !/^[^\s@<>"']+@[^\s@<>"']+\.[A-Za-z]{2,}$/.test(correoPuntos)) { error("Revisa tu correo para los puntos, o déjalo vacío."); $("puntos-correo").focus(); return; }
     error("");
     if (!intento) {
       intento = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -5617,6 +5708,7 @@ function clienteMesa(D) {
       propina: propinaAlPedir ? { tipo: propinaElegida.tipo, valor: propinaElegida.tipo === "otro" ? Math.min(propinaElegida.valor, subtotal()) : 0 } : { tipo: "0", valor: 0 },
       items: lineas().map((l) => ({ id: l.p.id, cantidad: l.cantidad, nota: l.nota })),
       ...(quiereFactura() ? { factura: { tipo: $("factura-tipo").value, documento: $("factura-documento").value, nombre: $("factura-nombre").value, correo: $("factura-correo").value } } : {}),
+      ...(celPuntos ? { puntos: { celular: celPuntos, acepta: true, ...(correoPuntos ? { correo: correoPuntos } : {}) } } : {}),
     };
     enviando = true;
     pintar();
@@ -5628,6 +5720,8 @@ function clienteMesa(D) {
       const datos = tipo.includes("json") ? await r.json() : { error: "Espera unos minutos e inténtalo de nuevo, o acércate a la caja." };
       if (r.ok) {
         guardar(":nombre", nombre);
+        if (celPuntos) guardar(":cel", celPuntos);
+        if (correoPuntos) guardar(":correo", correoPuntos);
         mias.unshift({ id: datos.id, t: Date.now() });
         guardar(":ordenes", mias);
         estados[datos.id] = datos;
@@ -5717,6 +5811,7 @@ function clienteMesa(D) {
     requestAnimationFrame(() => { marcando = false; marcarCategoria(); });
   }, { passive: true });
   $("nombre").value = leer(":nombre", "");
+  if ($("puntos-cel")) { $("puntos-cel").value = leer(":cel", ""); $("puntos-correo").value = leer(":correo", ""); $("puntos-acepta").checked = !!$("puntos-cel").value; }
   $("volver").onclick = () => { enCarrito = false; error(""); pintar(); };
   $("principal").onclick = () => {
     if (enCarrito) return enviar();
@@ -6662,9 +6757,18 @@ function clientePanel(D) {
       else a.removeAttribute("aria-current");
       if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);
     }
-    // "Mesas en vivo" queda marcado en la barra mientras se esté en pedidos.
+    // Barra: en el celular, "Pedidos" o "Ajustes" quedan marcados según el grupo;
+    // en el computador solo se ve en blanco la sección abierta.
     const vivo = document.querySelector(".sidebar-nav [data-sb='en-vivo']");
-    if (vivo) vivo.classList.toggle("aqui", actual === "en-vivo");
+    const aj = document.querySelector(".sidebar-nav [data-sb='ajustes']");
+    if (vivo) { vivo.classList.toggle("activo", marcada !== "ajustes"); vivo.classList.toggle("aqui", actual === "en-vivo"); }
+    if (aj) { aj.classList.toggle("activo", marcada === "ajustes"); aj.classList.toggle("aqui", marcada === "ajustes"); }
+    // El título grande solo en "en vivo"; en las demás, el título es el de la sección.
+    const titulo = document.querySelector(".content > .titulo-pagina"), sub = document.querySelector(".content > .subtitulo");
+    if (titulo) titulo.hidden = actual !== "en-vivo";
+    if (sub) sub.hidden = actual !== "en-vivo";
+    const ceja = document.querySelector(".content > .eyebrow");
+    if (ceja) ceja.hidden = actual !== "en-vivo";
     if (mover && pedida === actual) {
       const nav = document.querySelector(".p-nav");
       (nav && nav.offsetParent ? nav : document.getElementById(actual)).scrollIntoView({ block: "start" });

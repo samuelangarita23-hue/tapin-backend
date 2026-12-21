@@ -48,6 +48,8 @@ const PERMITIDAS = [
   /^\/webhook\/redeban\/restaurante\/pruebas$/,
   // Conexión con el programa de facturación del negocio (pide su clave).
   /^\/conectar-facturacion$/,
+  // Puntos de fidelización: página pública "Mis puntos" de cada negocio.
+  /^\/puntos\/[a-z0-9]+$/,
   // Inventario compartido con el programa de caja del negocio (pide su clave).
   /^\/conectar-inventario$/,
   /^\/api\/inventario\/v1\/(existencias|ventas|devoluciones)$/,

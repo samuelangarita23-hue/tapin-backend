@@ -19,6 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { montarCarga, CODIGO_CAMARA, ESTILO_CAMARA } = require("./inventario-cargar"); // lista, factura del proveedor y escáner
+const { montarConteo } = require("./inventario-contar"); // contar paso a paso
 
 const MAX_MOVIMIENTOS = 500;
 const MAX_RECIBIDAS = 3000; // ventas del programa de caja que se recuerdan para no repetirlas
@@ -31,6 +32,8 @@ const DIAS_PARA_APRENDER = 7; // con menos, un solo día raro daría un mal cons
 const DIAS_COMPRA = 7; // cada cuánto compra el negocio, si no dice otra cosa
 const sumarDias = (dia, n) => new Date(Date.parse(dia + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const PAGOS_CAJA = ["Efectivo", "Tarjeta", "Transferencia"];
+// Por qué sale algo sin venderse.
+const PERDIDAS = ["Se dañó", "Se venció", "Lo usó el equipo", "Faltante", "Otro"];
 // Insumos: lo que el negocio gasta para vender (ingredientes, tintes, jabones).
 // Se cuentan aparte y cada producto o servicio puede tener su receta: lo que gasta cada vez.
 const MAX_INSUMOS = 300;
@@ -290,6 +293,7 @@ function almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso, diaDe }
 function montar(app, alm, d) {
   const { leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva, anotar, exigirDueno, exigirCocina,
     personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml: e, jsonScript, logoSvg, pesos, MARCA, nombreDe, aleatorio } = d;
+  const puntosActiva = d.puntosActiva || (() => false);
   const num = (n) => Number(n).toLocaleString("es-CO", { maximumFractionDigits: 3 });
 
   // Devuelve a tiempo lo que guardaban los pedidos en línea abandonados.
@@ -309,6 +313,7 @@ function montar(app, alm, d) {
     const rest = leerRestaurante(slug);
     const hoy = Date.now() - 24 * 3600 * 1000;
     return {
+      puntos: puntosActiva(rest),
       productos: alm.lista(slug, rest).map(({ id, nombre, categoria, precio, quedan, estado, barras, codigo }) =>
         ({ id, nombre, categoria, precio, quedan, estado, codigos: [barras, codigo].filter(Boolean) })),
       ventas: leerComandas(slug).ordenes.filter((o) => o.venta && Date.parse(o.creadaEl) > hoy).slice(-8).reverse()
@@ -330,6 +335,17 @@ function montar(app, alm, d) {
     if (!PAGOS_CAJA.includes(body.pago)) return res.status(400).json({ error: "Elige cómo pagó el cliente." });
     if (!Array.isArray(body.items) || !body.items.length || body.items.length > 200) return res.status(400).json({ error: "Agrega al menos un producto." });
     const rest = leerRestaurante(slug);
+    // Puntos: solo si el negocio los usa y el cliente aceptó en voz alta.
+    let puntosCel = null, puntosCorreo = null;
+    if (body.puntos && body.puntos.celular && puntosActiva(rest)) {
+      if (body.puntos.acepta !== true) return res.status(400).json({ error: "Marca que el cliente acepta sumar puntos con su celular, o borra el celular." });
+      puntosCel = d.celularPuntos(body.puntos.celular);
+      if (!puntosCel) return res.status(400).json({ error: "Revisa el celular para los puntos: 10 dígitos, por ejemplo 300 123 4567." });
+      if (body.puntos.correo && String(body.puntos.correo).trim()) {
+        puntosCorreo = d.correoPuntos(body.puntos.correo);
+        if (!puntosCorreo) return res.status(400).json({ error: "Revisa el correo del cliente, o déjalo vacío." });
+      }
+    }
     const items = [];
     for (const it of body.items) {
       const p = it && rest.productos.find((x) => x.id === it.id);
@@ -345,14 +361,19 @@ function montar(app, alm, d) {
       id: aleatorio(16), intento, numero: siguienteNumero(slug, rest), venta: true, mesaCodigo: "", mesa: "", nombre: "", pago: body.pago,
       items, total, estado: "entregado", pagado: true, entrega: "recoger", cobro: "antes", creadaEl: ahora, actualizadaEl: ahora,
       historial: [{ cuando: ahora, quien: req.quien.nombre, que: "Registró la venta en la caja" }],
-      ...(facturaActiva(rest) ? { facturar: true } : {}), ...(inv ? { inv } : {}),
+      ...(facturaActiva(rest) ? { facturar: true } : {}), ...(inv ? { inv } : {}), ...(puntosCel ? { puntosCel } : {}), ...(puntosCorreo ? { puntosCorreo } : {}),
     };
     comandas.ordenes.push(orden);
-    guardarComandas(slug, comandas);
+    guardarComandas(slug, comandas); // aquí también se suman los puntos
+    let puntos = null;
+    if (puntosCel && d.puntosDePedido) {
+      const p = d.puntosDePedido(slug, rest, orden);
+      if (p) puntos = { n: p.dados ? p.n : 0, total: p.total, codigo: p.codigo, cel: puntosCel.slice(-4) };
+    }
     // El producto ya está en la mano del cliente: no se bloquea, se avisa.
     const despues = alm.ver(slug);
     const sinCuenta = (inv ? inv.items : []).filter((i) => alm.queda(despues, i.id) < 0).map((i) => i.nombre);
-    res.status(201).json({ ok: true, numero: orden.numero, total, revisar: sinCuenta, ...cajaDe(slug) });
+    res.status(201).json({ ok: true, numero: orden.numero, total, revisar: sinCuenta, ...cajaDe(slug), puntosVenta: puntos });
   }
   function anular(req, res) {
     const { slug, id } = req.params;
@@ -399,6 +420,10 @@ function montar(app, alm, d) {
       .c-pagos input{position:absolute;opacity:0;}
       .c-ok{background:var(--r-tenue);border-radius:10px;padding:12px;margin:0 0 12px;font-weight:700;}
       .c-anulada{opacity:.6;text-decoration:line-through;}
+      .c-puntos{margin:0 0 12px;font-size:.92rem;}
+      .c-puntos .r-campo{margin:4px 0 8px;}
+      .c-acepta{display:flex;gap:8px;align-items:flex-start;cursor:pointer;}
+      .c-acepta input{width:20px;height:20px;margin:1px 0 0;flex:none;}
       @media(max-width:860px){.c-dos{grid-template-columns:minmax(0,1fr);}.c-venta{position:static;}.c-lista{grid-template-columns:repeat(2,minmax(0,1fr));max-height:44vh;overflow:auto;}}
     `, `
       <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
@@ -421,6 +446,12 @@ function montar(app, alm, d) {
             <div id="c-lineas"></div>
             <div class="c-total"><span>Total</span><span id="c-total">$0</span></div>
             <div class="c-pagos" role="radiogroup" aria-label="Cómo pagó">${PAGOS_CAJA.map((p, i) => `<label><input type="radio" name="c-pago" value="${p}"${i ? "" : " checked"}>${p}</label>`).join("")}</div>
+            <div class="c-puntos" id="c-puntos" hidden>
+              <label for="c-cel">Celular del cliente para puntos <span class="r-suave">(opcional)</span></label>
+              <input class="r-campo" id="c-cel" type="tel" inputmode="tel" autocomplete="off" maxlength="16" placeholder="300 123 4567">
+              <input class="r-campo" id="c-correo" type="email" autocomplete="off" maxlength="120" placeholder="Correo para avisarle sus puntos (opcional)" aria-label="Correo del cliente para sus puntos (opcional)">
+              <label class="c-acepta"><input type="checkbox" id="c-acepta"> El cliente acepta sumar puntos con su celular (y su correo, si lo da)</label>
+            </div>
             <button type="button" class="r-btn" id="c-registrar" style="width:100%;min-height:52px;" disabled>Registrar venta</button>
             <p class="r-suave">Tapin anota la venta y descuenta el inventario. El dinero lo recibes tú, como siempre.</p>
           </section>
@@ -553,6 +584,7 @@ function montar(app, alm, d) {
     alm.mover(inv, { id: p.id, nombre: p.nombre, delta: redondo(n - x.stock), motivo, quien });
   }
   montarCarga(app, alm, { ...d, texto, cantidadValida, tiene, redondo, contar, conInventario });
+  montarConteo(app, alm, { ...d, cantidadValida, tiene, redondo, conInventario, TIPO_INV, UNIDADES });
 
   // Instrucciones públicas para el proveedor del programa. No traen datos de nadie.
   app.get("/conectar-inventario", (req, res) => {
@@ -780,6 +812,63 @@ function montar(app, alm, d) {
     alm.guardar(req.params.slug, inv);
     volver(req, res);
   });
+  // ---------- Pérdidas: lo que sale sin venderse ----------
+  app.post(`${rutaPanel}/inventario/perdida`, exigirDueno, conInventario, (req, res) => {
+    const { slug } = req.params;
+    const b = req.body || {};
+    const motivo = PERDIDAS.includes(b.motivo) ? b.motivo : "";
+    if (!motivo) return paginaMensaje(res, 400, "Elige por qué salió", "Vuelve y elige un motivo: se dañó, se venció, lo usó el equipo, faltante u otro.");
+    const n = cantidadValida(b.cantidad);
+    if (!n) return paginaMensaje(res, 400, "Revisa la cantidad", "Escribe cuántas salieron, por ejemplo 2.");
+    const inv = alm.leer(slug), rest = leerRestaurante(slug);
+    const id = texto(b.id, 80);
+    const ins = tiene(inv.insumos || {}, id) ? inv.insumos[id] : null;
+    const p = ins ? null : rest.productos.find((x) => x.id === id);
+    if ((!ins && !p) || alm.queda(inv, id) === null) return paginaMensaje(res, 409, "Eso no se está contando", "Solo se registran pérdidas de lo que cuentas en Inventario. Recarga el panel e inténtalo de nuevo.");
+    const nota = texto(b.nota, 60);
+    const quien = quienPanel(req);
+    alm.mover(inv, { id, nombre: ins ? ins.nombre : p.nombre, delta: -n, motivo: `Pérdida: ${motivo}${nota ? ` (${nota})` : ""}`, quien });
+    alm.guardar(slug, inv);
+    anotar(rest, quien, `Registró una pérdida: ${num(n)} de ${ins ? ins.nombre : p.nombre} (${motivo.toLowerCase()})`);
+    guardarRestaurante(slug, rest);
+    volver(req, res);
+  });
+
+  // ---------- Descargar para Excel ----------
+  // Separado por punto y coma y con BOM: así lo abre bien Excel en español.
+  // Las celdas que empiezan por = + - @ se protegen para que Excel no las tome como fórmulas.
+  const celda = (v) => {
+    let s = v == null ? "" : String(v);
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+([.,]\d+)?$/.test(s)) s = "'" + s;
+    return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = (filas) => "\uFEFF" + filas.map((f) => f.map(celda).join(";")).join("\r\n") + "\r\n";
+  const decimal = (n) => (n == null ? "" : String(n).replace(".", ","));
+  app.get(`${rutaPanel}/inventario/descargar`, exigirDueno, conInventario, (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const inv = alm.ver(slug);
+    const T = TIPO_INV[rest.tipoLocal || "restaurante"] || null;
+    const hoy = alm.diaDe(slug, Date.now());
+    let filas, nombre;
+    if (req.query.que === "movimientos") {
+      nombre = `entradas-y-salidas-${hoy}.csv`;
+      filas = [["Fecha", "Qué", "Cantidad", "Quedan", "Motivo", "Quién"],
+        ...inv.movimientos.map((m) => [new Date(m.cuando).toLocaleString("es-CO", { timeZone: "America/Bogota" }), m.nombre, decimal(m.delta), decimal(m.queda), m.motivo, m.quien])];
+    } else {
+      nombre = `inventario-${hoy}.csv`;
+      const prods = alm.lista(slug, rest).filter((x) => !x.porReceta && (!T || x.quedan !== null));
+      filas = [["Tipo", "Nombre", "Categoría", "Código", "Código de barras", "Pasillo", "Quedan", "Unidad", "Avisar en", "Estado", "Sugerido comprar", "Precio de venta", "Valor a precio de venta"],
+        ...(T ? alm.insumos(slug) : []).map((x) => [T.uno.replace(/^./, (c) => c.toUpperCase()), x.nombre, T.insumos, "", "", "", decimal(x.quedan), UNIDADES[x.unidad] || "unidades", decimal(x.avisarEn), ESTADO[x.estado] || "Bien", decimal(x.comprar || ""), "", ""]),
+        ...prods.map((x) => ["Producto", x.nombre, x.categoria || "", x.codigo, x.barras, x.pasillo, decimal(x.quedan), "unidades", x.quedan === null ? "" : decimal(x.avisarEn), ESTADO[x.estado] || "Bien",
+          decimal(x.comprar || ""), x.precio, x.quedan > 0 ? Math.round(x.precio * x.quedan) : ""])];
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${nombre}"`);
+    res.send(csv(filas));
+  });
+
   app.post(`${rutaPanel}/inventario/desconocidos`, exigirDueno, (req, res) => {
     const inv = alm.leer(req.params.slug);
     inv.desconocidos = [];
@@ -822,6 +911,26 @@ function montar(app, alm, d) {
   });
 
   const ESTADO = { "sin-contar": "Sin contar", revisar: "Revisar", agotado: "Agotado", poco: "Queda poco", bien: "" };
+  // Caja para anotar lo que sale sin venderse, con lo perdido en los últimos 30 días.
+  function perdidas(cosas, inv, url, cant) {
+    const contadas = cosas.filter((x) => x.quedan !== null);
+    if (!contadas.length) return "";
+    const desde = Date.now() - 30 * 864e5;
+    const precio = new Map(cosas.filter((x) => !x.insumo).map((x) => [x.id, x.precio || 0]));
+    const del = inv.movimientos.filter((m) => /^Pérdida/.test(m.motivo) && Date.parse(m.cuando) > desde);
+    const valor = del.reduce((s, m) => s + (precio.get(m.id) || 0) * -m.delta, 0);
+    return `<details class="r-caja i-perdida"><summary><b>Se dañó, se venció o lo usó el equipo</b>${del.length ? ` <span class="r-suave">${del.length === 1 ? "1 pérdida" : `${del.length} pérdidas`} en 30 días${valor ? `, ${pesos(valor)} a precio de venta` : ""}</span>` : ""}</summary>
+          <p class="r-suave">Anota aquí lo que sale sin venderse. Así lo que dice Tapin sigue igual a lo que tienes, y ves cuánto se pierde.</p>
+          <form method="POST" action="${url("/inventario/perdida")}" class="i-perdida-form">
+            <label>Qué salió<select class="r-campo" name="id" required><option value="">Elige</option>${contadas.map((x) => `<option value="${e(x.id)}">${e(x.nombre)} (quedan ${e(cant(x, x.quedan))})</option>`).join("")}</select></label>
+            <label>Cuántas<input class="r-campo" name="cantidad" type="number" min="0.001" max="${MAX_CANTIDAD}" step="any" inputmode="decimal" required autocomplete="off"></label>
+            <label>Por qué<select class="r-campo" name="motivo" required>${PERDIDAS.map((m) => `<option>${m}</option>`).join("")}</select></label>
+            <label>Nota <span class="r-suave">(opcional)</span><input class="r-campo" name="nota" maxlength="60" autocomplete="off" placeholder="Ej: se cayó la caja"></label>
+            <button type="submit" class="r-btn claro">Registrar pérdida</button>
+          </form>
+          ${del.length ? `<ul class="i-falta">${del.slice(0, 8).map((m) => `<li><span>${e(m.nombre)}<small>${e(m.motivo.replace(/^Pérdida: /, ""))}</small></span><b>−${num(-m.delta)}</b></li>`).join("")}</ul>` : ""}
+        </details>`;
+  }
   // Sección "Inventario" del panel. `url` ya escapa la dirección.
   function seccion({ slug, rest, url, fecha, tablero }) {
     const abrir = `<section class="p-seccion" id="inventario" data-seccion><h2>Inventario</h2>
@@ -880,7 +989,8 @@ function montar(app, alm, d) {
     ...(T ? [[ins.filter((x) => x.quedan !== null).length, T.insumos.toLowerCase() + " contados"], [conReceta, "con receta"]]
       : [[l.length - sinContar, "productos contados"], [sinContar, "sin contar"]]),
   ], "Cifras del inventario")}
-        <p class="i-acciones"><a class="r-btn" href="${url("/caja")}">Abrir la caja</a><a class="r-btn claro" href="${url("/inventario/cargar")}">Cargar productos</a><a class="r-btn claro" href="${url("/inventario/cargar")}&amp;ver=factura">Llegó mercancía</a></p>
+        <p class="r-suave">${inv.ultimoConteo ? `Último conteo: ${e(fecha(inv.ultimoConteo.cuando))}.` : "Todavía no has hecho un conteo completo."} Toca <b>Contar inventario</b>: Tapin te muestra una cosa a la vez y tú escribes cuántas hay.</p>
+        <p class="i-acciones"><a class="r-btn" href="${url("/caja")}">Abrir la caja</a><a class="r-btn claro" href="${url("/inventario/contar")}">Contar inventario</a><a class="r-btn claro" href="${url("/inventario/cargar")}">Cargar productos</a><a class="r-btn claro" href="${url("/inventario/cargar")}&amp;ver=factura">Llegó mercancía</a></p>
         ${inv.desconocidos.length ? `<div class="r-error" role="alert">Tu programa de caja vendió códigos que no están en Tapin: ${e(inv.desconocidos.join(", "))}. Escríbelos abajo en su producto y corrige cuántos quedan.
           <form method="POST" action="${url("/inventario/desconocidos")}" style="margin-top:8px;"><button type="submit" class="r-btn claro">Ya los revisé</button></form></div>` : ""}
         <h3 class="p-sub">Lo que falta</h3>
@@ -891,6 +1001,7 @@ function montar(app, alm, d) {
           ${l.length > sinContar || ins.some((x) => x.quedan !== null) ? `<form class="i-cada" method="POST" action="${url("/inventario/dias")}"><label>Compro mercancía cada <input class="r-campo" name="dias" type="number" min="1" max="60" step="1" required value="${cada}"> días</label><button type="submit" class="r-btn claro">Guardar</button></form>
           <p class="r-suave">${aprendiendo.length ? `Tapin está aprendiendo cuánto se vende de ${aprendiendo.length === 1 ? "1 producto" : `${aprendiendo.length} productos`}. Necesita ${DIAS_PARA_APRENDER} días con producto para decirte cuánto comprar.` : "“Compra” es lo que necesitas para llegar a la próxima compra, según tus ventas de las últimas 4 semanas. Es una guía: súbelo si viene una fecha especial."}</p>` : ""}
         </div>
+        ${perdidas(l.concat(ins), inv, url, cant)}
         ${T ? pestanas(T, ins, todos, inv, url, cant) : ""}
         ${T ? `<div class="i-panel" id="i-p-unidad" role="tabpanel" aria-labelledby="i-t-unidad" hidden><p class="r-suave">${e(T.directo)}</p>` : `<h3 class="p-sub">Tus productos</h3>`}
         ${l.length ? `<p class="r-suave">Cambia solo lo que necesites y guarda una vez. Deja “Quedan” vacío en lo que no quieras controlar.${T ? "" : " Si escribes el pasillo, tus clientes ven por dónde ir a buscar cada cosa."}</p>
@@ -905,6 +1016,7 @@ function montar(app, alm, d) {
         <details class="r-caja"><summary><b>Entradas y salidas</b></summary>
           ${inv.movimientos.length ? `<ul class="i-falta">${inv.movimientos.slice(0, 40).map((m) => `<li><span>${e(m.nombre)}<small>${e(fecha(m.cuando))}, ${e(m.motivo)}${m.quien ? `, ${e(m.quien)}` : ""}</small></span><b>${m.delta > 0 ? "+" : "−"}${num(Math.abs(m.delta))}<small>quedan ${num(m.queda)}</small></b></li>`).join("")}</ul>`
     : `<p class="r-suave">Aquí verás cada venta, devolución, conteo y entrada de mercancía.</p>`}
+          <p class="i-acciones" style="margin-top:12px;"><a class="r-btn claro" href="${url("/inventario/descargar")}">Descargar inventario para Excel</a>${inv.movimientos.length ? `<a class="r-btn claro" href="${url("/inventario/descargar")}&amp;que=movimientos">Descargar entradas y salidas</a>` : ""}</p>
         </details>
         <details class="r-caja"${clave ? " open" : ""}>
           <summary><b>¿Ya tienes un programa de caja?</b> <span class="cobro-estado${conectado ? " si" : ""}">${conectado ? "Conectado" : clave ? "Esperando" : "Sin conectar"}</span></summary>
@@ -1006,6 +1118,11 @@ function montar(app, alm, d) {
       .i-nombre{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;overflow-wrap:anywhere;}
       .i-nombre small{flex:1 1 100%;color:var(--r-suave);}
       .i-acciones{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 6px;}
+      .i-perdida summary{cursor:pointer;}
+      .i-perdida-form{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.3fr);gap:0 12px;align-items:end;}
+      .i-perdida-form label:nth-of-type(4){grid-column:1/3;}
+      .i-perdida-form .r-btn{margin:0 0 12px;}
+      @media(max-width:640px){.i-perdida-form{grid-template-columns:minmax(0,1fr);}.i-perdida-form label:nth-of-type(4){grid-column:auto;}}
       .i-acciones .r-btn{text-decoration:none;margin:0;}
       .i-cada{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;}
       .i-cada .r-campo{width:76px;margin:0 4px;text-align:center;}
@@ -1295,10 +1412,11 @@ function clienteCaja(D) {
     if (cuerpo) headers["Content-Type"] = "application/json";
     const r = await fetch(direccion(sub), { method: cuerpo ? "POST" : "GET", headers, body: cuerpo ? JSON.stringify(cuerpo) : undefined, cache: "no-store" });
     const j = await r.json().catch(() => ({}));
-    if (j.productos) { D.productos = j.productos; D.ventas = j.ventas; }
+    if (j.productos) { D.productos = j.productos; D.ventas = j.ventas; D.puntos = j.puntos; $("c-puntos").hidden = !D.puntos; }
     if (!r.ok) throw new Error(j.error || "No se pudo. Inténtalo de nuevo.");
     return j;
   }
+  $("c-puntos").hidden = !D.puntos;
   const error = (m) => { $("c-error").textContent = m || ""; $("c-error").hidden = !m; };
   const aviso = (m) => { $("c-ok").textContent = m || ""; $("c-ok").hidden = !m; };
   const producto = (id) => D.productos.find((p) => p.id === id);
@@ -1409,15 +1527,22 @@ function clienteCaja(D) {
   $("c-vaciar").onclick = () => { if (!enviando) { venta.clear(); intento = ""; error(""); pintarVenta(); $("c-buscar").focus(); } };
   $("c-registrar").onclick = async () => {
     if (enviando || !venta.size) return;
+    const cel = D.puntos ? $("c-cel").value.trim() : "";
+    if (cel && !$("c-acepta").checked) { error("Marca que el cliente acepta sumar puntos con su celular, o borra el celular."); $("c-acepta").focus(); return; }
     enviando = true; error(""); aviso(""); pintarVenta();
     if (!intento) intento = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
     try {
       const j = await llamar("/venta", {
         intento, pago: document.querySelector("input[name=c-pago]:checked").value, total: total(),
         items: [...venta].map(([id, cantidad]) => ({ id, cantidad })),
+        ...(cel ? { puntos: { celular: cel, acepta: true, ...($("c-correo").value.trim() ? { correo: $("c-correo").value.trim() } : {}) } } : {}),
       });
       venta.clear(); intento = "";
+      $("c-cel").value = ""; $("c-correo").value = ""; $("c-acepta").checked = false;
+      const p = j.puntosVenta;
       aviso("Venta #" + j.numero + " registrada por " + pesos(j.total) + "."
+        + (p ? " Celular terminado en " + p.cel + ": " + (p.n ? "ganó " + p.n + (p.n === 1 ? " punto" : " puntos") + ", " : "") + "ahora tiene " + p.total + (p.total === 1 ? " punto." : " puntos.")
+          + (p.codigo ? " Es su primera vez: dile su código de puntos, " + p.codigo + ". Lo necesita para cambiar premios." : "") : "")
         + (j.revisar && j.revisar.length ? " Según el inventario ya no quedaban: " + j.revisar.join(", ") + ". Cuéntalos otra vez." : ""));
     } catch (err) {
       error(err instanceof TypeError ? "Sin conexión. La venta sigue aquí: toca Registrar otra vez." : err.message);
