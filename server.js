@@ -2642,7 +2642,7 @@ app.get("/codigos", limitarIntentosAdmin, (req, res) => {
         <div class="content">
           <div class="eyebrow">Aprovisionamiento</div>
           <h1 class="titulo-pagina">Códigos de activación</h1>
-          <div class="subtitulo">Genera un código por cada tarjeta física antes de tener el cliente, prográmala con esa URL, y actívala después con los datos reales.</div>
+          <div class="subtitulo">Genera un código por cada tarjeta física antes de tener el cliente, prográmala con esa URL, y actívala después con los datos reales. Estos códigos son para las tarjetas de reseñas. Para las placas "Pide aquí", usa <a href="/admin/placas">Placas Pide aquí</a>.</div>
 
           <div class="panel-generar">
             <form method="POST" action="/codigos/generar?key=${key}">
@@ -7057,13 +7057,13 @@ app.get("/mis-negocios", (req, res) => {
         <aside class="lado">
           <a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 30)}</a>
           <div style="position:relative;z-index:1;">
-            <h2>Tu restaurante, en un solo lugar.</h2>
-            <p>Dueños, cocina, meseros y clientes: cada uno entra a lo suyo.</p>
+            <h2>Tu negocio, en un solo lugar.</h2>
+            <p>Restaurante, bar, tienda, hotel o peluquería. El dueño, el equipo y los clientes entran cada uno a lo suyo.</p>
             <ul class="lista">
-              <li><span>${ICONO.pedidos}</span>Pedidos y mesas en vivo</li>
-              <li><span>${ICONO.menu}</span>Tu menú y tus precios</li>
-              <li><span>${ICONO.equipo}</span>Cocina, caja y meseros</li>
-              <li><span>${ICONO.estrella}</span>Ventas y reseñas en Google</li>
+              <li><span>${ICONO.pedidos}</span>Pedidos y ventas en vivo</li>
+              <li><span>${ICONO.menu}</span>Tus productos, precios e inventario</li>
+              <li><span>${ICONO.equipo}</span>Tu equipo, cada uno desde su celular</li>
+              <li><span>${ICONO.estrella}</span>Cobros y reseñas en Google</li>
             </ul>
           </div>
           <a class="volver" href="/">← Volver al inicio</a>
@@ -7081,14 +7081,14 @@ app.get("/mis-negocios", (req, res) => {
             <p class="paso">¿Quién eres?</p>
             <div class="roles" role="tablist" aria-label="¿Quién eres?">
               ${botonRol("dueno", ICONO.tienda, "Dueño o encargado", "Panel del negocio", true)}
-              ${botonRol("cocina", ICONO.cocina, "Cocina o caja", "Preparar y cobrar", false)}
-              ${botonRol("mesero", ICONO.mesero, "Mesero", "Llevar y atender mesas", false)}
+              ${botonRol("cocina", ICONO.cocina, "Preparación o caja", "Preparar y cobrar", false)}
+              ${botonRol("mesero", ICONO.mesero, "Atención", "Mesero, vendedor o recepción", false)}
               ${botonRol("cliente", ICONO.cliente, "Cliente", "Mi cuenta personal", false)}
             </div>
 
             <section class="panel-rol" data-panel="cliente" hidden>
               <h3>Mi cuenta</h3>
-              <p class="explica">Guarda tus restaurantes favoritos y tu historial de reseñas. Para ver el menú, pedir y pagar en la mesa no necesitas cuenta.</p>
+              <p class="explica">Guarda tus lugares favoritos y tu historial de reseñas. Para ver lo que ofrecen, pedir y pagar no necesitas cuenta.</p>
               ${botonGoogle("cliente")}
               <form method="POST" action="/cliente/login">
                 <label for="correo-cliente">Correo</label>
@@ -7105,36 +7105,36 @@ app.get("/mis-negocios", (req, res) => {
             </section>
 
             <section class="panel-rol" data-panel="cocina" hidden>
-              <h3>Cocina o caja</h3>
-              <p class="explica">Ves los pedidos que llegan, los preparas y marcas los pagos.</p>
+              <h3>Preparación o caja</h3>
+              <p class="explica">Ves los pedidos que llegan, los preparas o los alistas, y marcas los pagos. En un restaurante es la cocina; en un bar, la barra.</p>
               <form method="GET" action="/equipo">
                 <input type="hidden" name="rol" value="cocina">
                 <label for="negocio-cocina">Código del negocio</label>
                 <input type="text" id="negocio-cocina" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
-                <button class="boton" type="submit">Entrar a la cocina</button>
+                <button class="boton" type="submit">Entrar</button>
               </form>
               <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
             </section>
 
             <section class="panel-rol" data-panel="mesero" hidden>
-              <h3>Mesero</h3>
-              <p class="explica">Llevas los pedidos listos a cada mesa, atiendes cuando piden la cuenta o ayuda, y cobras.</p>
+              <h3>Atención</h3>
+              <p class="explica">Entregas los pedidos listos, atiendes a los clientes cuando piden ayuda o la cuenta, y cobras. Sirve para meseros, vendedores y recepción.</p>
               <form method="GET" action="/equipo">
                 <input type="hidden" name="rol" value="mesero">
                 <label for="negocio-mesero">Código del negocio</label>
                 <input type="text" id="negocio-mesero" name="negocio" required maxlength="200" autocomplete="off" placeholder="Te lo da el dueño">
-                <button class="boton" type="submit">Entrar como mesero</button>
+                <button class="boton" type="submit">Entrar</button>
               </form>
               <p class="nota">La primera vez, el dueño o encargado activa tu celular con su PIN.</p>
             </section>
 
             <section class="panel-rol" data-panel="dueno">
             <h3>Panel del negocio</h3>
-            <p class="explica">Pedidos, mesas, menú, equipo, cobros, ventas y reseñas.</p>
+            <p class="explica">Pedidos, ventas, productos, inventario, equipo, cobros y reseñas.</p>
             ${botonGoogle("dueno")}
             <form method="POST" action="/mi-panel-entrar">
               <label for="negocio">Nombre de tu negocio o tu correo</label>
-              <input type="text" id="negocio" name="slug" required autocomplete="username" placeholder="Ej: cafe-la-esquina">
+              <input type="text" id="negocio" name="slug" required autocomplete="username" placeholder="Ej: la-esquina">
               <label for="clave-negocio">Clave</label>
               <div class="campo-clave">
                 <input type="password" id="clave-negocio" name="key" required placeholder="Tu clave" autocomplete="current-password">

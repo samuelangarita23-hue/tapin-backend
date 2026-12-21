@@ -24,6 +24,7 @@ const PERMITIDAS = [
   /^\/img\/placa-mesa\.webp$/,
   /^\/img\/placa-plana\.webp$/,
   /^\/menu\/[a-z0-9]+$/,
+  /^\/p\/[a-z0-9]+$/, // placas "Pide aquí": llevan a la mesa conectada
   /^\/mesa\/[a-z0-9]+\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
   // (cualquier negocio: los que se registran en pruebas tambien atienden clientes)
   // Cuenta abierta: dividir la cuenta y la página de cada parte.

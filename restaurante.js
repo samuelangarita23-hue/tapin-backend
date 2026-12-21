@@ -1317,6 +1317,89 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(302, `/mesa/${encodeURIComponent(req.params.slug)}/${GENERAL}`);
   });
 
+  // ---------- Placas "Pide aquí" ----------
+  // Todas las placas se imprimen iguales; cada una lleva un código propio
+  // (QR + chip) que apunta a /p/CODIGO. El dueño la conecta desde su panel a
+  // una mesa, habitación o caja. Las tarjetas de reseñas (/r/) no se tocan.
+  const PLACAS_FILE = path.join(DATA_DIR, "placas.json");
+  const leerPlacas = () => leerJson(PLACAS_FILE);
+  const guardarPlacas = (p) => guardarJson(PLACAS_FILE, p);
+  const LETRAS_PLACA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sin 0/O/1/I
+  // Acepta el código o la dirección completa del QR ("…/p/ABC2345").
+  function codigoDePlaca(txt) {
+    const s = String(txt || "").trim().toUpperCase();
+    const m = s.match(/\/P\/([A-Z0-9]+)/);
+    const c = (m ? m[1] : s).replace(/[^A-Z0-9]/g, "");
+    return /^[A-Z0-9]{5,10}$/.test(c) ? c : "";
+  }
+  function placasDe(slug) {
+    return Object.entries(leerPlacas()).filter(([, p]) => p.slug === slug).map(([codigo, p]) => ({ codigo, ...p }));
+  }
+
+  app.get("/p/:codigo", limitarIntentos(60, 10), (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const codigo = codigoDePlaca(req.params.codigo);
+    const placa = codigo && leerPlacas()[codigo];
+    if (!placa) return paginaMensaje(res, 404, "Esta placa no existe", "Revisa que el código esté completo o pide ayuda en el lugar.");
+    if (placa.slug && placa.mesa && obtenerNegocio(placa.slug)) {
+      const rest = leerRestaurante(placa.slug);
+      if (rest.mesas.some((m) => m.codigo === placa.mesa)) {
+        return res.redirect(302, `/mesa/${encodeURIComponent(placa.slug)}/${placa.mesa}`);
+      }
+    }
+    if (placa.slug) return paginaMensaje(res, 404, "Esta placa todavía no tiene lugar", "Pide ayuda en el lugar. Si eres el dueño, conéctala a un lugar desde tu panel de Tapin.");
+    res.status(404).send(pagina("Placa sin conectar", ".codigo-placa{font:800 2.4rem/1 'DM Sans',sans-serif;letter-spacing:.12em;margin:18px 0;}", `
+      <div class="content" style="max-width:460px;text-align:center;">
+        <h1 class="titulo-pagina">Esta placa todavía no está conectada</h1>
+        <p class="r-suave">Si eres cliente, pide ayuda en el lugar.</p>
+        <p class="r-suave"><b>Si eres el dueño:</b> entra a tu panel de Tapin, ve a la sección de los <b>QR</b> y escribe este código en <b>Conectar una placa</b>:</p>
+        <div class="codigo-placa">${escaparHtmlBase(codigo)}</div>
+        <a class="r-btn" href="/entrar">Entrar a mi panel</a>
+      </div>`));
+  });
+
+  // Administrador de Tapin: crea códigos para mandar a imprimir.
+  app.get("/admin/placas", (req, res) => {
+    if (!adminSesionValida(req)) return paginaMensaje(res, 401, "No autorizado", "Entra primero como administrador.");
+    res.setHeader("Cache-Control", "no-store");
+    const origen = `${req.protocol}://${req.get("host")}`;
+    const todas = Object.entries(leerPlacas()).sort((a, b) => String(b[1].creado).localeCompare(String(a[1].creado)));
+    const nuevas = String(req.query.nuevas || "").split(",").filter(Boolean);
+    const filas = todas.map(([c, p]) => {
+      const n = p.slug ? obtenerNegocio(p.slug) : null;
+      const donde = !p.slug ? "Sin conectar" : `${n ? n.nombre : p.slug}${p.mesa ? "" : " (sin lugar)"}`;
+      return `<tr><td><b>${escaparHtmlBase(c)}</b></td><td>${escaparHtmlBase(donde)}</td><td><code>${escaparHtmlBase(origen + "/p/" + c)}</code></td></tr>`;
+    }).join("");
+    res.send(pagina("Placas Pide aquí", "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:8px 10px;border-bottom:1px solid #e3e3dc;text-align:left;font-size:.85rem}textarea{width:100%;height:160px;font:13px monospace}", `
+      <div class="content">
+        <h1 class="titulo-pagina">Placas "Pide aquí"</h1>
+        <p class="r-suave">Cada código va en el QR y en el chip de una placa. El dueño la conecta a su mesa, habitación o caja desde su panel.</p>
+        <form class="r-caja" method="POST" action="/admin/placas/generar">
+          <label>¿Cuántos códigos nuevos?<input class="r-campo" type="number" name="cantidad" value="20" min="1" max="500"></label>
+          <button type="submit" class="r-btn">Crear códigos</button>
+        </form>
+        ${nuevas.length ? `<div class="r-caja"><p><b>${nuevas.length} códigos nuevos.</b> Copia estas direcciones para la imprenta (una por placa):</p>
+          <textarea readonly>${nuevas.map((c) => escaparHtmlBase(origen + "/p/" + c)).join("\n")}</textarea></div>` : ""}
+        <table><tr><th>Código</th><th>Negocio</th><th>Dirección</th></tr>${filas || "<tr><td colspan='3'>Todavía no hay placas.</td></tr>"}</table>
+      </div>`));
+  });
+
+  app.post("/admin/placas/generar", limitarIntentos(20, 15), (req, res) => {
+    if (!adminSesionValida(req)) return paginaMensaje(res, 401, "No autorizado", "Entra primero como administrador.");
+    const cantidad = Math.min(500, Math.max(1, parseInt((req.body || {}).cantidad, 10) || 1));
+    const placas = leerPlacas();
+    const nuevas = [];
+    while (nuevas.length < cantidad) {
+      let c = "";
+      for (let i = 0; i < 7; i++) c += LETRAS_PLACA[crypto.randomInt(LETRAS_PLACA.length)];
+      if (placas[c]) continue;
+      placas[c] = { creado: ahoraIso() };
+      nuevas.push(c);
+    }
+    guardarPlacas(placas);
+    res.redirect(303, "/admin/placas?nuevas=" + nuevas.join(","));
+  });
+
   // Lo que el cliente puede ver de su comanda.
   function comandaPublica(slug, rest, o, comandas) {
     return {
@@ -2836,9 +2919,23 @@ module.exports = function montarRestaurante(app, deps) {
       </details>`;
     }).join("");
 
+    const misPlacas = placasDe(slug);
+    const placaDe = (mesa) => misPlacas.filter((p) => p.mesa === mesa);
+    const quitarPlaca = (p) => `<form method="POST" action="${url(`/placa/${p.codigo}/quitar`)}" style="display:inline;" data-confirmar="La placa ${e(p.codigo)} dejará de abrir esta mesa. ¿Desconectarla?">
+          <button type="submit" class="r-btn claro">Desconectar</button></form>`;
+    const conectarPlaca = rest.mesas.length ? `
+        <h3 class="p-sub">Conectar una placa</h3>
+        <form class="r-caja" method="POST" action="${url("/placa")}">
+          <p class="r-suave">Escanea tu placa Tapin con el celular: te muestra su código. Escríbelo aquí y elige dónde va. Si la cambias de lugar, solo la vuelves a conectar.</p>
+          <label>Código de la placa<input class="r-campo" name="codigo" maxlength="80" required autocomplete="off" autocapitalize="characters" placeholder="Ej: K7P2M9Q"></label>
+          <label>Va en<select class="r-campo" name="mesa" required>${rest.mesas.map((m) => `<option value="${e(m.codigo)}">${e(m.nombre)}</option>`).join("")}</select></label>
+          <button type="submit" class="r-btn">Conectar placa</button>
+        </form>
+        ${misPlacas.filter((p) => !rest.mesas.some((m) => m.codigo === p.mesa)).map((p) => `<div class="r-caja"><b>Placa ${e(p.codigo)}</b> <span class="r-suave">sin lugar: conéctala otra vez.</span> ${quitarPlaca(p)}</div>`).join("")}` : "";
     const mesas = rest.mesas.map((m) => `
       <details class="r-caja">
-        <summary><b>${e(m.nombre)}</b></summary>
+        <summary><b>${e(m.nombre)}</b>${placaDe(m.codigo).length ? ` <span class="m-cuenta">Con placa</span>` : ""}</summary>
+        ${placaDe(m.codigo).map((p) => `<p>Placa <b>${e(p.codigo)}</b> ${quitarPlaca(p)}</p>`).join("")}
         ${enlace(`${origen}/mesa/${s}/${m.codigo}`)}
         <form method="POST" action="${url(`/mesa/${m.codigo}/borrar`)}" data-confirmar="La tarjeta de esta mesa dejará de funcionar. ¿Borrarla?">
           <button type="submit" class="r-btn rojo">Borrar mesa</button>
@@ -3393,6 +3490,7 @@ ${seccionResumen}
           <label>Nombre<input class="r-campo" name="nombre" maxlength="40" required placeholder="Ej: Mesa 1"></label>
           <button type="submit" class="r-btn">Agregar mesa</button>
         </form>
+        ${conectarPlaca}
 
         <h3 class="p-sub">¿Ya tienes un QR?</h3>
         <div class="r-caja">
@@ -4278,6 +4376,47 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
     const rest = leerRestaurante(req.params.slug);
     rest.mesas = rest.mesas.filter((m) => m.codigo !== req.params.codigo);
     guardarRestaurante(req.params.slug, rest);
+    // Sus placas siguen siendo del negocio, pero sin lugar hasta reconectarlas.
+    const placas = leerPlacas();
+    let cambio = false;
+    for (const p of Object.values(placas)) if (p.slug === req.params.slug && p.mesa === req.params.codigo) { delete p.mesa; cambio = true; }
+    if (cambio) guardarPlacas(placas);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/placa`, exigirDueno, limitarIntentos(30, 15), (req, res) => {
+    const { slug } = req.params;
+    const rest = leerRestaurante(slug);
+    const codigo = codigoDePlaca((req.body || {}).codigo);
+    const mesa = rest.mesas.find((m) => m.codigo === String((req.body || {}).mesa || ""));
+    const placas = leerPlacas();
+    const placa = codigo && placas[codigo];
+    if (!placa) return paginaMensaje(res, 400, "Ese código no existe", "Escanea la placa con el celular y copia el código que aparece, sin espacios.");
+    if (placa.slug && placa.slug !== slug) return paginaMensaje(res, 400, "Esa placa es de otro negocio", "Si la compraste usada, escríbenos para liberarla.");
+    if (!mesa) return paginaMensaje(res, 400, "Elige dónde va", "Vuelve al panel y elige la mesa de la placa.");
+    placa.slug = slug;
+    placa.mesa = mesa.codigo;
+    placa.conectada = ahoraIso();
+    guardarPlacas(placas);
+    anotar(rest, quienPanel(req), `Conectó la placa ${codigo} a ${mesa.nombre}`);
+    guardarRestaurante(slug, rest);
+    res.redirect(303, urlPanel(req) + "#mesas");
+  });
+
+  app.post(`${rutaPanel}/placa/:codigo/quitar`, exigirDueno, (req, res) => {
+    const { slug } = req.params;
+    const placas = leerPlacas();
+    const codigo = codigoDePlaca(req.params.codigo);
+    const placa = codigo && placas[codigo];
+    if (placa && placa.slug === slug) {
+      delete placa.slug;
+      delete placa.mesa;
+      delete placa.conectada;
+      guardarPlacas(placas);
+      const rest = leerRestaurante(slug);
+      anotar(rest, quienPanel(req), `Desconectó la placa ${codigo}`);
+      guardarRestaurante(slug, rest);
+    }
     res.redirect(303, urlPanel(req) + "#mesas");
   });
 
