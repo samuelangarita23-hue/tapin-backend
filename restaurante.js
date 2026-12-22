@@ -2891,7 +2891,7 @@ module.exports = function montarRestaurante(app, deps) {
     leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
     puntosActiva: puntos.activa, celularPuntos: puntos.celularValido, correoPuntos: puntos.correoValido, puntosDePedido: (slug, rest, o) => panelPuntos.dePedido(slug, rest, o),
     exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
-    datosProducto, MAX_PRODUCTOS,
+    datosProducto, MAX_PRODUCTOS, precioExtra: Number(deps.PRECIO_INVENTARIO_COP) || 0,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
   });
   app.get(rutaPanel, exigirDueno, (req, res) => {
@@ -4730,6 +4730,10 @@ ${lectorLocal.prepararTextoLeido.toString()}${DATO}
       return Object.fromEntries([...negociosConComandas].map((slug) => [slug, copia(comandasDe(slug) || {})]));
     },
     todosLosInventarios: () => inventario.todos(),
+    // Extras que se suman a la mensualidad: solo el inventario, mientras esté activo.
+    extrasMensuales(slug) {
+      try { return inventario.activo(slug) ? Number(deps.PRECIO_INVENTARIO_COP) || 0 : 0; } catch { return 0; }
+    },
     habilitado(slug) {
       try { return !!leerRestaurante(slug).habilitado; } catch { return false; }
     },

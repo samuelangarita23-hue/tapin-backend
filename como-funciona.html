@@ -193,8 +193,8 @@ const TOURS = {
     { c: "Llama", t: "Llama al mesero con un toque", l: "Pide ayuda o la cuenta desde la mesa. El mesero recibe el aviso al instante en su celular.",
       s: () => E(0, `<h4>Mesa 4</h4>`) + E(.1, `<div class="fila"><div class="boton rojo">Llamar al mesero</div><div class="boton oro">Pedir la cuenta</div></div>`)
         + E(1, `<div class="toast">Listo: el mesero ya viene</div>`) + E(1.4, `<div class="tarj"><div><b>Total de la mesa</b><small>Pagado en línea</small></div><span class="precio">$28.000</span></div>`) },
-    { c: "Califica", t: "Cuenta cómo te fue", l: "Si te encantó, te lleva a dejar tu reseña en Google. Si algo salió mal, se lo cuentas al negocio en privado para que lo arregle.",
-      s: () => E(0, tarjetaTapin("resena", true)) + E(.15, `<h4 style="text-align:center">¿Cómo te atendimos?</h4>`) + E(.2, `<div class="estrellas" id="est">★★★★★</div>`) + E(1.6, `<div class="boton">Publicar en Google</div>`) + E(1.8, `<div class="tarj"><div><small>¿Algo no estuvo bien? Escríbenos en privado y lo arreglamos.</small></div></div>`),
+    { c: "Califica", t: "Cuenta cómo te fue", l: "Al terminar, el negocio te invita a contar en Google cómo te fue. Todas las opiniones cuentan, buenas o malas.",
+      s: () => E(0, tarjetaTapin("resena", true)) + E(.15, `<h4 style="text-align:center">¿Cómo te atendimos?</h4>`) + E(.2, `<div class="estrellas" id="est">★★★★★</div>`) + E(1.6, `<div class="boton">Publicar en Google</div>`),
       vivo: (app) => { let n = 0; const e = app.querySelector("#est"); return setInterval(() => { n = Math.min(5, n + 1); e.innerHTML = "<b>" + "★".repeat(n) + "</b>" + "★".repeat(5 - n); }, 260); } },
   ],
   negocios: [
@@ -202,7 +202,7 @@ const TOURS = {
       s: () => E(0, `<h4>Subir todo el menú</h4>`) + E(.1, `<div class="fila"><span class="chip si">Fotos</span><span class="chip">PDF</span><span class="chip">Word</span><span class="chip">Enlace</span></div>`)
         + E(.2, `<div class="tarj"><div style="flex:1"><b>Leyendo tu carta…</b><div class="carga" style="margin-top:6px"><i></i></div></div></div>`)
         + plato("#a0673a", "Capuchino", "Bebidas", "$8.500", 1.9) + plato("#c4803d", "Croissant", "Para comer", "$11.000", 2.1) + E(2.3, `<div class="boton">Guardar 24 productos</div>`) },
-    { c: "Mesas y QR", t: "Cada mesa con su QR o tarjeta", l: "Creas tus mesas y cada una tiene su enlace. Lo pones en un QR o en una tarjeta que se toca con el celular.",
+    { c: "Mesas y QR", t: "Cada mesa con su QR o placa", l: "Creas tus mesas y cada una tiene su enlace. Lo pones en un QR o en una placa que se toca con el celular.",
       s: () => E(0, `<h4>Mesas y QR</h4>`) + ["Mesa 1", "Mesa 2", "Mesa 3", "Barra"].map((m, i) => E(.15 + i * .12, `<div class="tarj"><div class="qr"></div><div><b>${m}</b><small>tapincol.com/mesa/…</small></div></div>`)).join("") },
     { c: "En vivo", t: "Todas tus mesas, en vivo", l: "De un vistazo: quién pide ayuda, quién quiere la cuenta y qué pedido está listo. Lo urgente sale primero y suena.",
       s: () => E(0, `<h4>Mesas en vivo</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>3</b><span>en curso</span></div><div class="kpi"><b>$184.500</b><span>ventas de hoy</span></div></div>`)
@@ -222,7 +222,7 @@ const TOURS = {
     { c: "Tus cifras", t: "Tus ventas, claras", l: "Ventas de hoy y de la semana, lo más vendido, tus horas y días con más movimiento. Sin hojas de cálculo.",
       s: () => E(0, `<h4>Resumen</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>$184.500</b><span>hoy · ▲ 12% vs. ayer</span></div><div class="kpi"><b>$1,2 M</b><span>últimos 7 días</span></div><div class="kpi"><b>$23.000</b><span>pedido promedio</span></div><div class="kpi"><b>Capuchino</b><span>lo más vendido</span></div></div>`)
         + E(.3, `<div class="barrasv">${[40, 55, 35, 62, 80, 95, 70].map((h, i) => `<i class="${i === 6 ? "hoy" : ""}" style="--h:${h}%;--d:${.4 + i * .08}s"></i>`).join("")}</div>`) },
-    { c: "Reseñas", t: "Más reseñas en Google", l: "Los clientes felices dejan su reseña en Google con un toque. Las quejas te llegan a ti en privado, para que las resuelvas.",
+    { c: "Reseñas", t: "Más reseñas en Google", l: "Al terminar, Tapin invita a todos tus clientes a dejar su reseña en Google con un toque. Más opiniones reales te ayudan a aparecer más.",
       s: () => E(0, `<h4>Reseñas</h4>`) + E(.1, `<div class="kpis"><div class="kpi"><b>4,8 ★</b><span>promedio</span></div><div class="kpi"><b>126</b><span>toques este mes</span></div></div>`)
         + E(.3, `<div class="tarj"><div><b>★★★★★ → Google</b><small>“Muy rico el capuchino”</small></div></div>`) + E(.5, `<div class="tarj"><div><b>★★ → solo para ti</b><small>“Se demoró la cuenta” · Resolver</small></div></div>`) },
   ],
