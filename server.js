@@ -8248,7 +8248,13 @@ app.get("/", (req, res) => {
         <meta property="og:type" content="website">
         <meta property="og:url" content="https://tapincol.com">
         <meta property="og:locale" content="es_CO">
-        <meta name="twitter:card" content="summary">
+        <meta property="og:site_name" content="Tapin">
+        <meta property="og:image" content="https://tapincol.com/img/compartir.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Tapin: tus clientes piden desde su celular">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:image" content="https://tapincol.com/img/compartir.png">
         <meta name="twitter:title" content="Tapin — Pedidos desde el celular para cualquier negocio">
         <meta name="twitter:description" content="Muestra tu menú o catálogo, recibe pedidos desde el celular y consigue más reseñas en Google.">
         <link rel="canonical" href="https://tapincol.com">
@@ -8439,7 +8445,7 @@ app.get("/", (req, res) => {
                 </div>
               </div>
               <div class="donde-p" id="donde">
-                <img src="${FOTO_PLACA_PLANA}" alt="Placa Tapin que dice Pide aquí, con código QR" width="560" height="734" loading="lazy">
+                <img src="${FOTO_PLACA_PLANA}" alt="Placa Tapin que dice Pide aquí: acerca tu celular al punto verde o escanea el código" width="560" height="734" loading="lazy">
                 <div><h3>Placa para tu mesa o mostrador</h3><p>Es opcional y cuesta $${PRECIO_MESA_COP.toLocaleString("es-CO")} cada una. El cliente acerca el celular o apunta la cámara.</p><p style="margin-top:12px;">¿Ya tienes un código QR? En la mayoría de los casos te sirve.</p></div>
               </div>
             </div>
@@ -8498,14 +8504,14 @@ app.get("/", (req, res) => {
             <h2>¿Tienes otra pregunta?</h2>
             <p class="bajada">Escríbenos y te respondemos pronto.</p>
             <div class="botones"><a class="boton oro" href="/registro">Probar 30 días gratis</a><a class="boton linea" href="https://wa.me/573003489609" target="_blank" rel="noopener">Escribir por WhatsApp</a></div>
-            <p class="correo"><a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a></p>
+            <p class="correo"><a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a> · <a href="https://www.instagram.com/tapin.col/" target="_blank" rel="noopener">Instagram @tapin.col</a></p>
           </section>
         </main>
         <a class="wa-flotante" href="https://wa.me/573003489609" target="_blank" rel="noopener" aria-label="Escríbenos por WhatsApp">WhatsApp</a>
 
         <footer class="site-footer">
           <span>© ${new Date().getFullYear()} Tapin. Hecho en Colombia.</span>
-          <nav aria-label="Enlaces del pie"><a href="/mis-negocios">Entrar a mi panel</a><a href="/como-funciona">Recorrido paso a paso</a><a href="/descubre">Descubrir negocios</a><a href="/privacidad">Privacidad</a><a href="/terminos">Términos</a><a href="/admin">Administrador</a></nav>
+          <nav aria-label="Enlaces del pie"><a href="/mis-negocios">Entrar a mi panel</a><a href="/como-funciona">Recorrido paso a paso</a><a href="https://www.instagram.com/tapin.col/" target="_blank" rel="noopener">Instagram</a><a href="/privacidad">Privacidad</a><a href="/terminos">Términos</a></nav>
         </footer>
         <script>
           // WhatsApp aparece al pasar la portada para no tapar los ejemplos.
@@ -8601,7 +8607,7 @@ const PRECIO_RESTAURANTE_ANTERIOR_COP = 149900;
 const PRECIO_MESA_COP = 30000;
 // Foto de la placa en la sección de precios ("" = sin foto todavía).
 const FOTO_PLACA = "/img/placa-mesa.webp?v=11";
-const FOTO_PLACA_PLANA = "/img/placa-plana.webp?v=2";
+const FOTO_PLACA_PLANA = "/img/placa-pide-aqui.png?v=1";
 const WA_PRUEBA = "https://wa.me/573003489609?text=" + encodeURIComponent("Hola, quiero probar Tapin 30 días gratis en mi restaurante. Mi negocio se llama: ");const PRECIO_PRO_COP = 60000;
 const PRECIO_PRO_ANUAL_COP = 648000; // pago único, cubre 12 meses (~10% más barato que mes a mes)
 // Mientras más locales activos en Plan Pro tenga el mismo negocio, más paga
@@ -9814,6 +9820,20 @@ app.get("/img/placa-mesa.webp", (req, res) => {
   });
 });
 
+// Placa "Pide aquí" definitiva (punto verde y QR), para la portada.
+app.get("/img/placa-pide-aqui.png", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/png").sendFile(path.join(__dirname, "placa-pide-aqui.png"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+});
+// Imagen que muestran WhatsApp, Facebook, etc. al compartir el enlace de la portada.
+app.get("/img/compartir.png", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/png").sendFile(path.join(__dirname, "compartir.png"), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+});
 // Placa de mesa sola (sin foto), para el inicio de la portada.
 app.get("/img/placa-plana.webp", (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=86400");
@@ -9839,7 +9859,7 @@ app.get("/robots.txt", (req, res) => {
 });
 
 app.get("/sitemap.xml", (req, res) => {
-  const paginas = ["/", "/conoce", "/descubre", "/cliente", "/mis-negocios", "/pedido", "/privacidad", "/terminos"];
+  const paginas = ["/", "/como-funciona", "/registro", "/demo-menu", "/privacidad", "/terminos"];
   const urls = paginas
     .map((p) => `<url><loc>https://tapincol.com${p}</loc></url>`)
     .join("\n  ");
@@ -9954,19 +9974,33 @@ app.get("/terminos", (req, res) => {
           <div class="fecha">Última actualización: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}</div>
 
           <h2>1. Qué es Tapin</h2>
-          <p>Tapin es un servicio de tarjetas con tecnología NFC que permite a los clientes de un negocio calificar su experiencia con un toque, dirigiendo las calificaciones positivas a Google y gestionando las negativas de forma privada.</p>
+          <p>Tapin es un sistema para negocios en Colombia (restaurantes, cafeterías, tiendas, hoteles, peluquerías y otros). Permite mostrar el menú o catálogo, recibir pedidos desde el celular del cliente, ver los pedidos en vivo, cobrar con el sistema de pagos del propio negocio, llevar inventario, dar puntos a los clientes, conectarse con un programa de facturación electrónica e invitar a los clientes a dejar su reseña en Google. Tapin también vende tarjetas con chip NFC que llevan al cliente a la página de reseñas de Google del negocio.</p>
 
-          <h2>2. Planes y pagos</h2>
-          <p>El Plan Básico se cobra como pago único e incluye la tarjeta física, envío, y funciones esenciales. El Plan Pro se cobra mensualmente y se renueva automáticamente hasta que el negocio cancele. Los pagos se procesan a través de Wompi. Los precios vigentes están publicados en <a href="/conoce">/conoce</a> y pueden cambiar con previo aviso.</p>
+          <h2>2. Plan mensual y prueba gratis</h2>
+          <p>Los negocios nuevos pueden probar Tapin gratis durante 30 días, sin dar una tarjeta. Al terminar la prueba, el plan cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} COP al mes, sin permanencia mínima. Si el negocio no registra un medio de pago al terminar la prueba, su menú se pausa hasta que lo haga. El cobro mensual es automático en la tarjeta que registre el negocio y lo procesa Wompi. Si un cobro es rechazado, lo intentamos de nuevo y avisamos por correo; si sigue sin pagarse después de 7 días, el servicio se puede pausar.</p>
+          <p>También hay un plan anual de $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} COP (pagas 10 meses y usas 12), que se puede pagar hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses que usaste, a precio mensual, menos lo que ya pagaste.</p>
+          <p>Los negocios que se registraron con un precio anterior conservan ese precio. Si el precio cambia, avisamos con al menos 30 días de anticipación.</p>
 
-          <h2>3. Responsabilidad sobre las reseñas</h2>
-          <p>Tapin facilita la redirección de clientes a la plataforma de reseñas de Google, pero no controla, edita, ni garantiza el contenido de las reseñas publicadas por terceros en Google. Tapin tampoco publica reseñas en nombre de los clientes ni de los negocios.</p>
+          <h2>3. Placas y tarjetas</h2>
+          <p>Las placas para mesas (opcionales, $${PRECIO_MESA_COP.toLocaleString("es-CO")} COP cada una) y las tarjetas NFC de reseñas se pagan una sola vez, sin mensualidad. No son reembolsables una vez entregadas, salvo defectos de fabricación.</p>
 
-          <h2>4. Uso aceptable</h2>
-          <p>El negocio se compromete a usar Tapin de buena fe, sin incentivar reseñas falsas, sin manipular calificaciones, y sin usar el servicio para fines distintos a la gestión legítima de la reputación de su negocio.</p>
+          <h2>4. Pagos de los clientes del negocio</h2>
+          <p>Cuando un cliente paga un pedido en línea, el pago lo procesa el sistema de pagos que el negocio conectó (por ejemplo Wompi, Mercado Pago, Bold u otro) y el dinero llega directo a la cuenta del negocio. Tapin no recibe ese dinero ni cobra comisión por las ventas. Las devoluciones, contracargos y comisiones de ese sistema de pagos son responsabilidad del negocio y se manejan con ese proveedor. Los pagos en efectivo, transferencia o datáfono se confirman a mano en el negocio.</p>
 
-          <h2>5. Cancelación</h2>
-          <p>El Plan Pro puede cancelarse en cualquier momento; la suscripción permanece activa hasta el final del período ya pagado. El Plan Básico no es reembolsable una vez enviada la tarjeta física, salvo defectos de fabricación.</p>
+          <h2>5. Responsabilidades del negocio</h2>
+          <p>El negocio es responsable de los productos, precios, impuestos, disponibilidad y facturas que publica o emite con Tapin, y de atender a sus clientes. Tapin no es parte de la venta entre el negocio y su cliente. Las facturas electrónicas las emite el programa de facturación que el negocio conecte; Tapin solo le envía los datos del pedido.</p>
+
+          <h2>6. Reseñas en Google</h2>
+          <p>Tapin invita a todos los clientes por igual a dejar su reseña en Google y los lleva a la página de reseñas del negocio. No filtra ni oculta opiniones según la calificación, no publica reseñas en nombre de nadie y no controla lo que los clientes escriben en Google. El negocio se compromete a no ofrecer premios ni descuentos a cambio de reseñas y a no pedir reseñas falsas, como lo exigen las políticas de Google.</p>
+
+          <h2>7. Uso aceptable</h2>
+          <p>El negocio se compromete a usar Tapin de buena fe, a no publicar contenido ilegal o engañoso, y a cuidar las claves y los PIN de su cuenta y de su equipo.</p>
+
+          <h2>8. Cancelación</h2>
+          <p>El plan mensual se puede cancelar en cualquier momento desde el panel o escribiéndonos; el servicio sigue activo hasta el final del período ya pagado y no se hacen más cobros.</p>
+
+          <h2>9. Contacto</h2>
+          <p>Para preguntas, soporte o cancelaciones escríbenos por <a href="https://wa.me/573003489609">WhatsApp al +57 300 348 9609</a> o al correo <a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a>.</p>
 
           <h2>6. Disponibilidad del servicio</h2>
           <p>Hacemos nuestro mejor esfuerzo por mantener el servicio disponible de forma continua, pero no garantizamos disponibilidad ininterrumpida. No somos responsables por pérdidas derivadas de interrupciones del servicio fuera de nuestro control razonable.</p>
