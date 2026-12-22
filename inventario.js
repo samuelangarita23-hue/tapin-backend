@@ -945,7 +945,8 @@ function montar(app, alm, d) {
             <li>Cuando algo se acaba, sale “Agotado” y nadie más lo puede pedir.</li>
             <li>Ves en una lista lo que falta comprar.</li></ul>
           <p class="r-suave">Solo se controla lo que tú cuentes. Lo demás se sigue vendiendo como siempre.</p>
-          <form method="POST" action="${url("/inventario/activa")}"><input type="hidden" name="activa" value="si"><button type="submit" class="r-btn">Activar inventario</button></form>
+          ${d.precioExtra ? `<p><b>Es un extra de ${pesos(d.precioExtra)} al mes, IVA incluido.</b> Durante tu prueba gratis no se cobra. Si lo apagas, deja de cobrarse desde el próximo cobro.</p>` : ""}
+          <form method="POST" action="${url("/inventario/activa")}"><input type="hidden" name="activa" value="si"><button type="submit" class="r-btn">Activar inventario${d.precioExtra ? ` (+${pesos(d.precioExtra)} al mes)` : ""}</button></form>
         </div></section>`;
     }
     const T = TIPO_INV[rest.tipoLocal || "restaurante"] || null;

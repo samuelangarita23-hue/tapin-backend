@@ -1491,6 +1491,10 @@ function sugerenciaEtiquetaTarjeta(categoria) {
   return palabras[categoria] || "Tarjeta";
 }
 
+// Enlace seguro para un href: solo http(s), escapado. Si no sirve, "#".
+function urlSegura(u) {
+  try { const x = new URL(String(u || "")); return (x.protocol === "https:" || x.protocol === "http:") ? escaparHtml(x.href) : "#"; } catch { return "#"; }
+}
 function escaparHtml(texto) {
   return String(texto == null ? "" : texto)
     .replace(/&/g, "&amp;")
@@ -1505,7 +1509,10 @@ function escaparHtml(texto) {
 function esLinkGoogleValido(url) {
   const dominiosValidos = ["google.com", "g.page", "goo.gl", "maps.app.goo.gl"];
   try {
-    const host = new URL(url).hostname.replace(/^www\./, "");
+    const u = new URL(url);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    if (/["'<>\s]/.test(String(url))) return false; // nada que pueda salirse de un atributo
+    const host = u.hostname.replace(/^www\./, "");
     return dominiosValidos.some((d) => host === d || host.endsWith("." + d));
   } catch {
     return false;
@@ -2411,7 +2418,9 @@ app.post("/editar/:slug", limitarIntentosAdmin, (req, res) => {
     const { salt, hash } = hashClaveNegocio(`${slug.toLowerCase()}-panel`);
     return { claveAccesoHash: hash, claveAccesoSalt: salt };
   })();
+  // Se conserva todo lo demás del negocio (tarjeta, plan, precio, dueño...): solo cambian estos campos.
   codigos[slug].negocio = {
+    ...(codigos[slug].negocio || {}),
     nombre,
     googleUrl,
     categoria: categoria || "otro",
@@ -4173,7 +4182,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
                   return `<a href="/mi-panel/${s}?key=${otroNegocio.claveAcceso || ""}"
                              style="display:flex;justify-content:space-between;align-items:center;text-decoration:none;
                                     color:${MARCA.texto};padding:10px 10px;border-radius:8px;">
-                            <span style="font-size:0.85rem;font-weight:600;">${otroNegocio.nombre}</span>
+                            <span style="font-size:0.85rem;font-weight:600;">${escaparHtml(otroNegocio.nombre)}</span>
                             <span style="font-size:0.76rem;color:${MARCA.textoSuave};">${rOtro.total} toques →</span>
                           </a>`;
                 })
@@ -6705,7 +6714,7 @@ app.get("/conoce", (req, res) => {
         </main>
         <footer class="site-footer">
           <span>© ${new Date().getFullYear()} Tapin. Hecho en Colombia.</span>
-          <span><a href="mailto:hola@tapincol.com">hola@tapincol.com</a><a href="https://wa.me/573003489609" target="_blank">WhatsApp</a></span>
+          <span><a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a><a href="https://wa.me/573003489609" target="_blank">WhatsApp</a></span>
         </footer>
       </body>
     </html>
@@ -6848,18 +6857,20 @@ app.get("/descubre", (req, res) => {
             const estrellasHtml = '★'.repeat(p.estrellas) + '☆'.repeat(5 - p.estrellas);
             const contenedor = document.createElement('div');
             contenedor.className = 'popup-card';
+            const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
             contenedor.innerHTML =
-              '<div class="popup-nombre">' + p.nombre + '</div>' +
-              '<div class="popup-cat">' + p.categoria + '</div>' +
+              '<div class="popup-nombre">' + esc(p.nombre) + '</div>' +
+              '<div class="popup-cat">' + esc(p.categoria) + '</div>' +
               '<div class="popup-estrellas">' + estrellasHtml + '</div>' +
               '<div class="popup-pct">' + p.porcentaje + '% de reseñas positivas</div>' +
-              (p.direccion ? '<div class="popup-dir">' + p.direccion + '</div>' : '') +
+              (p.direccion ? '<div class="popup-dir">' + esc(p.direccion) + '</div>' : '') +
               '<div class="popup-botones"></div>';
 
             const botones = contenedor.querySelector('.popup-botones');
             const link = document.createElement('a');
             link.className = 'popup-link';
-            link.href = p.googleUrl;
+            const gUrl = String(p.googleUrl || '');
+            link.href = (gUrl.indexOf('https:') === 0 || gUrl.indexOf('http:') === 0) ? gUrl : '#';
             link.target = '_blank';
             link.textContent = 'Ver en Google';
             botones.appendChild(link);
@@ -7811,14 +7822,14 @@ app.get("/cuenta", (req, res) => {
         <div class="fav-card">
           <div class="fav-icono">${icono}</div>
           <div class="fav-info">
-            <div class="fav-nombre">${n.nombre}</div>
-            <div class="fav-cat">${n.categoria || "negocio"} ${n.direccion ? "· " + n.direccion : ""}</div>
+            <div class="fav-nombre">${escaparHtml(n.nombre)}</div>
+            <div class="fav-cat">${escaparHtml(n.categoria || "negocio")} ${n.direccion ? "· " + escaparHtml(n.direccion) : ""}</div>
             ${textoAviso ? `<div class="fav-aviso">${textoAviso}</div>` : ""}
           </div>
           <div class="fav-acciones">
-            <a href="#" onclick="compartir('${(n.nombre || "").replace(/'/g, "")}','${n.googleUrl}');return false;" title="Compartir">⤴</a>
-            <a href="${n.googleUrl}" target="_blank" title="Ver en Google">↗</a>
-            <a href="#" onclick="quitar('${slug}');return false;" class="quitar" title="Quitar de favoritos">✕</a>
+            <a href="#" onclick="compartir(${escaparHtml(JSON.stringify(String(n.nombre || "")))},${escaparHtml(JSON.stringify(String(n.googleUrl || "")))});return false;" title="Compartir">⤴</a>
+            <a href="${urlSegura(n.googleUrl)}" target="_blank" rel="noopener" title="Ver en Google">↗</a>
+            <a href="#" onclick="quitar(${escaparHtml(JSON.stringify(String(slug)))});return false;" class="quitar" title="Quitar de favoritos">✕</a>
           </div>
         </div>`;
     }).join("");
@@ -7827,8 +7838,8 @@ app.get("/cuenta", (req, res) => {
     .map((slug) => {
       const n = todos[slug];
       return `<div class="reco-card">
-        <div class="reco-nombre">${n.nombre}</div>
-        <div class="reco-cat">${n.categoria || "negocio"}</div>
+        <div class="reco-nombre">${escaparHtml(n.nombre)}</div>
+        <div class="reco-cat">${escaparHtml(n.categoria || "negocio")}</div>
         <a href="/descubre">Ver en el mapa →</a>
       </div>`;
     }).join("");
@@ -8147,10 +8158,10 @@ app.get("/perfil/:clienteId", (req, res) => {
       const n = todos[slug];
       return `<div class="fav-card">
         <div class="fav-info">
-          <div class="fav-nombre">${n.nombre}</div>
-          <div class="fav-cat">${n.categoria || "negocio"} ${n.direccion ? "· " + n.direccion : ""}</div>
+          <div class="fav-nombre">${escaparHtml(n.nombre)}</div>
+          <div class="fav-cat">${escaparHtml(n.categoria || "negocio")} ${n.direccion ? "· " + escaparHtml(n.direccion) : ""}</div>
         </div>
-        <a href="${n.googleUrl}" target="_blank" style="color:${MARCA.verde};font-weight:700;font-size:0.8rem;">Ver en Google →</a>
+        <a href="${urlSegura(n.googleUrl)}" target="_blank" rel="noopener" style="color:${MARCA.verde};font-weight:700;font-size:0.8rem;">Ver en Google →</a>
       </div>`;
     }).join("");
 
@@ -8402,7 +8413,7 @@ app.get("/", (req, res) => {
               <h1><span>Tus clientes piden desde su celular</span> <span>y a ti te llega el pedido.</span></h1>
               <p class="bajo">Sirve para cualquier negocio que venda productos o servicios. Ven tus precios, piden y te pagan directo a ti. Nadie instala nada.</p>
               <a class="boton oro" href="/registro">Probar 30 días gratis</a>
-              <p class="sin">Sin tarjeta de crédito para empezar. Después, $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes.</p>
+              <p class="sin">Sin tarjeta de crédito para empezar. Después, $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, IVA incluido.</p>
               <p class="ya">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel</a></p>
               <p class="rubros-t">¿Qué negocio tienes? Toca el tuyo y haz un pedido de prueba.</p>
               <div class="rubros">
@@ -8462,7 +8473,7 @@ app.get("/", (req, res) => {
             <div class="ancho dos">
               <div>
                 <h2>Un solo precio, todo incluido</h2>
-                <div class="cifra">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> al mes</span></div>
+                <div class="cifra">$${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")}<span> al mes · IVA incluido</span></div>
                 <p>Son unos $${(Math.round(PRECIO_RESTAURANTE_COP / 30 / 100) * 100).toLocaleString("es-CO")} al día. Pagas lo mismo aunque vendas más, y cancelas cuando quieras.</p>
                 <a class="boton oro" href="/registro">Probar 30 días gratis</a>
                 <p class="sin">Sin tarjeta de crédito para empezar.</p>
@@ -8473,10 +8484,11 @@ app.get("/", (req, res) => {
                 <li>Pedidos en vivo para quien prepara y avisos para quien atiende</li>
                 <li>Tus clientes te pagan directo a ti, sin comisión de Tapin</li>
                 <li>Invitación a dejarte una reseña en Google</li>
-                <li>Inventario que se descuenta solo y se cuenta paso a paso</li>
                 <li>Puntos para que tus clientes vuelvan</li>
                 <li>Conexión con tu programa de factura electrónica</li>
+                <li>Pantalla de cocina, cuenta abierta y dividir la cuenta</li>
               </ul>
+              <p class="extra-inv" style="grid-column:1/-1;margin:6px 0 0;"><b>Extra opcional:</b> inventario que se descuenta solo con cada venta, por $${PRECIO_INVENTARIO_COP.toLocaleString("es-CO")} más al mes, IVA incluido. Solo lo pagas si lo activas, y lo pruebas gratis en tus 30 días.</p>
             </div>
           </section>
 
@@ -8485,7 +8497,7 @@ app.get("/", (req, res) => {
               <h2>Preguntas frecuentes</h2>
               <div class="lista">
                 <details><summary>¿Sirve para mi negocio?</summary><p>Sí, si vendes productos o servicios con precio. Al registrarte eliges tu tipo de negocio y Tapin cambia las palabras: en un hotel dice "habitación" y en una tienda, "catálogo".</p></details>
-                <details><summary>¿Lleva el inventario?</summary><p>Sí, si lo activas. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita. Para contar, Tapin te muestra una cosa a la vez y al final ves las diferencias antes de guardar.</p></details>
+                <details><summary>¿Lleva el inventario?</summary><p>Sí, como extra opcional de $${PRECIO_INVENTARIO_COP.toLocaleString("es-CO")} al mes, IVA incluido: solo lo pagas si lo activas, y en tu prueba gratis no se cobra. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita. Para contar, Tapin te muestra una cosa a la vez y al final ves las diferencias antes de guardar.</p></details>
                 <details><summary>¿Puedo dar puntos a mis clientes?</summary><p>Sí. Tú decides cuántos puntos da cada compra y qué premios hay. El cliente suma con su celular, si acepta, y si deja su correo le llega un aviso cada vez que gana puntos. Para cambiar un premio da su código de 4 números.</p></details>
                 <details><summary>¿Sirve con mi factura electrónica?</summary><p>Tapin no hace la factura: se conecta con el programa de facturación que ya usas, si su proveedor acepta conectarse. Cuando el programa la hace, el cliente la ve en su pedido y, si dejó su correo, también le llega allí.</p></details>
                 <details><summary>¿Maneja citas o domicilios?</summary><p>Todavía no. Tus clientes pueden pedir para recoger o para que se lo lleves a su lugar dentro del negocio.</p></details>
@@ -8494,7 +8506,7 @@ app.get("/", (req, res) => {
                 <details><summary>¿Necesito comprar equipos o instalar algo?</summary><p>No. Tapin funciona en el navegador del celular, tablet o computador que ya tienes. Tus clientes tampoco instalan nada.</p></details>
                 <details><summary>Ya tengo un código QR. ¿Puedo seguir usándolo?</summary><p>En la mayoría de los casos, sí. Si tu QR permite cambiar el enlace, lo conectamos a Tapin sin que tengas que imprimirlo de nuevo.</p></details>
                 <details><summary>¿Hay contrato de permanencia?</summary><p>No. El plan mensual lo cancelas cuando quieras.</p></details>
-                <details><summary>¿Hay plan anual?</summary><p>Sí, cuesta $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")}: pagas 10 meses y usas 12. Puedes pagarlo hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses que usaste, a precio mensual, menos lo que ya pagaste.</p></details>
+                <details><summary>¿Hay plan anual?</summary><p>Sí, cuesta $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")}, IVA incluido: pagas 10 meses y usas 12. Para activarlo, escríbenos por WhatsApp y te enviamos el enlace de pago.</p></details>
                 <details><summary>¿Funciona con todos los celulares?</summary><p>Sirve en cualquier celular con cámara e internet. Si usas la placa, la mayoría de los celulares actuales, incluidos los iPhone, también la abren con solo acercarse.</p></details>
               </div>
             </div>
@@ -8599,7 +8611,12 @@ app.post("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 // al final del archivo README sobre pagos recurrentes.
 const PRECIO_BASICO_COP = 90000;
 // Plan único de restaurantes (menú + pedidos + cocina + meseros), mensual.
-const PRECIO_RESTAURANTE_COP = 224900;
+// Plan único con todo incluido: $120.000 + IVA 19% = $142.800 (decidido el 2026-12-21).
+const PRECIO_RESTAURANTE_COP = 142800;
+// Único extra: inventario, $30.000 + IVA 19% = $35.700 al mes. Se cobra solo
+// mientras el inventario esté activo (en la prueba gratis no se cobra nada).
+const PRECIO_INVENTARIO_COP = 35700;
+let extrasMensualesDe = () => 0; // lo conecta restaurante.js al montarse
 // Quien se registró antes del cambio de precio (no tiene precioMensual guardado)
 // sigue pagando el precio que vio al registrarse.
 const PRECIO_RESTAURANTE_ANTERIOR_COP = 149900;
@@ -8711,7 +8728,7 @@ app.get("/pedido", (req, res) => {
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 26)}</div>
           <h1>Pide tu tarjeta Tapin</h1>
           <p>Llena tus datos, paga en línea con Wompi, y te enviamos la tarjeta a tu negocio.</p>
-          <div class="precio">Plan Básico — $${PRECIO_BASICO_COP.toLocaleString("es-CO")} COP c/u (incluye envío)</div>
+          <div class="precio">Tarjeta de reseñas NFC — $${PRECIO_BASICO_COP.toLocaleString("es-CO")} COP c/u (incluye envío)</div>
           <form method="POST" action="/pedido">
             <label>¿Cuántas tarjetas necesitas?</label>
             <input type="number" name="cantidad" id="input-cantidad" min="1" max="500" value="1" required>
@@ -8883,10 +8900,10 @@ app.get("/pagar/:id", (req, res) => {
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 26)}</div>
           <h1>Confirma tu pago</h1>
           <div class="resumen">
-            <div><b>Negocio:</b> ${pedido.nombreNegocio}</div>
-            <div><b>Envío a:</b> ${pedido.direccion}, ${pedido.ciudad}, ${pedido.departamento}</div>
+            <div><b>Negocio:</b> ${escaparHtml(pedido.nombreNegocio)}</div>
+            <div><b>Envío a:</b> ${escaparHtml(pedido.direccion)}, ${escaparHtml(pedido.ciudad)}, ${escaparHtml(pedido.departamento)}</div>
             <div style="margin-top:8px;">
-              <b>Plan Básico:</b> ${pedido.cantidad || 1} tarjeta${(pedido.cantidad || 1) > 1 ? "s" : ""}
+              <b>Tarjeta de reseñas NFC:</b> ${Number(pedido.cantidad) || 1} tarjeta${(pedido.cantidad || 1) > 1 ? "s" : ""}
               × $${(pedido.precioUnidad || PRECIO_BASICO_COP).toLocaleString("es-CO")} COP c/u
             </div>
             ${pedido.descuentoAplicado ? `<div style="color:#3F4A3D;">✓ Descuento por volumen aplicado: ${pedido.descuentoAplicado} off por tarjeta</div>` : ""}
@@ -8901,10 +8918,10 @@ app.get("/pagar/:id", (req, res) => {
             <input type="hidden" name="reference" value="${referencia}" />
             <input type="hidden" name="signature:integrity" value="${firma}" />
             <input type="hidden" name="redirect-url" value="${redirectUrl}" />
-            <input type="hidden" name="shipping-address:address-line-1" value="${pedido.direccion}" />
-            <input type="hidden" name="shipping-address:city" value="${pedido.ciudad}" />
-            <input type="hidden" name="shipping-address:region" value="${pedido.departamento}" />
-            <input type="hidden" name="shipping-address:phone-number" value="${pedido.telefono}" />
+            <input type="hidden" name="shipping-address:address-line-1" value="${escaparHtml(pedido.direccion)}" />
+            <input type="hidden" name="shipping-address:city" value="${escaparHtml(pedido.ciudad)}" />
+            <input type="hidden" name="shipping-address:region" value="${escaparHtml(pedido.departamento)}" />
+            <input type="hidden" name="shipping-address:phone-number" value="${escaparHtml(pedido.telefono)}" />
             <input type="hidden" name="shipping-address:country" value="CO" />
             <button type="submit">Pagar con Wompi</button>
           </form>
@@ -9037,7 +9054,7 @@ function aplicarPagoPedido(pedidoId, tx, baseUrl) {
       pedido.email,
       nuevosCodigos.length === 1 ? "Tu código de activación Tapin" : `Tus ${nuevosCodigos.length} códigos de activación Tapin`,
       `<div style="font-family:-apple-system,Arial,sans-serif;max-width:460px;">
-         <h2 style="color:${MARCA.verdeOscuro};">¡Gracias por tu compra, ${pedido.nombreNegocio}!</h2>
+         <h2 style="color:${MARCA.verdeOscuro};">¡Gracias por tu compra, ${escaparHtml(pedido.nombreNegocio)}!</h2>
          <p>Tu pago fue aprobado. Cuando te llegue${nuevosCodigos.length > 1 ? "n" : ""} la${nuevosCodigos.length > 1 ? "s" : ""} tarjeta${nuevosCodigos.length > 1 ? "s" : ""} física${nuevosCodigos.length > 1 ? "s" : ""}, activa cada una con su link:</p>
          <ul style="padding-left:18px;">${filasCodigos}</ul>
          <p style="font-size:0.8rem;color:#888;">Si tienes más de una tarjeta, usa el mismo correo al activarlas para verlas todas juntas en <a href="${baseUrl}/mis-negocios">tu panel</a>.</p>
@@ -9148,6 +9165,8 @@ app.get("/mejorar-a-pro/:slug", (req, res) => {
   if (!tieneClaveConfigurada(negocio) || !claveNegocioValida(negocio, slug, req.query.key)) {
     return res.status(401).send("No autorizado.");
   }
+  // El plan de Tapin ya trae todo: el Plan Pro viejo no aplica (y su anual era más barato).
+  if (negocio.planRestaurante) return res.status(409).send("Tu plan de Tapin ya incluye todo. Tu mensualidad se maneja en la sección Suscripción de tu panel.");
   // Si ya es Pro, normalmente lo mandamos a su panel — pero si está pidiendo
   // renovar el anual explícitamente (?plan=anual), lo dejamos pasar, para que
   // pueda renovar antes de que venza sin tener que esperar a quedarse sin Pro.
@@ -9257,6 +9276,7 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
   if (!tieneClaveConfigurada(negocio) || !claveNegocioValida(negocio, slug, req.query.key)) {
     return res.status(401).send("No autorizado.");
   }
+  if (negocio.planRestaurante) return res.status(409).send("Tu plan de Tapin ya incluye todo.");
 
   const tx = await consultarTransaccionWompi(req.query.id);
   // Se vuelve a leer DESPUÉS de la consulta, para no pisar cambios recientes.
@@ -9624,7 +9644,13 @@ function precioProSegunLocales(email, todosNegocios) {
 // Restaurantes que se registraron con la prueba gratis: plan único de
 // restaurantes. Los negocios de antes siguen con su precio de siempre.
 function precioMensualDe(slug, negocio, todos) {
-  if (negocio.planRestaurante) return Number(negocio.precioMensual) > 0 ? Number(negocio.precioMensual) : PRECIO_RESTAURANTE_ANTERIOR_COP;
+  // Nadie paga más que el precio vigente: quien se registró a $224.900 baja al precio nuevo.
+  if (negocio.planRestaurante) {
+    const base = Math.min(Number(negocio.precioMensual) > 0 ? Number(negocio.precioMensual) : PRECIO_RESTAURANTE_ANTERIOR_COP, PRECIO_RESTAURANTE_COP);
+    let extras = 0;
+    try { extras = Number(extrasMensualesDe(slug)) || 0; } catch { extras = 0; }
+    return base + extras;
+  }
   return precioProSegunLocales(negocio.email, todos || todosLosNegocios());
 }
 
@@ -9680,9 +9706,24 @@ async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
       const montoCentavos = precio * 100;
 
       let estado = "ERROR";
+      let txId = null;
+      // Para guardar se vuelve a leer el negocio: si el dueño cambió algo (tarjeta,
+      // clave) mientras corría el cobro, no se pierde.
+      const susFresca = () => ((obtenerNegocio(slug) || negocio).suscripcion) || sus;
+      const negocioFresco = () => obtenerNegocio(slug) || negocio;
       try {
+        if (sus.pendienteId) {
+          // Un cobro anterior quedó PENDIENTE: se consulta cómo terminó, sin cobrar otra vez.
+          const r = await fetch(`${base}/transactions/${encodeURIComponent(sus.pendienteId)}`, {
+            headers: { "Authorization": `Bearer ${process.env.WOMPI_PRIVATE_KEY}` }, signal: AbortSignal.timeout(20000),
+          });
+          const d = await r.json().catch(() => ({}));
+          estado = (d && d.data && d.data.status) || "PENDING";
+          txId = sus.pendienteId;
+        } else {
         const resp = await fetch(`${base}/transactions`, {
           method: "POST",
+          signal: AbortSignal.timeout(20000),
           headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.WOMPI_PRIVATE_KEY}` },
           body: JSON.stringify({
             amount_in_cents: montoCentavos,
@@ -9696,6 +9737,8 @@ async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
         });
         const data = await resp.json().catch(() => ({}));
         estado = (data && data.data && data.data.status) || "ERROR";
+        txId = (data && data.data && data.data.id) || null;
+        }
       } catch (err) {
         // Sin respuesta de Wompi no sabemos si cobró: no se toca nada y se
         // vuelve a revisar mañana con la MISMA referencia (no puede cobrar doble).
@@ -9704,10 +9747,16 @@ async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
         continue;
       }
 
-      if (estado === "APPROVED" || estado === "PENDING") {
-        guardarCambiosNegocio(slug, negocio, {
-          suscripcion: { ...sus, ultimoCobro: ahora.toISOString(), ultimaReferencia: referencia, proximoCobro: sumarUnMes(sus.proximoCobro),
-            ultimoError: null, intentos: 0, reintentarDesde: null, falloDesde: null, avisoFallo: null },
+      if (estado === "PENDING") {
+        // Todavía no está pagado: no se adelanta la fecha. Mañana se consulta cómo terminó.
+        guardarCambiosNegocio(slug, negocioFresco(), { suscripcion: { ...susFresca(), pendienteId: txId || sus.pendienteId || null, ultimaReferencia: referencia } });
+        resultado.push({ slug, estado, precio });
+        continue;
+      }
+      if (estado === "APPROVED") {
+        guardarCambiosNegocio(slug, negocioFresco(), {
+          suscripcion: { ...susFresca(), ultimoCobro: ahora.toISOString(), ultimaReferencia: referencia, proximoCobro: sumarUnMes(sus.proximoCobro),
+            ultimoError: null, intentos: 0, reintentarDesde: null, falloDesde: null, avisoFallo: null, pendienteId: null },
         });
         resultado.push({ slug, estado, precio });
         continue;
@@ -9716,7 +9765,7 @@ async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
       if (estado === "ERROR") {
         // Respuesta rara (p. ej. referencia repetida porque ya se cobró): no
         // se reintenta solo; te llega el aviso para que lo mires en Wompi.
-        guardarCambiosNegocio(slug, negocio, { suscripcion: { ...sus, ultimoError: "ERROR", intentos: REINTENTOS_COBRO_DIAS.length + 1, falloDesde: sus.falloDesde || ahora.toISOString() } });
+        guardarCambiosNegocio(slug, negocioFresco(), { suscripcion: { ...susFresca(), pendienteId: null, ultimoError: "ERROR", intentos: REINTENTOS_COBRO_DIAS.length + 1, falloDesde: sus.falloDesde || ahora.toISOString() } });
         resultado.push({ slug, estado: "REVISAR_EN_WOMPI", referencia });
         continue;
       }
@@ -9724,8 +9773,8 @@ async function cobrarSuscripcionesDelDia({ soloPrueba = false } = {}) {
       // Rechazada (DECLINED / VOIDED): no se cobró nada.
       const siguiente = REINTENTOS_COBRO_DIAS[intento];
       const yaAvisado = !!sus.avisoFallo;
-      guardarCambiosNegocio(slug, negocio, {
-        suscripcion: { ...sus, ultimoError: estado, intentos: intento + 1, falloDesde: sus.falloDesde || ahora.toISOString(),
+      guardarCambiosNegocio(slug, negocioFresco(), {
+        suscripcion: { ...susFresca(), pendienteId: null, ultimoError: estado, intentos: intento + 1, falloDesde: sus.falloDesde || ahora.toISOString(),
           reintentarDesde: siguiente != null ? new Date(new Date(sus.proximoCobro).getTime() + siguiente * 86400000).toISOString() : null,
           avisoFallo: sus.avisoFallo || ahora.toISOString() },
       });
@@ -9859,7 +9908,7 @@ app.get("/robots.txt", (req, res) => {
 });
 
 app.get("/sitemap.xml", (req, res) => {
-  const paginas = ["/", "/como-funciona", "/registro", "/demo-menu", "/privacidad", "/terminos"];
+  const paginas = ["/", "/como-funciona", "/privacidad", "/terminos"];
   const urls = paginas
     .map((p) => `<url><loc>https://tapincol.com${p}</loc></url>`)
     .join("\n  ");
@@ -9883,7 +9932,7 @@ app.get("/como-funciona", (req, res) => {
 
 app.get("/privacidad", (req, res) => {
   res.send(`
-    <html>
+    <html lang="es">
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9904,7 +9953,7 @@ app.get("/privacidad", (req, res) => {
         <div class="topbar">${logoSvg("#FFFFFF", 28)}</div>
         <div class="contenido">
           <h1>Política de Privacidad</h1>
-          <div class="fecha">Última actualización: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}</div>
+          <div class="fecha">Última actualización: 21 de diciembre de 2026</div>
 
           <p>En Tapin ("nosotros") respetamos tu privacidad y la de tus clientes. Este documento explica qué datos personales recogemos, para qué los usamos, y qué derechos tienes sobre ellos, en cumplimiento de la Ley 1581 de 2012 (Ley de Protección de Datos Personales de Colombia) y sus decretos reglamentarios.</p>
 
@@ -9933,7 +9982,7 @@ app.get("/privacidad", (req, res) => {
           <p>Los datos se almacenan en servidores con acceso restringido. Las contraseñas se guardan cifradas. Las transacciones de pago se procesan directamente por Wompi — Tapin nunca almacena números de tarjeta completos.</p>
 
           <h2>5. ¿Cuáles son tus derechos?</h2>
-          <p>Como titular de tus datos, tienes derecho a conocer, actualizar, rectificar y solicitar la eliminación de tus datos personales, así como a revocar la autorización otorgada para su tratamiento. Para ejercer estos derechos, escríbenos al correo de soporte indicado en la página de contacto.</p>
+          <p>Como titular de tus datos, tienes derecho a conocer, actualizar, rectificar y solicitar la eliminación de tus datos personales, así como a revocar la autorización otorgada para su tratamiento. Para ejercer estos derechos, escríbenos al correo <a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a> o por <a href="https://wa.me/573003489609">WhatsApp al +57 300 348 9609</a>.</p>
 
           <h2>6. Retención de datos</h2>
           <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. El celular y los puntos de un cliente se borran si pasan 2 años sin que gane ni cambie puntos. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
@@ -9950,7 +9999,7 @@ app.get("/privacidad", (req, res) => {
 
 app.get("/terminos", (req, res) => {
   res.send(`
-    <html>
+    <html lang="es">
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9971,15 +10020,16 @@ app.get("/terminos", (req, res) => {
         <div class="topbar">${logoSvg("#FFFFFF", 28)}</div>
         <div class="contenido">
           <h1>Términos y Condiciones</h1>
-          <div class="fecha">Última actualización: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}</div>
+          <div class="fecha">Última actualización: 21 de diciembre de 2026</div>
 
           <h2>1. Qué es Tapin</h2>
           <p>Tapin es un sistema para negocios en Colombia (restaurantes, cafeterías, tiendas, hoteles, peluquerías y otros). Permite mostrar el menú o catálogo, recibir pedidos desde el celular del cliente, ver los pedidos en vivo, cobrar con el sistema de pagos del propio negocio, llevar inventario, dar puntos a los clientes, conectarse con un programa de facturación electrónica e invitar a los clientes a dejar su reseña en Google. Tapin también vende tarjetas con chip NFC que llevan al cliente a la página de reseñas de Google del negocio.</p>
 
           <h2>2. Plan mensual y prueba gratis</h2>
           <p>Los negocios nuevos pueden probar Tapin gratis durante 30 días, sin dar una tarjeta. Al terminar la prueba, el plan cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} COP al mes, sin permanencia mínima. Si el negocio no registra un medio de pago al terminar la prueba, su menú se pausa hasta que lo haga. El cobro mensual es automático en la tarjeta que registre el negocio y lo procesa Wompi. Si un cobro es rechazado, lo intentamos de nuevo y avisamos por correo; si sigue sin pagarse después de 7 días, el servicio se puede pausar.</p>
-          <p>También hay un plan anual de $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} COP (pagas 10 meses y usas 12), que se puede pagar hasta en 3 cuotas. Si cancelas antes de terminar las cuotas, pagas solo los meses que usaste, a precio mensual, menos lo que ya pagaste.</p>
-          <p>Los negocios que se registraron con un precio anterior conservan ese precio. Si el precio cambia, avisamos con al menos 30 días de anticipación.</p>
+          <p>También hay un plan anual de $${(PRECIO_RESTAURANTE_COP * 10).toLocaleString("es-CO")} COP (pagas 10 meses y usas 12), que se paga de una vez y se activa escribiéndonos. El plan anual no se reembolsa por meses no usados, salvo que Tapin deje de prestar el servicio.</p>
+          <p>El inventario es un extra opcional de $${PRECIO_INVENTARIO_COP.toLocaleString("es-CO")} COP al mes que se suma al plan solo mientras el negocio lo tenga activado; durante la prueba gratis no se cobra.</p>
+          <p>Todos los precios de Tapin están en pesos colombianos e incluyen el IVA. Los negocios que se registraron con un precio anterior conservan ese precio. Si el precio cambia, avisamos con al menos 30 días de anticipación.</p>
 
           <h2>3. Placas y tarjetas</h2>
           <p>Las placas para mesas (opcionales, $${PRECIO_MESA_COP.toLocaleString("es-CO")} COP cada una) y las tarjetas NFC de reseñas se pagan una sola vez, sin mensualidad. No son reembolsables una vez entregadas, salvo defectos de fabricación.</p>
@@ -10002,10 +10052,10 @@ app.get("/terminos", (req, res) => {
           <h2>9. Contacto</h2>
           <p>Para preguntas, soporte o cancelaciones escríbenos por <a href="https://wa.me/573003489609">WhatsApp al +57 300 348 9609</a> o al correo <a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a>.</p>
 
-          <h2>6. Disponibilidad del servicio</h2>
+          <h2>10. Disponibilidad del servicio</h2>
           <p>Hacemos nuestro mejor esfuerzo por mantener el servicio disponible de forma continua, pero no garantizamos disponibilidad ininterrumpida. No somos responsables por pérdidas derivadas de interrupciones del servicio fuera de nuestro control razonable.</p>
 
-          <h2>7. Modificaciones</h2>
+          <h2>11. Modificaciones</h2>
           <p>Podemos actualizar estos términos ocasionalmente. El uso continuado del servicio después de un cambio implica la aceptación de los nuevos términos.</p>
 
           <p style="margin-top:32px;"><a href="/privacidad">Ver Política de Privacidad →</a></p>
@@ -10075,7 +10125,8 @@ function pagoAlDia(slug) {
   // Tarjeta guardada: al día, salvo que lleve más de 7 días sin poder cobrarse.
   if (sus && sus.activa && sus.paymentSourceId) return !cobroFallido(slug);
   if (sus && sus.vigenteHasta && Date.parse(sus.vigenteHasta) > Date.now()) return true;
-  if (n.billingType === "anual" && n.proAnualHasta && Date.parse(n.proAnualHasta) > Date.now()) return true;
+  // El Pro anual viejo no cuenta para el plan de Tapin (no se puede pagar el plan con él).
+  if (!n.planRestaurante && n.billingType === "anual" && n.proAnualHasta && Date.parse(n.proAnualHasta) > Date.now()) return true;
   return false;
 }
 
@@ -10130,7 +10181,7 @@ function formularioRegistro(error, v = {}) {
       <input id="r-ciudad" name="ciudad" required maxlength="60" value="${e(v.ciudad || "")}">
       <div class="trampa" aria-hidden="true"><label>No llenar<input name="sitio" tabindex="-1" autocomplete="off"></label></div>
       <button type="submit">Empezar mis 30 días gratis</button>
-      <p class="nota" style="margin-top:14px;">Te llega un correo para confirmar. No pedimos tarjeta para empezar. Después de los 30 días cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, sin permanencia. Al registrarte aceptas los <a href="/terminos" target="_blank" rel="noopener">términos</a> y la <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
+      <p class="nota" style="margin-top:14px;">Te llega un correo para confirmar. No pedimos tarjeta para empezar. Después de los 30 días cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, IVA incluido, sin permanencia. Al registrarte aceptas los <a href="/terminos" target="_blank" rel="noopener">términos</a> y la <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
     </form>
     <p class="nota" style="text-align:center;margin-top:18px;">¿Ya tienes cuenta? <a href="/mis-negocios">Entrar</a></p>`);
 }
@@ -10318,7 +10369,9 @@ const pedidosRestaurante = require("./restaurante")(app, {
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
   generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
   anotarFalloClave, negocioBloqueado, pagoAlDia, cobroFallido, precioMensualDe, enviarEmail,
+  PRECIO_INVENTARIO_COP,
 });
+if (typeof pedidosRestaurante.extrasMensuales === "function") extrasMensualesDe = pedidosRestaurante.extrasMensuales;
 setTimeout(() => avisarPruebasPorVencer().catch(() => {}), 60 * 1000);
 setInterval(() => avisarPruebasPorVencer().catch(() => {}), 6 * 60 * 60 * 1000);
 
