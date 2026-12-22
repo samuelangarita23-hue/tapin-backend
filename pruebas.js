@@ -23,6 +23,9 @@ const PERMITIDAS = [
   /^\/favicon\.(ico|svg)$/,
   /^\/img\/placa-mesa\.webp$/,
   /^\/img\/placa-plana\.webp$/,
+  /^\/img\/compartir\.png$/, // imagen al compartir el enlace
+  /^\/img\/placa-pide-aqui\.png$/,
+  /^\/sitemap\.xml$/,
   /^\/menu\/[a-z0-9]+$/,
   /^\/p\/[a-z0-9]+$/, // placas "Pide aquí": llevan a la mesa conectada
   /^\/mesa\/[a-z0-9]+\/[a-z0-9]+(\/(pedir|aviso|volver|orden\/[a-z0-9]+(\/(pagar|ir-a-pagar))?))?$/,
