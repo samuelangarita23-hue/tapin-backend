@@ -369,7 +369,7 @@ const ESTILO = `
 
 // Cámara: lee códigos de barras con el lector que trae el navegador (Chrome en
 // Android y en computadores). alLeer(codigo) devuelve el texto que se muestra.
-function abrirCamara(alLeer, sinCamara) {
+function abrirCamara(alLeer, sinCamara, soloQr) {
   const fondo = document.createElement("div");
   fondo.className = "cam-fondo";
   fondo.setAttribute("role", "dialog");
@@ -381,7 +381,7 @@ function abrirCamara(alLeer, sinCamara) {
   const estado = document.createElement("p");
   estado.className = "cam-estado";
   estado.setAttribute("role", "status");
-  estado.textContent = "Apunta al código de barras.";
+  estado.textContent = soloQr ? "Apunta al QR del cliente." : "Apunta al código de barras.";
   const listo = document.createElement("button");
   listo.type = "button";
   listo.className = "r-btn";
@@ -406,7 +406,7 @@ function abrirCamara(alLeer, sinCamara) {
   }
   (async () => {
     try {
-      const sirven = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "code_93", "itf", "codabar"];
+      const sirven = soloQr ? ["qr_code"] : ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "code_93", "itf", "codabar"];
       const formatos = (await BarcodeDetector.getSupportedFormats()).filter((f) => sirven.includes(f));
       const lector = new BarcodeDetector(formatos.length ? { formats: formatos } : undefined);
       flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });

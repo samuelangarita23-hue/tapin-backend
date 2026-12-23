@@ -37,6 +37,7 @@ const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el
 const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
 const puntos = require("./puntos"); // puntos de fidelización
 const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
+const salida = require("./salida"); // tiendas: QR del pedido pagado para revisar a la salida
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
 
@@ -1264,7 +1265,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Tipo del negocio de esta dirección ("restaurante" si no tiene).
   function tipoDeRuta(req) {
     if (req.path === "/demo-menu") return vocabulario.tipoValido(String(req.query.tipo || ""));
-    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
+    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo|salida)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
     if (!m) return "restaurante";
     let slug = m[1];
     try { slug = decodeURIComponent(slug); } catch (_) { return "restaurante"; }
@@ -1413,6 +1414,7 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(303, "/admin/placas?nuevas=" + nuevas.join(","));
   });
 
+  const esTienda = (rest) => vocabulario.tipoValido(rest.tipoLocal) === "tienda";
   // Lo que el cliente puede ver de su comanda.
   function comandaPublica(slug, rest, o, comandas) {
     return {
@@ -1426,6 +1428,7 @@ module.exports = function montarRestaurante(app, deps) {
       esperaFactura: facturacion.estadoFactura(o) === "pendiente" && Date.now() - Date.parse(o.creadaEl) < 6 * 36e5,
       correoFactura: !!(o.clienteFactura && o.clienteFactura.correo),
       puntos: panelPuntos ? panelPuntos.dePedido(slug, rest, o) : null,
+      ...(esTienda(rest) ? { salida: salida.paraCliente(o) } : {}),
     };
   }
 
@@ -1434,6 +1437,7 @@ module.exports = function montarRestaurante(app, deps) {
   function opcionesDePago(slug, rest) {
     const activo = sistemaActivo(slug, rest);
     return {
+      ...(esTienda(rest) ? { rutaSalida: salida.rutaDe(slug) } : {}),
       entrega: rest.entrega,
       cobro: rest.cobro,
       propina: propinaActiva(rest),
@@ -1531,7 +1535,7 @@ module.exports = function montarRestaurante(app, deps) {
       demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: ej.negocio,
       entrega: ej.entrega, cobro: ej.cobro, propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
       maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
-      productos: ej.productos, escanear: ej === EJEMPLOS.tienda,
+      productos: ej.productos, escanear: ej === EJEMPLOS.tienda, ...(ej === EJEMPLOS.tienda ? { rutaSalida: salida.rutaDe("ejemplo") } : {}),
     }));
   });
 
@@ -1624,6 +1628,10 @@ module.exports = function montarRestaurante(app, deps) {
       .m-estado-pago{background:var(--r-tenue);border-radius:12px;padding:10px 13px;margin-top:12px;font-weight:700;}
       .m-estado-pago.alerta{background:#fff3cd;color:#5c4400;}
       .m-pagar{display:flex;align-items:center;justify-content:center;text-align:center;padding:12px 16px;line-height:1.3;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
+      .m-salida{margin-top:14px;padding:16px;border-radius:16px;background:#fff;color:#14261d;text-align:center;border:2px solid ${MARCA.verdeOscuro};}
+      .m-salida b{display:block;font-size:1.15rem;}
+      .m-salida svg{display:block;width:min(100%,260px);height:auto;margin:10px auto;}
+      .m-salida span{display:block;font-size:.92rem;}
       .m-datos-pago{border:2px dashed var(--r-borde);border-radius:14px;padding:14px;margin-top:12px;display:grid;gap:8px;}
       .m-datos-pago .m-pagar{margin:0;}
       .m-cuenta-pago{border-top:1px solid var(--r-borde);padding-top:10px;}
@@ -1733,7 +1741,7 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
-      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}${datos.rutaSalida ? salida.CODIGO_QR : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
     `);
   }
 
@@ -2679,6 +2687,7 @@ module.exports = function montarRestaurante(app, deps) {
           <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
           ${rol === "cocina" && inventario.activo(req.params.slug) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(`${datos.base}/caja${datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""}`)}">Vender en la caja</a>` : ""}
+          ${esTienda(leerRestaurante(req.params.slug)) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(salida.rutaDe(req.params.slug) + (datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""))}">Revisar salida</a>` : ""}
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
@@ -2893,6 +2902,10 @@ module.exports = function montarRestaurante(app, deps) {
     exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
     datosProducto, MAX_PRODUCTOS, precioExtra: Number(deps.PRECIO_INVENTARIO_COP) || 0,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+  });
+  salida.montar(app, {
+    obtenerNegocio, leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, anotar, personalAutorizado, revisarPendientes,
+    limitarIntentos, pagina, paginaMensaje, escaparHtml, jsonScript, logoSvg, pesos, MARCA, zonaDe, esTienda, camara: modInventario,
   });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
@@ -4893,6 +4906,7 @@ function clienteMesa(D) {
     const pagado = s.orden.pagado || (cuenta ? cuenta.estado === "pagada" : !alFinal && paso > 0);
     return responder(200, {
       ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado,
+      ...(D.rutaSalida ? { salida: pagado ? "lista" : "" } : {}),
       cuentable: !pagado && !cu && s.orden.pago === D.alFinal, cuenta,
     });
   }
@@ -5268,6 +5282,8 @@ function clienteMesa(D) {
   }
 
   function mensajeEstado(o) {
+    if (o.salida === "hecha") return "Revisado. ¡Gracias por tu compra!";
+    if (o.salida === "lista" && ["nuevo", "preparando"].includes(o.estado)) return "Pagado. Si ya tienes tus productos, muestra el QR al salir. Si pediste para recoger, te avisamos aquí cuando esté listo.";
     if (o.estado === "cancelado") return "Pedido cancelado. Acércate a la caja.";
     if (o.estado === "nuevo") {
       return o.cobro === "antes" && !o.pagado ? "Falta el pago para empezar a prepararlo." : "Recibido. Pronto empezamos a prepararlo.";
@@ -5324,6 +5340,26 @@ function clienteMesa(D) {
     caja.append(crear("div", "r-suave", "Después, muestra el comprobante y el pedido #" + o.numero + " en la caja. Si ya pagaste, no pagues otra vez."));
     return caja;
   }
+  // Tiendas: con el pedido pagado, este QR se muestra a un empleado al salir.
+  function qrSalida(o) {
+    const qr = dibujarQr(location.origin + D.rutaSalida + "/" + o.id);
+    if (!qr) return null;
+    const NS = "http://www.w3.org/2000/svg", lado = qr.n + 8;
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "-4 -4 " + lado + " " + lado);
+    svg.setAttribute("shape-rendering", "crispEdges");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "QR del pedido " + o.numero);
+    const trazo = document.createElementNS(NS, "path");
+    trazo.setAttribute("d", qr.camino);
+    trazo.setAttribute("fill", "#000");
+    svg.append(trazo);
+    const caja = crear("div", "m-salida");
+    caja.append(crear("b", "", "Muestra este QR al salir"), svg,
+      crear("span", "", D.demo ? "Es un ejemplo: en una compra real, un empleado lo escanea y revisa que lleves lo que pagaste."
+        : "Un empleado lo escanea y revisa que lleves lo que pagaste. Sirve una sola vez."));
+    return caja;
+  }
   let firmaOrdenes = "";
   function pintarOrdenes() {
     // Solo se repinta si algo cambió, para no mover el botón de pagar.
@@ -5352,6 +5388,8 @@ function clienteMesa(D) {
       const pago = mensajePago(o);
       if (pago) caja.append(crear("div", "m-estado-pago" + (pago[1] ? " alerta" : ""), pago[0]));
       if (o.comoPagar) caja.append(datosDePago(o));
+      const qr = o.salida === "lista" && D.rutaSalida ? qrSalida(o) : null;
+      if (qr) caja.append(qr);
       if (o.pagable && o.pago !== D.alFinal) {
         const a = crear("a", "m-pagar", (o.pagoEstado === "iniciado" ? "Continuar con el pago" : o.pagoEstado === "fallo" ? "Intentar otra vez" : "Pagar en línea")
           + (D.pruebaPago ? " (PRUEBA)" : "") + " · " + pesos(o.total));
