@@ -22,7 +22,9 @@ const intentosPorIP = {};
 function limitarIntentos(maxIntentos, ventanaMinutos) {
   return (req, res, next) => {
     const ip = req.ip || "desconocida";
-    const clave = `${ip}:${req.path}`;
+    // Por la ruta real: escribirla con mayúsculas, con "/" al final o con
+    // letras en código (%61) no da intentos de más.
+    const clave = req.route ? `${ip}:${req.method}:${req.route.path}:${Object.values(req.params || {}).join("/")}` : `${ip}:${req.path}`;
     const ahora = Date.now();
     const ventanaMs = ventanaMinutos * 60 * 1000;
     if (!intentosPorIP[clave]) intentosPorIP[clave] = [];
@@ -113,6 +115,34 @@ app.use(express.urlencoded({ extended: true }));
 // usan su propio límite en restaurante.js (solo para el dueño ya autenticado).
 const jsonNormal = express.json();
 app.use((req, res, next) => (/^\/mi-panel\/[^/]+\/restaurante\/(leer-menu|importar|categoria-foto|producto\/[^/]+\/foto)$/.test(req.path) ? next() : jsonNormal(req, res, next)));
+
+// Nombres internos de JavaScript ("__proto__", "constructor"...) nunca son una
+// tarjeta ni un negocio: si llegan en la dirección, no existe.
+const nombreReservado = (x) => String(x) in Object.prototype;
+app.use((req, res, next) => {
+  const partes = req.path.split("/").map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+  if (partes.some((p) => p && nombreReservado(p))) return res.status(404).send("Página no encontrada.");
+  next();
+});
+// Los formularios de estas páginas solo llevan texto. Si alguien manda listas u
+// objetos ("email[]=x"), se descartan: guardados, dañarían la entrada de todos.
+const FORMULARIOS_SOLO_TEXTO = /^\/+(?:(?:editar|codigos|activar|mis-negocios|restablecer-clave|cliente|cuenta|pedido|admin|registro|suscripcion|entrega)(?:\/|$)|mi-panel\/[^/]+\/(?:editar|clave|configuracion|tarjeta)(?:\/|$))/i;
+app.use((req, res, next) => {
+  if (req.query.key !== undefined && typeof req.query.key !== "string") delete req.query.key;
+  let ruta = req.path;
+  try { ruta = decodeURIComponent(ruta); } catch { /* Express responde 400 */ }
+  if (req.method === "POST" && FORMULARIOS_SOLO_TEXTO.test(ruta)) {
+    const limpio = {};
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+      for (const [k, v] of Object.entries(req.body)) {
+        if (nombreReservado(k) || v == null || typeof v === "object") continue;
+        limpio[k] = String(v);
+      }
+    }
+    req.body = limpio;
+  }
+  next();
+});
 
 // ---------- Protección contra CSRF (envíos desde sitios ajenos) ----------
 // 1) Todo envío (POST) debe venir de una página de Tapin: se revisa el
@@ -252,6 +282,9 @@ function segmentosDeRuta(ruta) {
     try { return decodeURIComponent(s); } catch { return s; }
   });
 }
+function rutaDecodificada(ruta) {
+  try { return decodeURIComponent(ruta); } catch { return ruta; }
+}
 function esNavegacion(req) {
   const modo = req.get("sec-fetch-mode");
   if (modo) return modo === "navigate";
@@ -266,28 +299,70 @@ function quitarSecretos(texto, secretos) {
 // Enlaces que HACEN algo (cobrar, mandar correos, agregar tarjeta...). Si se
 // abren desde otro sitio (un enlace trampa), la sesión guardada no vale: hay
 // que entrar desde Tapin o escribir la clave.
-const ACCIONES_POR_ENLACE = /^\/(enviar-reportes-mensuales|verificar-links-google|enviar-resumenes-quejas|avisar-vencimiento-anual|cobrar-suscripciones|test-email|respaldo|respaldo-correo|notificar\/[^/]+|export\/[^/]+|mi-panel\/[^/]+\/agregar-tarjeta)$/i;
+// ¿De quién es la clave que vino en la dirección? 20 equivocadas en 15 minutos
+// desde una conexión la dejan en pausa; las equivocadas de un negocio también
+// suman a la pausa de ese negocio (fallosPorNegocio), aunque lleguen de muchas
+// conexiones. Los enlaces temporales (tok_) son al azar y no se cuentan.
+const clavesMalasPorIP = new Map();
+function quienEsClave(req, key) {
+  const ahora = Date.now();
+  const temporal = key.startsWith("tok_");
+  for (const [ip, f] of clavesMalasPorIP) if (f.hasta < ahora) clavesMalasPorIP.delete(ip);
+  const f = clavesMalasPorIP.get(req.ip);
+  if (!temporal && f && f.n >= 20) return { pausa: true };
+  if (esClaveAdmin(key)) return { admin: true };
+  let conocido = null;
+  for (const s of segmentosDeRuta(req.path)) {
+    const negocio = obtenerNegocio(s);
+    if (!negocio) continue;
+    if (!temporal && negocioBloqueado(s)) return { pausa: true };
+    if (claveNegocioValida(negocio, s, key)) return { slug: s };
+    if (negocio.claveSoloLectura && key === negocio.claveSoloLectura) return {};
+    conocido = conocido || { s, negocio };
+  }
+  if (temporal) return {};
+  clavesMalasPorIP.set(req.ip, { n: (f ? f.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
+  if (!conocido) anotarFalloAdmin(req);
+  // El panel y los pedidos ya cuentan sus propios fallos: aquí no se repiten.
+  else if (!/^\/+mi-panel\/[^/]+(\/restaurante(\/.*)?)?\/*$/i.test(rutaDecodificada(req.path))) anotarFalloClave(conocido.s, conocido.negocio);
+  return {};
+}
+// Intentos fallidos contra la clave de administrador: quedan en la auditoría y,
+// con 5 en una hora, llega un aviso al correo del administrador (máx. 1 cada 6 h).
+const fallosAdmin = { n: 0, desde: 0, avisado: 0 };
+function anotarFalloAdmin(req) {
+  const ahora = Date.now();
+  if (ahora - fallosAdmin.desde > 60 * 60 * 1000) { fallosAdmin.n = 0; fallosAdmin.desde = ahora; }
+  fallosAdmin.n++;
+  if (fallosAdmin.n <= 20) registrarAuditoriaGlobal("clave_admin_equivocada", "Alguien escribió mal la clave de administrador", req);
+  const destino = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
+  if (fallosAdmin.n !== 5 || !destino || ahora - fallosAdmin.avisado < 6 * 60 * 60 * 1000) return;
+  fallosAdmin.avisado = ahora;
+  enviarEmail(destino, "Aviso de seguridad: intentos de entrar como administrador — Tapin",
+    `<p>En la última hora hubo <b>5 intentos con una clave equivocada</b> en el acceso de administrador de Tapin. La última conexión fue ${escaparHtml(req.ip)}.</p>
+     <p>Si fuiste tú, no pasa nada. Si no, cambia ADMIN_KEY en Render. El detalle queda en la página de auditoría.</p>`).catch(() => {});
+}
+const ACCIONES_POR_ENLACE = /^\/+(enviar-reportes-mensuales|verificar-links-google|enviar-resumenes-quejas|avisar-vencimiento-anual|cobrar-suscripciones|test-email|respaldo|respaldo-correo|notificar\/[^/]+|export\/[^/]+|mi-panel\/[^/]+\/agregar-tarjeta)\/*$/i;
 app.use((req, res, next) => {
   const key = typeof req.query.key === "string" ? req.query.key : "";
   // La clave que de verdad vino en la dirección (antes de usar la sesión).
   req.claveEscrita = key;
   const sitio = req.get("sec-fetch-site");
-  if ((sitio === "cross-site" || sitio === "same-site") && ACCIONES_POR_ENLACE.test(req.path)) req.sinSesionCookie = true;
+  if ((sitio === "cross-site" || sitio === "same-site") && ACCIONES_POR_ENLACE.test(rutaDecodificada(req.path))) req.sinSesionCookie = true;
+  // 0) Claves escritas a mano: se cuentan las equivocadas, en cualquier página.
+  const dueno = key ? quienEsClave(req, key) : null;
+  if (dueno && dueno.pausa) {
+    return res.status(429).send("Por seguridad, hay una pausa de 15 minutos por muchos intentos con clave equivocada.");
+  }
   // 1) Página abierta con la clave en la dirección.
   if (key && req.method === "GET" && esNavegacion(req)) {
     let valida = false;
-    if (esClaveAdmin(key)) {
+    if (dueno.admin) {
       iniciarSesionAdmin(res);
       valida = true;
-    } else {
-      for (const s of segmentosDeRuta(req.path)) {
-        const negocio = obtenerNegocio(s);
-        if (negocio && claveNegocioValida(negocio, s, key)) {
-          ponerCookieSesion(res, s, key);
-          valida = true;
-          break;
-        }
-      }
+    } else if (dueno.slug) {
+      ponerCookieSesion(res, dueno.slug, key);
+      valida = true;
     }
     if (valida) {
       const u = new URL(req.originalUrl, "http://tapin.local");
@@ -1239,8 +1314,16 @@ function tieneClaveConfigurada(negocio) {
 // Aciertos recientes de clave de negocio (solo en memoria, nunca la clave).
 const PIMIENTA_CLAVES = crypto.randomBytes(32);
 const clavesRecientes = new Map();
+// El código del negocio es público (va en el QR) y la clave de ejemplo está en
+// este archivo: ninguna de las dos sirve como clave. Quien tuviera esa clave de
+// fábrica entra con su correo y pone una propia.
+function claveFacil(slug, clave) {
+  const c = String(clave).trim().toLowerCase(), s = String(slug || "").toLowerCase();
+  return c === `${s}-panel` || c === s || c === "mi-negocio-2026";
+}
 function claveNegocioValida(negocio, slug, intento) {
-  if (!intento || !negocio) return false;
+  if (!intento || !negocio || typeof intento !== "string") return false;
+  if (claveFacil(slug, intento)) return false;
   // Un link de acceso temporal (generado por el propio servidor para correos
   // o navegación entre sedes) — no es la clave real, es un token aparte.
   if (typeof intento === "string" && intento.startsWith("tok_")) {
@@ -1369,7 +1452,8 @@ function leerCookies(req) {
   if (!header) return cookies;
   header.split(";").forEach((parte) => {
     const [k, ...v] = parte.trim().split("=");
-    if (k) cookies[k] = decodeURIComponent(v.join("=") || "");
+    if (!k || nombreReservado(k)) return;
+    try { cookies[k] = decodeURIComponent(v.join("=") || ""); } catch { /* cookie dañada: se ignora */ }
   });
   return cookies;
 }
@@ -1444,6 +1528,7 @@ function generarCodigo() {
 // Esto permite que /r/:slug funcione igual para ambos casos.
 function obtenerNegocio(slug) {
   const codigos = leerCodigos();
+  if (nombreReservado(slug)) return null;
   const entrada = codigos[slug];
   if (entrada && entrada.desactivado) return null; // tarjeta quitada explícitamente
   if (entrada && entrada.activado && entrada.negocio) {
@@ -1528,7 +1613,7 @@ function leerCookie(req, nombre) {
   const partes = cabecera.split(";").map((c) => c.trim());
   for (const parte of partes) {
     const [k, ...v] = parte.split("=");
-    if (k === nombre) return decodeURIComponent(v.join("="));
+    if (k === nombre) { try { return decodeURIComponent(v.join("=")); } catch { return null; } }
   }
   return null;
 }
@@ -2247,7 +2332,7 @@ app.get("/editar", limitarIntentosAdmin, (req, res) => {
       return `<tr>
         <td><b>${escaparHtml(n.nombre)}</b></td>
         <td><code class="codigo">/r/${slug}</code></td>
-        <td>${n.categoria || "—"}</td>
+        <td>${escaparHtml(n.categoria || "—")}</td>
         <td><a href="/editar/${slug}?key=${key}">Editar</a> &nbsp;·&nbsp; <a href="/editar/${slug}/quitar?key=${key}" style="color:${MARCA.rojo};">Quitar</a></td>
       </tr>`;
     })
@@ -2415,7 +2500,7 @@ app.post("/editar/:slug", limitarIntentosAdmin, (req, res) => {
   } : negocioActual.claveAcceso ? {
     claveAcceso: negocioActual.claveAcceso,
   } : (() => {
-    const { salt, hash } = hashClaveNegocio(`${slug.toLowerCase()}-panel`);
+    const { salt, hash } = hashClaveNegocio(crypto.randomBytes(24).toString("hex"));
     return { claveAccesoHash: hash, claveAccesoSalt: salt };
   })();
   // Se conserva todo lo demás del negocio (tarjeta, plan, precio, dueño...): solo cambian estos campos.
@@ -2469,7 +2554,7 @@ app.get("/editar/:slug/quitar", limitarIntentosAdmin, (req, res) => {
         <div class="content">
           <div class="eyebrow">Atención</div>
           <h1 class="titulo-pagina">¿Quitar esta tarjeta?</h1>
-          <div class="subtitulo">Vas a quitar <b>${negocio.nombre}</b> del panel.</div>
+          <div class="subtitulo">Vas a quitar <b>${escaparHtml(negocio.nombre)}</b> del panel.</div>
           <div class="form-card">
             <p style="font-size:0.88rem;color:${MARCA.textoSuave};line-height:1.5;">
               La tarjeta deja de redirigir a Google y desaparece del panel. El historial de toques que ya tiene
@@ -2532,7 +2617,7 @@ function formularioNegocio({ titulo, accion, key, valores = {}, slug = null }) {
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>${titulo} — Tapin</title>
+        <title>${escaparHtml(titulo)} — Tapin</title>
         <style>
           ${ESTILO_BASE}
           .form-card{background:#fff;border:1px solid ${MARCA.borde};border-radius:16px;padding:28px;max-width:460px;
@@ -2553,19 +2638,19 @@ function formularioNegocio({ titulo, accion, key, valores = {}, slug = null }) {
         </div>
         <div class="content">
           <div class="eyebrow">Negocio</div>
-          <h1 class="titulo-pagina">${titulo}</h1>
+          <h1 class="titulo-pagina">${escaparHtml(titulo)}</h1>
           <div class="subtitulo">Los cambios quedan activos de inmediato, sin redesplegar nada.</div>
 
           <div class="form-card">
             <form method="POST" action="${accion}">
               <label>Nombre del negocio</label>
-              <input type="text" name="nombre" required value="${valores.nombre || ""}" placeholder="Ej: Restaurante La 21">
+              <input type="text" name="nombre" required value="${escaparHtml(valores.nombre || "")}" placeholder="Ej: Restaurante La 21">
 
               <label>Enlace de reseñas de Google</label>
-              <input type="url" name="googleUrl" required value="${valores.googleUrl || ""}" placeholder="https://g.page/r/.../review">
+              <input type="url" name="googleUrl" required value="${escaparHtml(valores.googleUrl || "")}" placeholder="https://g.page/r/.../review">
 
               <label>Email del negocio (alertas y reportes llegan aquí)</label>
-              <input type="email" name="email" required value="${valores.email || ""}" placeholder="dueno@negocio.com">
+              <input type="email" name="email" required value="${escaparHtml(valores.email || "")}" placeholder="dueno@negocio.com">
 
               <label>Plan</label>
               <select name="plan">
@@ -2574,13 +2659,13 @@ function formularioNegocio({ titulo, accion, key, valores = {}, slug = null }) {
               </select>
 
               <label>Dirección (aparece en el mapa público de /descubre)</label>
-              <input type="text" name="direccion" value="${valores.direccion || ""}" placeholder="Cra 7 # 12-34, Chía">
+              <input type="text" name="direccion" value="${escaparHtml(valores.direccion || "")}" placeholder="Cra 7 # 12-34, Chía">
 
               <label>Latitud (opcional, para el mapa)</label>
-              <input type="text" name="lat" value="${valores.lat != null ? valores.lat : ""}" placeholder="4.8617">
+              <input type="text" name="lat" value="${escaparHtml(valores.lat)}" placeholder="4.8617">
 
               <label>Longitud (opcional, para el mapa)</label>
-              <input type="text" name="lng" value="${valores.lng != null ? valores.lng : ""}" placeholder="-74.0397">
+              <input type="text" name="lng" value="${escaparHtml(valores.lng)}" placeholder="-74.0397">
 
               <label>Categoría</label>
               <select name="categoria">${opciones}</select>
@@ -2619,7 +2704,7 @@ app.get("/codigos", limitarIntentosAdmin, (req, res) => {
         ? `${(negociosTodos[info.alias] || {}).nombre || info.alias} (tarjeta vinculada)`
         : info.negocio && info.negocio.nombre;
       const estado = info.activado
-        ? `<span class="pill pill-on">Activado — ${nombreMostrado || "?"}</span>`
+        ? `<span class="pill pill-on">Activado — ${escaparHtml(nombreMostrado || "?")}</span>`
         : `<span class="pill pill-off">Sin activar</span>`;
       const accion = info.activado
         ? `<a href="/stats?key=${key}">Ver en el panel</a>`
@@ -2767,7 +2852,7 @@ app.post("/codigos/generar", limitarIntentosAdmin, async (req, res) => {
 // del negocio, así el dueño no tiene que salir a buscar el enlace de
 // activación por otro lado.
 app.get("/activar", (req, res) => {
-  const codigo = (req.query.codigo || "").trim();
+  const codigo = (typeof req.query.codigo === "string" ? req.query.codigo : "").trim();
   if (!codigo) return res.redirect(302, "/mis-negocios");
   res.redirect(302, `/activar/${encodeURIComponent(codigo)}`);
 });
@@ -2789,15 +2874,15 @@ app.get("/mi-panel/:slug/agregar-tarjeta", limitarIntentos(10, 15), (req, res) =
     return res.status(401).send("No autorizado.");
   }
 
-  const codigoNuevo = (req.query.codigo || "").trim();
-  const etiqueta = (req.query.etiqueta || "").trim().slice(0, 40);
+  const codigoNuevo = (typeof req.query.codigo === "string" ? req.query.codigo : "").trim();
+  const etiqueta = (typeof req.query.etiqueta === "string" ? req.query.etiqueta : "").trim().slice(0, 40);
   const volver = (estado) => res.redirect(302, `/mi-panel/${slug}?key=${encodeURIComponent(claveUsada)}&tarjeta=${estado}#mi-negocio`);
 
   if (!codigoNuevo) return volver("vacio");
   if (codigoNuevo === slug) return volver("mismo");
 
   const codigos = leerCodigos();
-  if (!codigos[codigoNuevo]) return volver("noexiste");
+  if (!Object.hasOwn(codigos, codigoNuevo)) return volver("noexiste");
   if (codigos[codigoNuevo].activado) return volver("yaactiva");
 
   codigos[codigoNuevo] = {
@@ -2827,7 +2912,7 @@ app.post("/mi-panel/:slug/tarjeta/:codigo/renombrar", limitarIntentos(20, 15), (
   const codigos = leerCodigos();
   const volver = (estado) => res.redirect(302, `/mi-panel/${slug}?key=${encodeURIComponent(claveUsada)}&tarjeta=${estado}#mi-negocio`);
 
-  if (!codigos[codigo] || codigos[codigo].alias !== slug) return volver("noexiste");
+  if (!Object.hasOwn(codigos, codigo) || codigos[codigo].alias !== slug) return volver("noexiste");
 
   const nuevaEtiqueta = (req.body.etiqueta || "").trim().slice(0, 40);
   codigos[codigo].etiqueta = nuevaEtiqueta || null;
@@ -2845,13 +2930,13 @@ function limitarCodigosMalos(req, res, next) {
   const f = codigosMalosPorIP.get(req.ip);
   if (f && f.n >= 15) return res.status(429).send("Demasiados códigos que no existen. Espera 15 minutos y revisa el código de tu tarjeta.");
   const codigo = req.params.codigo || String((req.body && req.body.codigo) || "").trim().toUpperCase();
-  if (!codigo || !leerCodigos()[codigo]) codigosMalosPorIP.set(req.ip, { n: (f ? f.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
+  if (!codigo || !Object.hasOwn(leerCodigos(), codigo)) codigosMalosPorIP.set(req.ip, { n: (f ? f.n : 0) + 1, hasta: ahora + 15 * 60 * 1000 });
   next();
 }
 app.get("/activar/:codigo", limitarCodigosMalos, (req, res) => {
   const { codigo } = req.params;
   const codigos = leerCodigos();
-  const entrada = codigos[codigo];
+  const entrada = Object.hasOwn(codigos, codigo) ? codigos[codigo] : null;
 
   if (!entrada) {
     return res.status(404).send("Código no válido. Verifica que lo escribiste bien.");
@@ -2861,7 +2946,7 @@ app.get("/activar/:codigo", limitarCodigosMalos, (req, res) => {
     return res.send(`
       <html><body style="font-family:sans-serif;padding:40px;text-align:center;">
         <h2>Esta tarjeta ya está activada</h2>
-        <p>Pertenece a: <b>${nombreDueno || "un negocio existente"}</b></p>
+        <p>Pertenece a: <b>${escaparHtml(nombreDueno || "un negocio existente")}</b></p>
       </body></html>
     `);
   }
@@ -3037,7 +3122,7 @@ app.get("/activar/:codigo", limitarCodigosMalos, (req, res) => {
 app.post("/activar/:codigo", limitarCodigosMalos, (req, res) => {
   const { codigo } = req.params;
   const codigos = leerCodigos();
-  const entrada = codigos[codigo];
+  const entrada = Object.hasOwn(codigos, codigo) ? codigos[codigo] : null;
 
   if (!entrada) return res.status(404).send("Código no válido.");
   if (entrada.activado) return res.status(400).send("Esta tarjeta ya fue activada antes.");
@@ -3053,8 +3138,8 @@ app.post("/activar/:codigo", limitarCodigosMalos, (req, res) => {
     );
   }
   const claveLimpia = (claveAcceso || "").trim();
-  if (claveLimpia.length < 8) {
-    return res.status(400).send("La clave de acceso debe tener al menos 8 caracteres. Regresa e inténtalo de nuevo.");
+  if (claveLimpia.length < 8 || claveFacil(codigo, claveLimpia)) {
+    return res.status(400).send("La clave de acceso debe tener al menos 8 caracteres y no puede ser el código de la tarjeta. Regresa e inténtalo de nuevo.");
   }
   entrada.activado = true;
   entrada.activadoEl = new Date().toISOString();
@@ -3100,7 +3185,7 @@ app.post("/activar/:codigo", limitarCodigosMalos, (req, res) => {
           <div class="eyebrow">Listo</div>
           <h1 class="titulo-pagina">¡Tarjeta activada!</h1>
           <div class="ok-card">
-            <p><b>${nombre}</b> ya está conectado a esta tarjeta Tapin.</p>
+            <p><b>${escaparHtml(nombre)}</b> ya está conectado a esta tarjeta Tapin.</p>
             <p>Panel de este negocio:<br><code>${req.protocol}://${req.get("host")}/mi-panel/${codigo}?key=${encodeURIComponent(claveLimpia)}</code></p>
             <p>Esta tarjeta ya está lista — el cliente puede empezar a usarla de inmediato.</p>
           </div>
@@ -3178,7 +3263,7 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
       reporteBadge = yaEnviado
         ? `<div class="reporte-badge ok">✅ Reporte de este mes enviado</div>`
         : ultimoFallido && ultimoFallido.mes === mesActual
-          ? `<div class="reporte-badge fail">⚠️ Falló el envío este mes (${ultimoFallido.motivo || "error"})</div>`
+          ? `<div class="reporte-badge fail">⚠️ Falló el envío este mes (${escaparHtml(ultimoFallido.motivo || "error")})</div>`
           : `<div class="reporte-badge pendiente">— Reporte de este mes aún no enviado</div>`;
     }
 
@@ -3194,7 +3279,7 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
       <div class="card">
         <div class="card-top">
           <div>
-            <div class="card-nombre">${NEGOCIOS_TOTAL[slug].nombre} ${esPro(NEGOCIOS_TOTAL[slug]) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
+            <div class="card-nombre">${escaparHtml(NEGOCIOS_TOTAL[slug].nombre)} ${esPro(NEGOCIOS_TOTAL[slug]) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
             <div class="card-slug">/r/${slug}</div>
           </div>
           ${tokenPanelAdmin ? `<a class="btn-panel-negocio" href="/mi-panel/${slug}?key=${encodeURIComponent(tokenPanelAdmin)}" target="_blank">Abrir panel ↗</a>` : `<span class="sin-panel">Sin panel activado</span>`}
@@ -3427,7 +3512,7 @@ app.get("/historial/:slug", limitarIntentosAdmin, (req, res) => {
   if (!esPro(negocio)) {
     return res.status(402).send(
       `El registro detallado de cada toque es exclusivo del Plan Pro. ` +
-      `Súbele el plan a "${negocio.nombre}" desde /editar/${slug}?key=${req.query.key} para activarlo.`
+      `Súbele el plan a "${escaparHtml(negocio.nombre)}" desde /editar/${slug}?key=${req.query.key} para activarlo.`
     );
   }
 
@@ -3459,7 +3544,7 @@ app.get("/historial/:slug", limitarIntentosAdmin, (req, res) => {
       <body>
         <p><a href="/stats?key=${req.query.key}">&larr; Volver al panel</a></p>
         <h1>Historial de toques</h1>
-        <p>${negocio.nombre}</p>
+        <p>${escaparHtml(negocio.nombre)}</p>
         <p>Total: <b>${eventos.length}</b> toques registrados</p>
         <table>
           <tr><th>#</th><th>Fecha y hora</th><th>Dispositivo</th></tr>
@@ -3591,7 +3676,7 @@ app.get("/demo", (req, res) => {
 
           <div class="dash-header">
             <div>
-              <div class="eyebrow" style="margin-bottom:2px;">${negocio.nombre}</div>
+              <div class="eyebrow" style="margin-bottom:2px;">${escaparHtml(negocio.nombre)}</div>
               <h1>Resumen</h1>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -3858,7 +3943,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
   const todosNegocios = todosLosNegocios();
   const otrasSedes = negocio.email
     ? Object.keys(todosNegocios).filter(
-        (s) => s !== slug && (todosNegocios[s].email || "").trim().toLowerCase() === negocio.email.trim().toLowerCase()
+        (s) => s !== slug && String(todosNegocios[s].email || "").trim().toLowerCase() === String(negocio.email).trim().toLowerCase()
       )
     : [];
 
@@ -4080,7 +4165,7 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
               ${soloLectura ? "" : `
               <form method="POST" action="/mi-panel/${slug}/configuracion/meta?key=${claveUrl}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;">
                 <label for="meta-toques" class="suave" style="font-size:0.78rem;">Meta del mes</label>
-                <input id="meta-toques" type="number" name="metaMensual" min="1" value="${negocio.metaMensual || ""}" placeholder="Ej: 150"
+                <input id="meta-toques" type="number" name="metaMensual" min="1" value="${escaparHtml(negocio.metaMensual || "")}" placeholder="Ej: 150"
                        style="width:120px;padding:9px 12px;border:1px solid ${MARCA.borde};border-radius:9px;font-size:0.86rem;font-family:inherit;">
                 <button type="submit" style="background:${MARCA.verdeOscuro};color:#fff;border:none;border-radius:9px;padding:9px 16px;font-size:0.82rem;font-weight:700;cursor:pointer;">Guardar meta</button>
               </form>`}
@@ -4179,11 +4264,12 @@ app.get("/mi-panel/:slug", limitarIntentos(20, 15), (req, res) => {
                 .map((s) => {
                   const otroNegocio = todosNegocios[s];
                   const rOtro = calcularResumen((datos[s] && datos[s].eventos) || []);
-                  return `<a href="/mi-panel/${s}?key=${otroNegocio.claveAcceso || ""}"
+                  const yaEntro = adminSesionValida(req) || claveNegocioValida(otroNegocio, s, leerCookie(req, `tapin_sesion_${s}`));
+                  return `<a href="${yaEntro ? `/mi-panel/${s}` : "/mis-negocios"}"
                              style="display:flex;justify-content:space-between;align-items:center;text-decoration:none;
                                     color:${MARCA.texto};padding:10px 10px;border-radius:8px;">
                             <span style="font-size:0.85rem;font-weight:600;">${escaparHtml(otroNegocio.nombre)}</span>
-                            <span style="font-size:0.76rem;color:${MARCA.textoSuave};">${rOtro.total} toques →</span>
+                            <span style="font-size:0.76rem;color:${MARCA.textoSuave};">${yaEntro ? `${rOtro.total} toques` : "Entrar"} →</span>
                           </a>`;
                 })
                 .join("")}
@@ -4595,19 +4681,19 @@ app.get("/mi-panel/:slug/editar", (req, res) => {
           <div class="form-card">
             <form method="POST" action="/mi-panel/${slug}/editar?key=${req.query.key}">
               <label>Nombre del negocio</label>
-              <input type="text" name="nombre" required value="${negocio.nombre || ""}">
+              <input type="text" name="nombre" required value="${escaparHtml(negocio.nombre || "")}">
 
               <label>Enlace de reseñas de Google</label>
-              <input type="url" name="googleUrl" required value="${negocio.googleUrl || ""}">
+              <input type="url" name="googleUrl" required value="${escaparHtml(negocio.googleUrl || "")}">
 
               <label>Email (alertas y reportes)</label>
-              <input type="email" name="email" required value="${negocio.email || ""}">
+              <input type="email" name="email" required value="${escaparHtml(negocio.email || "")}">
 
               <label>Dirección</label>
-              <input type="text" name="direccion" value="${negocio.direccion || ""}">
+              <input type="text" name="direccion" value="${escaparHtml(negocio.direccion || "")}">
 
               <label>Ciudad</label>
-              <input type="text" name="ciudad" value="${negocio.ciudad || ""}">
+              <input type="text" name="ciudad" value="${escaparHtml(negocio.ciudad || "")}">
 
               <label>Categoría</label>
               <select name="categoria">
@@ -4644,7 +4730,11 @@ app.post("/mi-panel/:slug/editar", (req, res) => {
       "Ese enlace no parece ser de Google Maps/Reseñas. Verifica el link e inténtalo de nuevo."
     );
   }
-  guardarCambiosNegocio(slug, negocio, { nombre, googleUrl, email, direccion, ciudad, categoria });
+  const corto = (x, max) => (x === undefined ? undefined : String(x).trim().slice(0, max));
+  guardarCambiosNegocio(slug, negocio, {
+    nombre: corto(nombre, 80), googleUrl: corto(googleUrl, 1000), email: corto(email, 120), direccion: corto(direccion, 160), ciudad: corto(ciudad, 60),
+    categoria: /^[a-z0-9_-]{1,30}$/i.test(categoria || "") ? categoria : negocio.categoria,
+  });
   res.redirect(`/mi-panel/${slug}?key=${req.query.key}`);
 });
 
@@ -4692,7 +4782,7 @@ app.get("/mi-panel/:slug/clave", (req, res) => {
             </form>
           </div>
           <p style="font-size:0.78rem;color:${MARCA.textoSuave};max-width:420px;">
-            Por seguridad, te mandamos un correo a <b>${negocio.email || "tu correo registrado"}</b> para confirmar el cambio —
+            Por seguridad, te mandamos un correo a <b>${escaparHtml(negocio.email || "tu correo registrado")}</b> para confirmar el cambio —
             la clave no se actualiza hasta que hagas clic en ese link. Así, si alguien más entró con tu link viejo,
             no puede cambiarte la clave sin que te enteres.
           </p>
@@ -4711,8 +4801,8 @@ app.post("/mi-panel/:slug/clave", limitarIntentos(6, 15), async (req, res) => {
     return res.status(401).send("No autorizado.");
   }
   const claveNueva = (req.body.claveNueva || "").trim();
-  if (claveNueva.length < 8) {
-    return res.status(400).send("La clave debe tener al menos 8 caracteres.");
+  if (claveNueva.length < 8 || claveFacil(slug, claveNueva)) {
+    return res.status(400).send("La clave debe tener al menos 8 caracteres y no puede ser el código de tu tarjeta.");
   }
   if (!negocio.email) {
     return res.status(400).send("Este negocio no tiene correo registrado — no podemos mandarte la confirmación. Agrega un correo en \"Editar mi negocio\" primero.");
@@ -4866,9 +4956,8 @@ app.post("/mi-panel/:slug/clave/confirmar", (req, res) => {
           <div class="eyebrow">Listo</div>
           <h1 class="titulo-pagina">Clave actualizada</h1>
           <div class="ok-card">
-            <p>Guarda este link — es el nuevo acceso a tu panel:</p>
-            <p><code>${req.protocol}://${req.get("host")}/mi-panel/${slug}?key=${claveNueva}</code></p>
-            <a href="/mi-panel/${slug}?key=${claveNueva}" style="display:inline-block;margin-top:16px;background:${MARCA.verdeOscuro};
+            <p>Tu clave nueva ya funciona. La anterior dejó de servir.</p>
+            <a href="/mi-panel/${slug}" style="display:inline-block;margin-top:16px;background:${MARCA.verdeOscuro};
                color:#fff;text-decoration:none;padding:12px 22px;border-radius:9px;font-weight:700;">Ir a mi panel →</a>
           </div>
         </div>
@@ -4959,7 +5048,7 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
             <p class="nota">Te ponemos una barra de progreso en el panel hacia esta meta.</p>
             <form method="POST" action="/mi-panel/${slug}/configuracion/meta?key=${claveUsada}">
               <label>¿Cuántos toques quieres este mes?</label>
-              <input type="number" name="metaMensual" min="1" value="${negocio.metaMensual || ""}" placeholder="Ej: 150">
+              <input type="number" name="metaMensual" min="1" value="${escaparHtml(negocio.metaMensual || "")}" placeholder="Ej: 150">
               <button type="submit">Guardar meta</button>
             </form>
           </div>
@@ -4970,7 +5059,7 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
             <form method="POST" action="/mi-panel/${slug}/configuracion/alertas?key=${claveUsada}">
               <label class="fila-check"><input type="checkbox" name="reporteMensual" ${alertas.reporteMensual !== false ? "checked" : ""}> Reporte mensual automático</label>
               <label>WhatsApp para alertas (opcional)</label>
-              <input type="text" name="whatsapp" value="${negocio.whatsappAlertas || ""}" placeholder="Ej: 3001234567">
+              <input type="text" name="whatsapp" value="${escaparHtml(negocio.whatsappAlertas || "")}" placeholder="Ej: 3001234567">
               <p class="nota" style="margin:-6px 0 12px;">Por ahora solo guardamos el número — el envío automático por WhatsApp llega en una próxima actualización.</p>
               <button type="submit">Guardar preferencias</button>
             </form>
@@ -5013,7 +5102,7 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
             <h3>Historial de cambios de tu cuenta</h3>
             <p class="nota">Solo tuyo, para tener orden — no es visible para nadie más.</p>
             ${auditoria.length
-              ? auditoria.map((a) => `<div class="linea-audit"><b>${a.texto}</b><span>${a.fechaLegible}</span></div>`).join("")
+              ? auditoria.map((a) => `<div class="linea-audit"><b>${escaparHtml(a.texto)}</b><span>${a.fechaLegible}</span></div>`).join("")
               : `<p class="nota" style="margin:0;">Todavía no hay cambios registrados.</p>`}
           </div>
           </div>
@@ -5127,7 +5216,7 @@ app.get("/reporte/:slug", limitarIntentosAdmin, (req, res) => {
       <body>
         <a class="back" href="/stats?key=${req.query.key}">&larr; Volver al panel</a>
         <div class="card">
-          <h1>${negocio.nombre}</h1>
+          <h1>${escaparHtml(negocio.nombre)}</h1>
           <div class="fecha">Reporte generado el ${new Date().toLocaleDateString("es-CO", { timeZone: zonaDe(negocio) })}</div>
           <div class="metrics">
             <div class="metric"><div class="metric-num">${r.total}</div><div class="metric-lbl">Total</div></div>
@@ -5164,7 +5253,7 @@ app.get("/export/:slug.pdf", async (req, res) => {
   if (!esPro(negocio)) {
     return res.status(402).send(
       `La exportación de reportes es exclusiva del Plan Pro. ` +
-      `Súbele el plan a "${negocio.nombre}" desde /editar/${slug}?key=${req.query.key} para activarla.`
+      `Súbele el plan a "${escaparHtml(negocio.nombre)}" desde /editar/${slug}?key=${req.query.key} para activarla.`
     );
   }
 
@@ -5415,7 +5504,7 @@ app.get("/export/:slug.docx", async (req, res) => {
   if (!esPro(negocio)) {
     return res.status(402).send(
       `La exportación de reportes es exclusiva del Plan Pro. ` +
-      `Súbele el plan a "${negocio.nombre}" desde /editar/${slug}?key=${req.query.key} para activarla.`
+      `Súbele el plan a "${escaparHtml(negocio.nombre)}" desde /editar/${slug}?key=${req.query.key} para activarla.`
     );
   }
 
@@ -5897,7 +5986,7 @@ app.get("/export/:slug.csv", (req, res) => {
   if (!esPro(negocio)) {
     return res.status(402).send(
       `La exportación de reportes es exclusiva del Plan Pro. ` +
-      `Súbele el plan a "${negocio.nombre}" desde /editar/${slug}?key=${req.query.key} para activarla.`
+      `Súbele el plan a "${escaparHtml(negocio.nombre)}" desde /editar/${slug}?key=${req.query.key} para activarla.`
     );
   }
 
@@ -6000,7 +6089,7 @@ async function enviarReporteMensualNegocio(slug, negocio, baseUrl) {
     `📊 Reporte mensual de Tapin — ${negocio.nombre}`,
     `
       <div style="font-family:-apple-system,Arial,sans-serif;max-width:520px;">
-        <h2 style="color:${MARCA.verdeOscuro};margin-bottom:2px;">${negocio.nombre}</h2>
+        <h2 style="color:${MARCA.verdeOscuro};margin-bottom:2px;">${escaparHtml(negocio.nombre)}</h2>
         <p style="color:#888;font-size:0.85rem;margin-top:0;">Reporte generado el ${new Date().toLocaleDateString("es-CO", { timeZone: zonaDe(negocio) })}</p>
         <div style="display:flex;gap:10px;margin:18px 0;">
           <div style="background:${MARCA.crema};border-radius:10px;padding:14px;flex:1;text-align:center;">
@@ -6060,7 +6149,7 @@ app.get("/notificar/:slug", limitarIntentosAdmin, async (req, res) => {
   const resultado = await enviarReporteMensualNegocio(slug, negocio, baseUrl);
 
   if (resultado.ok) {
-    res.send(`Reporte mensual enviado a ${negocio.email}.`);
+    res.send(`Reporte mensual enviado a ${escaparHtml(negocio.email)}.`);
   } else {
     res.status(500).send("No se pudo enviar: " + resultado.motivo);
   }
@@ -6126,7 +6215,7 @@ app.get("/verificar-links-google", limitarIntentosAdmin, async (req, res) => {
 
   if (rotos.length > 0 && process.env.EMAIL_USER) {
     const filas = rotos
-      .map((r) => `<li><b>${r.nombre}</b> (${r.slug}) — estado: ${r.estado}<br><span style="font-size:0.8rem;color:#888;">${r.url}</span></li>`)
+      .map((r) => `<li><b>${escaparHtml(r.nombre)}</b> (${r.slug}) — estado: ${r.estado}<br><span style="font-size:0.8rem;color:#888;">${escaparHtml(r.url)}</span></li>`)
       .join("");
     await enviarEmail(
       process.env.EMAIL_USER,
@@ -6221,7 +6310,7 @@ app.get("/avisar-vencimiento-anual", limitarIntentosAdmin, async (req, res) => {
         await enviarEmail(
           negocio.email,
           `Tu Plan Pro anual vence pronto — ${negocio.nombre}`,
-          `<p>Tu Plan Pro anual de <b>${negocio.nombre}</b> vence el <b>${vence.toLocaleDateString("es-CO")}</b>.</p>
+          `<p>Tu Plan Pro anual de <b>${escaparHtml(negocio.nombre)}</b> vence el <b>${vence.toLocaleDateString("es-CO")}</b>.</p>
            <p>Para no perder el acceso a las funciones Pro, renueva desde tu panel antes de esa fecha.</p>
            <p><a href="${req.protocol}://${req.get("host")}/mejorar-a-pro/${slug}?key=${tokenRenovar}&plan=anual">Renovar mi Plan Pro anual</a></p>`
         );
@@ -6286,7 +6375,7 @@ app.get("/reportes-guardados/:slug", (req, res) => {
       <body>
         <div class="topbar"><div>${logoSvg("#FFFFFF", 30)}</div></div>
         <div class="content">
-          <div class="eyebrow">Historial · ${negocio.nombre}</div>
+          <div class="eyebrow">Historial · ${escaparHtml(negocio.nombre)}</div>
           <h1 class="titulo-pagina">Reportes mensuales</h1>
           <div class="subtitulo">Cada reporte mensual queda guardado aquí, no solo enviado por correo.</div>
           <table>
@@ -6436,6 +6525,15 @@ function armarRespaldo() {
     } catch (err) {
       respaldo[archivo] = { errorLeyendo: err.message };
     }
+  }
+  try { // placas y puntos de los clientes también hacen falta para recuperar todo
+    const placas = path.join(DATA_DIR, "placas.json");
+    respaldo["placas.json"] = fs.existsSync(placas) ? JSON.parse(fs.readFileSync(placas, "utf8")) : null;
+    const carpeta = path.join(DATA_DIR, "puntos");
+    respaldo.puntos = {};
+    if (fs.existsSync(carpeta)) for (const a of fs.readdirSync(carpeta)) if (a.endsWith(".json")) respaldo.puntos[a] = JSON.parse(fs.readFileSync(path.join(carpeta, a), "utf8"));
+  } catch (err) {
+    respaldo.puntosOPlacasError = err.message;
   }
   try {
     respaldo["comandas.json"] = pedidosRestaurante.todasLasComandas();
@@ -6757,10 +6855,10 @@ app.get("/descubre", (req, res) => {
 
   const categoriasPresentes = [...new Set(puntos.map((p) => p.categoria))];
   const chipsCategoria = categoriasPresentes
-    .map((c) => `<button class="chip-cat" data-cat="${c}" onclick="filtrar('${c}', this)">${ICONOS_CATEGORIA[c] || "📍"} ${NOMBRES_CATEGORIA[c] || c}</button>`)
+    .map((c) => `<button class="chip-cat" data-cat="${escaparHtml(c)}" onclick="filtrar(this.dataset.cat, this)">${ICONOS_CATEGORIA[c] || "📍"} ${escaparHtml(NOMBRES_CATEGORIA[c] || c)}</button>`)
     .join("");
 
-  const puntosJSON = JSON.stringify(puntos);
+  const puntosJSON = JSON.stringify(puntos).replace(/</g, "\\u003c"); // va dentro de un <script>
   const centroLat = puntos.length ? puntos.reduce((s, p) => s + p.lat, 0) / puntos.length : 4.8617;
   const centroLng = puntos.length ? puntos.reduce((s, p) => s + p.lng, 0) / puntos.length : -74.0397;
 
@@ -6948,7 +7046,7 @@ app.all("/mi-panel-entrar", limitarIntentos(15, 15), (req, res) => {
   if (entrada.includes("@")) {
     const todos = todosLosNegocios();
     const susSlugs = Object.keys(todos).filter(
-      (s) => (todos[s].email || "").trim().toLowerCase() === entrada
+      (s) => String(todos[s].email || "").trim().toLowerCase() === entrada
     );
     const abiertos = susSlugs.filter((s) => !negocioBloqueado(s));
     if (susSlugs.length && !abiertos.length) return res.redirect(303, "/mis-negocios?error=bloqueado");
@@ -6978,7 +7076,7 @@ app.all("/mi-panel-entrar", limitarIntentos(15, 15), (req, res) => {
 // ---------- Dashboard de dueños: login mágico por correo, sin contraseña ----------
 // Un dueño puede tener varios locales (varios slugs) — se agrupan por email.
 app.get("/mis-negocios", (req, res) => {
-  const codigo = (req.query.codigo || "").trim().toUpperCase();
+  const codigo = (typeof req.query.codigo === "string" ? req.query.codigo : "").trim().toUpperCase();
   const codigos = leerCodigos();
   const esTarjetaNueva = codigo && codigos[codigo] && !codigos[codigo].activado;
 
@@ -7239,7 +7337,7 @@ app.get("/mis-negocios", (req, res) => {
 app.post("/mis-negocios/ir-a-codigo", limitarCodigosMalos, (req, res) => {
   const codigo = (req.body.codigo || "").trim().toUpperCase();
   const codigos = leerCodigos();
-  if (!codigo || !codigos[codigo]) {
+  if (!codigo || !Object.hasOwn(codigos, codigo)) {
     return res.status(404).send(
       `<p style="font-family:sans-serif;padding:40px;">Ese código no existe o está mal escrito. ` +
       `<a href="/mis-negocios">Volver a intentar</a></p>`
@@ -7257,7 +7355,7 @@ app.post("/mis-negocios/solicitar", limitarIntentos(5, 15), async (req, res) => 
 
   const todos = todosLosNegocios();
   const misSlugs = Object.keys(todos).filter(
-    (slug) => (todos[slug].email || "").trim().toLowerCase() === email
+    (slug) => String(todos[slug].email || "").trim().toLowerCase() === email
   );
 
   // Por seguridad, respondemos igual exista o no el correo (no revelamos si un
@@ -7314,7 +7412,7 @@ function renderizarPaginaNegocios(email) {
   const todos = todosLosNegocios();
   const datos = leerDatos();
   const misSlugs = Object.keys(todos).filter(
-    (slug) => (todos[slug].email || "").trim().toLowerCase() === email
+    (slug) => String(todos[slug].email || "").trim().toLowerCase() === email
   );
 
   const tarjetas = misSlugs.map((slug) => {
@@ -7325,10 +7423,10 @@ function renderizarPaginaNegocios(email) {
       <div class="card">
         <a href="/mi-panel/${slug}?key=${tokenPanel}" style="text-decoration:none;color:inherit;">
           <div class="card-top">
-            <div class="card-nombre">${negocio.nombre} ${esPro(negocio) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
+            <div class="card-nombre">${escaparHtml(negocio.nombre)} ${esPro(negocio) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
             <div class="card-total">${r.total}<span>toques totales</span></div>
           </div>
-          <div class="card-meta">${negocio.categoria || "—"} ${negocio.direccion ? "· " + negocio.direccion : ""}</div>
+          <div class="card-meta">${escaparHtml(negocio.categoria || "—")} ${negocio.direccion ? "· " + negocio.direccion : ""}</div>
           <div class="card-cta">Ver panel completo &rarr;</div>
         </a>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid ${MARCA.borde};font-size:0.76rem;">
@@ -7414,7 +7512,7 @@ app.get("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
       <body>
         <div class="topbar"><div>${logoSvg("#FFFFFF", 30)}</div></div>
         <div class="content">
-          <div class="eyebrow">${negocio.nombre}</div>
+          <div class="eyebrow">${escaparHtml(negocio.nombre)}</div>
           <h1 class="titulo-pagina">Elige tu nueva clave</h1>
           <div class="form-card">
             <form method="POST" action="/restablecer-clave/${slug}">
@@ -7438,8 +7536,8 @@ app.post("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
     return res.status(401).send("Este link no es válido o ya expiró. Pide uno nuevo en /mis-negocios.");
   }
   const claveNueva = (req.body.claveNueva || "").trim();
-  if (claveNueva.length < 8) {
-    return res.status(400).send("La clave debe tener al menos 8 caracteres.");
+  if (claveNueva.length < 8 || claveFacil(slug, claveNueva)) {
+    return res.status(400).send("La clave debe tener al menos 8 caracteres y no puede ser el código de tu tarjeta.");
   }
 
   const { salt, hash } = hashClaveNegocio(claveNueva);
@@ -7593,7 +7691,7 @@ app.get("/auth/google/callback", limitarIntentos(20, 15), async (req, res) => {
   }
 
   const todos = todosLosNegocios();
-  const tiene = Object.keys(todos).some((s) => (todos[s].email || "").trim().toLowerCase() === email);
+  const tiene = Object.keys(todos).some((s) => String(todos[s].email || "").trim().toLowerCase() === email);
   if (!tiene) {
     return paginaErrorGoogle(res, "No encontramos tu negocio",
       `Ningún negocio de Tapin está registrado con <b>${email.replace(/[<>&"]/g, "")}</b>. Entra con el nombre de tu negocio y tu clave, o escríbenos para cambiar el correo del negocio.`);
@@ -7731,10 +7829,12 @@ app.post("/cliente/login", limitarIntentos(8, 15), (req, res) => {
   const email = (req.body.email || "").trim().toLowerCase();
   const password = req.body.password || "";
   const recordar = req.body.recordar === "si";
+  if (negocioBloqueado("cliente:" + email)) return res.redirect("/cliente?error=credenciales");
 
   const clientes = leerClientes();
   const entrada = Object.entries(clientes).find(([, c]) => c.email === email);
   if (!entrada || !entrada[1].hash || !verificarPassword(password, entrada[1].salt, entrada[1].hash)) {
+    if (entrada) anotarFalloClave("cliente:" + email, null); // 20 en una hora: 15 minutos de pausa
     return res.redirect("/cliente?error=credenciales");
   }
 
@@ -8009,7 +8109,7 @@ app.get("/cuenta", (req, res) => {
 
           <div class="hero-cuenta">
             <div class="hero-saludo">Hola, ${escaparHtml(cliente.nombre.split(" ")[0])}</div>
-            <div class="hero-email">${cliente.email}</div>
+            <div class="hero-email">${escaparHtml(cliente.email)}</div>
             <div class="hero-stats">
               <div class="hero-stat"><div class="hero-stat-num">${favoritos.length}</div><div class="hero-stat-lbl">Favoritos</div></div>
               <div class="hero-stat"><div class="hero-stat-num">${historial.length}</div><div class="hero-stat-lbl">Reseñas</div></div>
@@ -8238,9 +8338,9 @@ app.get("/test-email", limitarIntentosAdmin, async (req, res) => {
   );
 
   if (resultado.ok) {
-    res.send(`Correo enviado a ${destino}. Revisa la bandeja de entrada (y spam).`);
+    res.send(`Correo enviado a ${escaparHtml(destino)}. Revisa la bandeja de entrada (y spam).`);
   } else {
-    res.status(500).send(`❌ Falló el envío. Motivo exacto: ${resultado.motivo}`);
+    res.status(500).send(`❌ Falló el envío. Motivo exacto: ${escaparHtml(resultado.motivo)}`);
   }
 });
 
@@ -8599,7 +8699,10 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 });
 // El formulario manda la clave oculta (POST), no en la dirección.
 app.post("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
-  if (!esClaveAdmin(req.body && req.body.key)) return res.redirect(303, "/admin?error=1");
+  if (!esClaveAdmin(req.body && req.body.key)) {
+    anotarFalloAdmin(req);
+    return res.redirect(303, "/admin?error=1");
+  }
   iniciarSesionAdmin(res);
   registrarAuditoriaGlobal("entrar_admin", "Entró al panel de administrador", req);
   res.redirect(303, "/stats");
@@ -8824,8 +8927,10 @@ app.get("/pedido", (req, res) => {
   `);
 });
 
-app.post("/pedido", (req, res) => {
-  const { nombreNegocio, email, telefono, direccion, ciudad, departamento, incluirPro, planProTipo, cantidad } = req.body;
+app.post("/pedido", limitarIntentos(20, 15), (req, res) => {
+  const { incluirPro, planProTipo, cantidad } = req.body;
+  const [nombreNegocio, email, telefono, direccion, ciudad, departamento] = [["nombreNegocio", 80], ["email", 120], ["telefono", 20], ["direccion", 160], ["ciudad", 60], ["departamento", 60]]
+    .map(([campo, max]) => String(req.body[campo] || "").trim().slice(0, max));
   if (!nombreNegocio || !email || !telefono || !direccion || !ciudad || !departamento) {
     return res.status(400).send("Faltan datos del pedido.");
   }
@@ -9184,9 +9289,9 @@ app.get("/mejorar-a-pro/:slug", (req, res) => {
   // negocio DESPUÉS de esta mejora (los que ya tiene + este nuevo). El
   // ANUAL es un precio fijo, pago único, sin importar cuántas tarjetas tenga.
   const todosNegociosUpgrade = todosLosNegocios();
-  const correoUpgrade = (negocio.email || "").trim().toLowerCase();
+  const correoUpgrade = String(negocio.email || "").trim().toLowerCase();
   const localesProExistentes = Object.values(todosNegociosUpgrade).filter(
-    (n) => esPro(n) && (n.email || "").trim().toLowerCase() === correoUpgrade
+    (n) => esPro(n) && String(n.email || "").trim().toLowerCase() === correoUpgrade
   ).length;
   const totalLocalesTrasUpgrade = localesProExistentes + 1;
   const escalonUpgrade = ESCALONES_PRO.find((e) => totalLocalesTrasUpgrade >= e.minimo) || ESCALONES_PRO[ESCALONES_PRO.length - 1];
@@ -9226,7 +9331,7 @@ app.get("/mejorar-a-pro/:slug", (req, res) => {
       <body>
         <div class="box">
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 26)}</div>
-          <h1>Mejora ${negocio.nombre} a Plan Pro</h1>
+          <h1>Mejora ${escaparHtml(negocio.nombre)} a Plan Pro</h1>
 
           <div class="toggle-plan">
             <a href="/mejorar-a-pro/${slug}?key=${req.query.key}" class="${!esAnual ? "activo" : ""}">Mensual</a>
@@ -9256,7 +9361,7 @@ app.get("/mejorar-a-pro/:slug", (req, res) => {
             <input type="hidden" name="reference" value="${referencia}" />
             <input type="hidden" name="signature:integrity" value="${firma}" />
             <input type="hidden" name="redirect-url" value="${redirectUrl}" />
-            <input type="hidden" name="customer-data:email" value="${negocio.email || ""}" />
+            <input type="hidden" name="customer-data:email" value="${escaparHtml(negocio.email || "")}" />
             <button type="submit">Pagar y activar Pro</button>
           </form>
           <a class="volver" href="/mi-panel/${slug}?key=${req.query.key}">&larr; Volver a mi panel</a>
@@ -9340,10 +9445,10 @@ app.get("/mejorar-a-pro/:slug/confirmar", async (req, res) => {
           <div class="logo">${logoSvg(MARCA.verdeOscuro, 26)}</div>
           ${pagoAprobado
             ? (negocioActualizado.billingType === "anual"
-                ? `<h1>¡Listo! ${negocio.nombre} ya está en Plan Pro.</h1>
+                ? `<h1>¡Listo! ${escaparHtml(negocio.nombre)} ya está en Plan Pro.</h1>
                    <p>Pagaste el año completo — queda activo hasta el ${new Date(negocioActualizado.proAnualHasta).toLocaleDateString("es-CO")}, sin cobros automáticos ni tarjeta que registrar.</p>
                    <a class="boton" href="/mi-panel/${slug}?key=${req.query.key}">Ir a mi panel</a>`
-                : `<h1>¡Listo! ${negocio.nombre} ya está en Plan Pro.</h1>
+                : `<h1>¡Listo! ${escaparHtml(negocio.nombre)} ya está en Plan Pro.</h1>
                    <p>Ahora registra tu tarjeta para que el cobro de los próximos meses sea automático.</p>
                    <a class="boton" href="/suscripcion/${slug}?key=${req.query.key}">Registrar tarjeta para el cobro mensual</a>`)
             : estado === "PENDING"
@@ -9635,7 +9740,7 @@ function precioProSegunLocales(email, todosNegocios) {
   if (!email) return PRECIO_PRO_COP;
   const correo = email.trim().toLowerCase();
   const totalLocalesPro = Object.values(todosNegocios).filter(
-    (n) => esPro(n) && (n.email || "").trim().toLowerCase() === correo
+    (n) => esPro(n) && String(n.email || "").trim().toLowerCase() === correo
   ).length;
   const escalon = ESCALONES_PRO.find((e) => totalLocalesPro >= e.minimo);
   return (escalon || ESCALONES_PRO[ESCALONES_PRO.length - 1]).precio;
