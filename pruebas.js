@@ -34,6 +34,7 @@ const PERMITIDAS = [
   /^\/mesa\/[a-z0-9]+\/[a-z0-9]+\/(cuenta(\/[a-f0-9]+\/anular)?|parte\/[a-f0-9]+(\/datos)?)$/,
   /^\/cocina\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+|caja(\/(datos|venta(\/[a-f0-9]+\/anular)?))?))?$/,
   /^\/mesero\/[a-z0-9]+(\/(datos|orden\/[a-z0-9]+|aviso\/[a-z0-9]+))?$/,
+  /^\/salida\/[a-z0-9]+(\/(buscar|[a-f0-9]{32}))?$/, // tiendas: revisar la salida (pide ser del equipo)
   /^\/entrar$/,
   /^\/mis-negocios$/, // página "Entrar" (¿Quién eres?)
   /^\/equipo(\/[a-z0-9]+(\/salir)?)?$/,
