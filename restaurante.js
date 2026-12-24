@@ -74,6 +74,8 @@ const MAX_LECTURAS_DIA = 25; // lecturas de fotos/PDF por negocio al día (cada 
 const MAX_CERRADAS = 1000; // comandas terminadas que se guardan por negocio
 const MAX_POR_FACTURAR = 5000; // ventas sin facturar que se conservan por negocio
 const MAX_NUEVAS_POR_MESA = 10; // freno a pedidos falsos
+const MAX_SIN_PAGAR_POR_CONEXION = 6; // de esos 10, los que puede dejar en espera una misma conexión
+const MAX_UNIDADES_PRODUCTO = 100; // del mismo producto en un pedido, sumando sus renglones
 
 module.exports = function montarRestaurante(app, deps) {
   // Aquí y no arriba: las funciones sueltas (leerMenuPegado, leerPrecioCOP) se pueden usar sin Express.
@@ -1351,10 +1353,25 @@ module.exports = function montarRestaurante(app, deps) {
     return Object.entries(leerPlacas()).filter(([, p]) => p.slug === slug).map(([codigo, p]) => ({ codigo, ...p }));
   }
 
+  // Solo cuenta los códigos que NO existen: quien toca placas de verdad nunca se
+  // bloquea, y quien prueba códigos en serie sí.
+  const placasFalladas = new Map();
+  function muchasPlacasFalladas(ip, sumar) {
+    const ahora = Date.now();
+    if (placasFalladas.size > 5000) for (const [k, f] of placasFalladas) if (f.hasta < ahora) placasFalladas.delete(k);
+    const f = placasFalladas.get(ip);
+    const vigente = f && f.hasta > ahora ? f : { n: 0, hasta: ahora + 15 * 60 * 1000 };
+    if (sumar) placasFalladas.set(ip, { ...vigente, n: vigente.n + 1 });
+    return vigente.n >= 20;
+  }
+
   app.get("/p/:codigo", limitarIntentos(60, 10), (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const codigo = codigoDePlaca(req.params.codigo);
     const placa = codigo && leerPlacas()[codigo];
+    // La placa que existe abre siempre, aunque esa conexión (el wifi de un centro
+    // comercial, por ejemplo) tenga fallos de otra persona.
+    if (!placa && muchasPlacasFalladas(req.ip, true)) return paginaMensaje(res, 429, "Demasiados intentos", "Espera unos minutos y vuelve a intentarlo.");
     if (!placa) return paginaMensaje(res, 404, "Esta placa no existe", "Revisa que el código esté completo o pide ayuda en el lugar.");
     if (placa.slug && placa.mesa && obtenerNegocio(placa.slug)) {
       const rest = leerRestaurante(placa.slug);
@@ -1761,6 +1778,7 @@ module.exports = function montarRestaurante(app, deps) {
     return rest.contador.n;
   }
 
+  const pedidosPorConexion = new Map();
   app.post("/mesa/:slug/:codigo/pedir", limitePorEnlace(20, 200), (req, res) => {
     const ctx = buscarMesa(req);
     if (!ctx) return res.status(404).json({ error: "Mesa no encontrada." });
@@ -1811,6 +1829,11 @@ module.exports = function montarRestaurante(app, deps) {
       }
       items.push({ id: producto.id, nombre: producto.nombre, precio: producto.precio, cantidad, nota: texto(it.nota, 140), ...(producto.codigo ? { codigo: producto.codigo } : {}) });
     }
+    const porProducto = {};
+    for (const i of items) porProducto[i.id] = (porProducto[i.id] || 0) + i.cantidad;
+    if (Object.values(porProducto).some((n) => n > MAX_UNIDADES_PRODUCTO)) {
+      return res.status(400).json({ error: `Puedes pedir hasta ${MAX_UNIDADES_PRODUCTO} unidades del mismo producto. Para más, habla con el negocio.` });
+    }
     const inv = inventario.paraPedido(slug, items);
     const falta = inventario.noAlcanza(slug, inv);
     if (falta) {
@@ -1847,6 +1870,13 @@ module.exports = function montarRestaurante(app, deps) {
     if (nuevas >= MAX_NUEVAS_POR_MESA) {
       return res.status(429).json({ error: "Esta mesa ya tiene muchos pedidos en espera. Acércate a la caja." });
     }
+    // Una sola persona no puede llenar la mesa de pedidos falsos: los demás
+    // siguen pudiendo pedir. Solo en memoria; la conexión no se guarda.
+    const conexion = `${slug}|${mesa.codigo}|${nombreMesa}|${req.ip}`;
+    const enEspera = (pedidosPorConexion.get(conexion) || []).filter((id) => comandas.ordenes.some((o) => o.id === id && o.estado === "nuevo" && !o.pagado));
+    if (enEspera.length >= MAX_SIN_PAGAR_POR_CONEXION) {
+      return res.status(429).json({ error: "Ya tienes varios pedidos en espera. Acércate a la caja o espera a que los reciban." });
+    }
 
     const orden = {
       id: aleatorio(16), intento, numero: siguienteNumero(slug, rest),
@@ -1861,6 +1891,8 @@ module.exports = function montarRestaurante(app, deps) {
     };
     comandas.ordenes.push(orden);
     guardarComandas(slug, comandas);
+    pedidosPorConexion.set(conexion, [...enEspera, orden.id]);
+    if (pedidosPorConexion.size > 5000) pedidosPorConexion.delete(pedidosPorConexion.keys().next().value);
     res.status(201).json(comandaPublica(slug, rest, orden, comandas));
   });
 

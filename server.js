@@ -102,11 +102,32 @@ app.use((req, res, next) => {
 // No cambian nada visual ni de comportamiento, solo le dicen al navegador
 // que sea más estricto (no dejar que Tapin se cargue dentro de un iframe
 // ajeno, no adivinar tipos de archivo, etc.).
+app.disable("x-powered-by");
+// De dónde puede cargar cosas una página de Tapin. Las páginas llevan su código
+// adentro, por eso 'unsafe-inline'; lo que no puede es traer código de otro
+// sitio, ni quedar metida en una página ajena. Si se agrega un servicio nuevo
+// (otro mapa, otra pasarela con widget), hay que sumarlo aquí.
+const POLITICA_CONTENIDO = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://unpkg.com https://checkout.wompi.co https://maps.googleapis.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' data: blob: https://maps.googleapis.com https://places.googleapis.com https://*.wompi.co",
+  "worker-src 'self' blob:",
+  "frame-src 'self' https://*.wompi.co",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+].join("; ");
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
+  res.setHeader("Permissions-Policy", "camera=(self), geolocation=(self), microphone=()");
+  res.setHeader("Content-Security-Policy", POLITICA_CONTENIDO);
   next();
 });
 app.use(express.urlencoded({ extended: true }));
@@ -359,6 +380,7 @@ app.use((req, res, next) => {
     let valida = false;
     if (dueno.admin) {
       iniciarSesionAdmin(res);
+      registrarAuditoriaGlobal("entrar_admin", "Entró al panel de administrador con un enlace con clave", req);
       valida = true;
     } else if (dueno.slug) {
       ponerCookieSesion(res, dueno.slug, key);
@@ -864,7 +886,11 @@ const ESTILO_SIDEBAR_NEGOCIO = `n          /* ---------- Layout tipo dashboard (
           .sidebar-pie{border-top:1px solid rgba(255,255,255,0.14);padding-top:10px;margin-top:10px;}
           .sidebar-pie a{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;
                          color:#9FBBAE;text-decoration:none;font-size:0.74rem;font-weight:600;opacity:0.85;}
-          .sidebar-pie a svg{flex-shrink:0;width:13px;height:13px;}
+          .sidebar-pie form{margin:0;}
+        .sidebar-pie button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:8px;background:none;color:#9FBBAE;opacity:0.85;font:inherit;font-weight:600;font-size:0.74rem;text-align:left;cursor:pointer;}
+        .sidebar-pie button svg{flex-shrink:0;width:13px;height:13px;}
+        .sidebar-pie button:hover{background:rgba(255,255,255,0.08);color:#fff;opacity:1;}
+        .sidebar-pie a svg{flex-shrink:0;width:13px;height:13px;}
           .sidebar-pie a:hover{background:rgba(255,255,255,0.08);color:#fff;opacity:1;}
           .dashboard-main{flex:1;min-width:0;padding:34px 40px 60px;box-sizing:border-box;}
           .sidebar{overflow-y:auto;}
@@ -1444,6 +1470,20 @@ function pasarTokensAHuella(leer, guardar) {
 pasarTokensAHuella(leerTokensAccesoNegocio, guardarTokensAccesoNegocio);
 pasarTokensAHuella(leerSesionesClientes, guardarSesionesClientes);
 pasarTokensAHuella(leerTokens, guardarTokens);
+// Las sesiones de clientes de antes no tenían vencimiento: se les ponen 30 días.
+try {
+  const sesiones = leerSesionesClientes();
+  const viejas = Object.keys(sesiones).filter((k) => typeof sesiones[k] === "string");
+  for (const k of viejas) sesiones[k] = { id: sesiones[k], expiraEl: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() };
+  if (viejas.length) guardarSesionesClientes(sesiones);
+} catch (err) {
+  console.error("[seguridad] no se pudo poner vencimiento a las sesiones de clientes:", err.message);
+}
+function cerrarSesionesCliente(clienteId) {
+  const sesiones = leerSesionesClientes();
+  for (const k of Object.keys(sesiones)) if (sesiones[k].id === clienteId) delete sesiones[k];
+  guardarSesionesClientes(sesiones);
+}
 
 // Lee cookies manualmente del header (sin depender de cookie-parser).
 function leerCookies(req) {
@@ -1475,6 +1515,21 @@ function iniciarSesionAdmin(res) {
     `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(valor)}; Max-Age=${ADMIN_SESSION_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Strict`
   );
 }
+// La sesión del administrador va firmada, no guardada, y el panel la renueva en
+// cada visita. Por eso "Cerrar sesión" anula todas las abiertas hasta ese momento.
+const ADMIN_CERRADAS_FILE = path.join(DATA_DIR, "sesiones-admin-cerradas.json");
+let adminCerradasHasta = null;
+function sesionesAdminCerradasHasta() {
+  if (adminCerradasHasta === null) adminCerradasHasta = Number(leerJsonSeguro(ADMIN_CERRADAS_FILE, {}).hasta) || 0;
+  return adminCerradasHasta;
+}
+function cerrarSesionAdmin(req, res) {
+  if (adminSesionValida(req)) {
+    adminCerradasHasta = Date.now();
+    escribirJsonSeguro(ADMIN_CERRADAS_FILE, { hasta: adminCerradasHasta });
+  }
+  res.append("Set-Cookie", `${ADMIN_SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`);
+}
 function adminSesionValida(req) {
   if (req.sinSesionCookie) return false; // enlace trampa desde otro sitio
   const valor = leerCookies(req)[ADMIN_SESSION_COOKIE];
@@ -1484,6 +1539,7 @@ function adminSesionValida(req) {
   const [momento, aleatorio, firma] = partes;
   const edad = Date.now() - Number(momento);
   if (!aleatorio || !Number.isFinite(edad) || edad < 0 || edad > ADMIN_SESSION_TTL_SECONDS * 1000) return false;
+  if (Number(momento) <= sesionesAdminCerradasHasta()) return false;
   const esperada = firmaSesionAdmin(`${momento}.${aleatorio}`);
   const a = Buffer.from(firma || "", "hex");
   const b = Buffer.from(esperada, "hex");
@@ -1496,8 +1552,9 @@ function clienteActual(req) {
   const token = cookies.tapin_sesion;
   if (!token) return null;
   const sesiones = leerSesionesClientes();
-  const clienteId = sesiones[huellaToken(token)];
-  if (!clienteId) return null;
+  const sesion = sesiones[huellaToken(token)];
+  if (!sesion || !(new Date(sesion.expiraEl) > new Date())) return null;
+  const clienteId = sesion.id;
   const clientes = leerClientes();
   return clientes[clienteId] ? { id: clienteId, ...clientes[clienteId] } : null;
 }
@@ -1505,7 +1562,10 @@ function clienteActual(req) {
 function iniciarSesionCliente(res, clienteId, recordar = true) {
   const sesiones = leerSesionesClientes();
   const token = generarToken() + generarToken(); // más largo que los magic links, es persistente
-  sesiones[huellaToken(token)] = clienteId;
+  const ahora = Date.now();
+  for (const k of Object.keys(sesiones)) if (!(new Date(sesiones[k].expiraEl).getTime() > ahora)) delete sesiones[k];
+  // Sin "recordar" también vence aquí: el navegador podría no borrar la cookie.
+  sesiones[huellaToken(token)] = { id: clienteId, expiraEl: new Date(ahora + (recordar ? 30 : 1) * 24 * 60 * 60 * 1000).toISOString() };
   guardarSesionesClientes(sesiones);
   // Si "recordar" está marcado, la sesión dura 30 días. Si no, es una cookie
   // de sesión normal — se borra sola al cerrar el navegador.
@@ -3451,6 +3511,7 @@ app.get("/stats", limitarIntentosAdmin, (req, res) => {
             <a href="/codigos?key=${key}">+ Generar tarjetas</a>
             <a href="/auditoria?key=${key}">Auditoría</a>
             <a href="/respaldo?key=${key}">Respaldo</a>
+            <form method="POST" action="/admin/salir" style="display:inline;margin:0;"><button type="submit" style="background:none;border:0;padding:0;color:#CFE3D8;font:inherit;font-size:0.78rem;font-weight:600;white-space:nowrap;cursor:pointer;">Cerrar sesión</button></form>
           </div>
         </div>
         <div class="content">
@@ -3864,7 +3925,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               <a href="/mi-panel/${s}/configuracion?key=${k}" class="sb-principal">${ico.ajustes}<span class="sb-txt">Cuenta y seguridad</span><span class="sb-movil">Cuenta</span></a>` : ""}`}
             </nav>
             <div class="sidebar-pie">
-              <a href="/">${ico.salir}Cerrar sesión</a>
+              <form method="POST" action="/mi-panel/${s}/salir"><button type="submit">${ico.salir}Cerrar sesión</button></form>
             </div>
           </aside>`;
 }
@@ -4714,7 +4775,58 @@ app.get("/mi-panel/:slug/editar", (req, res) => {
   `);
 });
 
-app.post("/mi-panel/:slug/editar", (req, res) => {
+// Abrir el enlace solo muestra un botón: algunos correos abren los enlaces solos.
+function cambioDeCorreo(slug, token) {
+  const entrada = leerTokensAccesoNegocio()[huellaToken(String(token || ""))];
+  const negocio = obtenerNegocio(slug);
+  if (!entrada || !negocio || entrada.tipo !== "cambio-correo" || entrada.slug !== slug || !(new Date(entrada.expiraEl) > new Date())) return null;
+  // Si el correo ya cambió por otro lado, este enlace viejo no vale.
+  if (String(negocio.email || "").trim() !== entrada.correoActual) return null;
+  return { entrada, negocio };
+}
+const correoVencido = (res) => res.status(400).send(paginaRegistro("Enlace vencido", `<div class="reg" style="text-align:center;"><h1 class="titulo-pagina">Este enlace ya no sirve</h1><p>Pide el cambio de correo otra vez desde tu panel.</p><a class="boton" href="/mis-negocios">Entrar a mi panel</a></div>`));
+app.get("/mi-panel/:slug/correo/confirmar", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const c = cambioDeCorreo(req.params.slug, req.query.token);
+  if (!c) return correoVencido(res);
+  res.send(paginaRegistro("Confirma tu correo", `<form class="reg" method="POST" action="/mi-panel/${encodeURIComponent(req.params.slug)}/correo/confirmar" style="text-align:center;">
+    <h1 class="titulo-pagina">Cambiar el correo</h1>
+    <p>El correo de <b>${escaparHtml(c.negocio.nombre)}</b> pasará a ser <b>${escaparHtml(c.entrada.correoNuevo)}</b>.</p>
+    <input type="hidden" name="token" value="${escaparHtml(String(req.query.token))}">
+    <button type="submit">Sí, cambiar el correo</button>
+    <p class="nota" style="margin-top:14px;">Si no fuiste tú, cierra esta página.</p></form>`));
+});
+app.post("/mi-panel/:slug/correo/confirmar", limitarIntentos(10, 15), (req, res) => {
+  const { slug } = req.params;
+  const c = cambioDeCorreo(slug, (req.body || {}).token);
+  if (!c) return correoVencido(res);
+  const tokens = leerTokensAccesoNegocio();
+  delete tokens[huellaToken(String(req.body.token))];
+  guardarTokensAccesoNegocio(tokens);
+  guardarCambiosNegocio(slug, c.negocio, { email: c.entrada.correoNuevo });
+  registrarAuditoria(slug, c.negocio, "Confirmó el cambio de correo del negocio");
+  res.send(paginaRegistro("Correo cambiado", `<div class="reg" style="text-align:center;"><h1 class="titulo-pagina">Correo cambiado</h1><p>Desde ahora los avisos y la recuperación de la clave llegan a <b>${escaparHtml(c.entrada.correoNuevo)}</b>.</p><a class="boton" href="/mis-negocios">Entrar a mi panel</a></div>`));
+});
+
+// Cerrar sesión del dueño: borra la sesión en el servidor, no solo en el
+// navegador. Así una copia de la sesión tampoco sirve después.
+app.post("/mi-panel/:slug/salir", (req, res) => {
+  const { slug } = req.params;
+  const guardada = leerCookies(req)[`tapin_sesion_${slug}`];
+  if (guardada && obtenerNegocio(slug)) {
+    const tokens = leerTokensAccesoNegocio();
+    const entrada = tokens[huellaToken(guardada)];
+    if (entrada && entrada.slug === slug && !entrada.tipo) {
+      delete tokens[huellaToken(guardada)];
+      guardarTokensAccesoNegocio(tokens);
+    }
+    res.append("Set-Cookie", `tapin_sesion_${slug}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`);
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.redirect(303, "/mis-negocios");
+});
+
+app.post("/mi-panel/:slug/editar", limitarIntentos(20, 15), async (req, res) => {
   const { slug } = req.params;
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
@@ -4731,10 +4843,41 @@ app.post("/mi-panel/:slug/editar", (req, res) => {
     );
   }
   const corto = (x, max) => (x === undefined ? undefined : String(x).trim().slice(0, max));
+  // Con el correo se recupera la clave: por eso una sesión abierta no basta para
+  // cambiarlo. Lo confirma quien recibe el correo que ya estaba guardado.
+  const correoActual = String(negocio.email || "").trim();
+  const correoNuevo = corto(email, 120);
+  const cambiaCorreo = !!correoActual && correoNuevo.toLowerCase() !== correoActual.toLowerCase();
+  if ((cambiaCorreo || !correoActual) && !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']{2,}$/.test(correoNuevo)) {
+    return res.status(400).send("Ese correo no parece válido. Revísalo e inténtalo de nuevo.");
+  }
   guardarCambiosNegocio(slug, negocio, {
-    nombre: corto(nombre, 80), googleUrl: corto(googleUrl, 1000), email: corto(email, 120), direccion: corto(direccion, 160), ciudad: corto(ciudad, 60),
+    nombre: corto(nombre, 80), googleUrl: corto(googleUrl, 1000), email: cambiaCorreo ? correoActual : correoNuevo, direccion: corto(direccion, 160), ciudad: corto(ciudad, 60),
     categoria: /^[a-z0-9_-]{1,30}$/i.test(categoria || "") ? categoria : negocio.categoria,
   });
+  if (cambiaCorreo) {
+    const tokens = leerTokensAccesoNegocio();
+    const ahora = Date.now();
+    // Solo vale el último cambio pedido.
+    for (const k in tokens) if (new Date(tokens[k].expiraEl).getTime() < ahora || (tokens[k].tipo === "cambio-correo" && tokens[k].slug === slug)) delete tokens[k];
+    const token = "ccorreo_" + generarToken();
+    tokens[huellaToken(token)] = { tipo: "cambio-correo", slug, correoNuevo, correoActual, expiraEl: new Date(ahora + 24 * 60 * 60 * 1000).toISOString() };
+    guardarTokensAccesoNegocio(tokens);
+    const link = `${req.protocol}://${req.get("host")}/mi-panel/${encodeURIComponent(slug)}/correo/confirmar?token=${token}`;
+    const envio = await enviarEmail(correoActual, `Confirma el cambio de correo — ${negocio.nombre}`,
+      `<div style="font-family:-apple-system,Arial,sans-serif;max-width:480px;">
+        <h2 style="color:${MARCA.verdeOscuro};">¿Quieres cambiar tu correo?</h2>
+        <p>Desde el panel de <b>${escaparHtml(negocio.nombre)}</b> pidieron cambiar este correo por <b>${escaparHtml(correoNuevo)}</b>. Ese correo podrá recuperar la clave del negocio.</p>
+        <a href="${link}" style="display:inline-block;background:${MARCA.verdeOscuro};color:#fff;text-decoration:none;padding:13px 22px;border-radius:9px;font-weight:700;margin:12px 0;">Confirmar el cambio</a>
+        <p style="font-size:0.85rem;color:#888;">El enlace sirve por 24 horas. <b>Si no fuiste tú, no lo toques</b> y cambia tu clave: alguien tiene abierto tu panel.</p>
+      </div>`).catch(() => ({ ok: false }));
+    registrarAuditoria(slug, negocio, "Pidió cambiar el correo del negocio (falta confirmarlo)");
+    return res.send(paginaRegistro("Confirma tu correo", `<div class="reg" style="text-align:center;">
+      <h1 class="titulo-pagina">${envio && envio.ok ? "Falta confirmar el correo" : "No pudimos mandar el correo"}</h1>
+      <p>${envio && envio.ok ? `Lo demás quedó guardado. Para cambiar el correo, toca el enlace que te mandamos a <b>${escaparHtml(correoActual)}</b>.` : `Lo demás quedó guardado, pero tu correo sigue siendo <b>${escaparHtml(correoActual)}</b>. Inténtalo más tarde.`}</p>
+      <p class="nota">¿Ya no usas ese correo? <a href="https://wa.me/573003489609" target="_blank" rel="noopener">Escríbenos por WhatsApp</a> y te ayudamos.</p>
+      <a class="boton" href="/mi-panel/${encodeURIComponent(slug)}">Volver a mi panel</a></div>`));
+  }
   res.redirect(`/mi-panel/${slug}?key=${req.query.key}`);
 });
 
@@ -5096,6 +5239,7 @@ app.get("/mi-panel/:slug/configuracion", (req, res) => {
                text-decoration:none;border-radius:9px;padding:11px 18px;font-weight:700;font-size:0.88rem;">
               Cambiar mi clave
             </a>
+            <form method="POST" action="/mi-panel/${slug}/salir" style="margin-top:14px;"><button type="submit" class="secundario">Cerrar sesión en este equipo</button></form>
           </div>
 
           <div class="form-card config-auditoria">
@@ -6548,6 +6692,28 @@ function armarRespaldo() {
   return respaldo;
 }
 
+// Una copia diaria en el mismo disco, guardando las últimas 7. Sirve si un
+// archivo se daña o alguien borra algo por error; si se pierde el disco entero,
+// solo sirve un respaldo descargado. Para volver: node restaurar.js <copia> <carpeta>
+const CARPETA_COPIAS = path.join(DATA_DIR, "copias");
+function copiaDiaria() {
+  try {
+    fs.mkdirSync(CARPETA_COPIAS, { recursive: true });
+    const archivo = path.join(CARPETA_COPIAS, `copia-${new Date().toISOString().slice(0, 10)}.json`);
+    if (fs.existsSync(archivo)) return;
+    const copia = armarRespaldo();
+    if (copia.puntosOPlacasError || Object.values(copia).some((x) => x && x.errorLeyendo)) throw new Error("la copia salió incompleta: no se guarda");
+    fs.writeFileSync(archivo + ".tmp", JSON.stringify(copia), { mode: 0o600 });
+    fs.renameSync(archivo + ".tmp", archivo);
+    const todas = fs.readdirSync(CARPETA_COPIAS).filter((f) => /^copia-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+    for (const vieja of todas.slice(0, -7)) fs.unlinkSync(path.join(CARPETA_COPIAS, vieja));
+  } catch (err) {
+    avisarErrorCritico("copia diaria", err);
+  }
+}
+setTimeout(copiaDiaria, 30 * 1000).unref();
+setInterval(copiaDiaria, 60 * 60 * 1000).unref();
+
 // Igual que /respaldo, pero te lo manda por correo en vez de descargarlo —
 // pensado para programarlo en cron-job.org una vez a la semana, así el
 // respaldo te llega solo sin que tengas que acordarte de entrar a bajarlo.
@@ -6868,9 +7034,9 @@ app.get("/descubre", (req, res) => {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Descubre negocios Tapin</title>
-        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-        <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+        <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js" integrity="sha384-mFKkGiGvT5vo1fEyGCD3hshDdKmW3wzXW/x+fWriYJArD0R3gawT6lMvLboM22c0" crossorigin="anonymous"></script>
         <style>
           ${ESTILO_BASE}
           html, body { height: 100%; }
@@ -7426,11 +7592,11 @@ function renderizarPaginaNegocios(email) {
             <div class="card-nombre">${escaparHtml(negocio.nombre)} ${esPro(negocio) ? `<span class="badge-pro">PRO</span>` : `<span class="badge-basico">BÁSICO</span>`}</div>
             <div class="card-total">${r.total}<span>toques totales</span></div>
           </div>
-          <div class="card-meta">${escaparHtml(negocio.categoria || "—")} ${negocio.direccion ? "· " + negocio.direccion : ""}</div>
+          <div class="card-meta">${escaparHtml(negocio.categoria || "—")} ${negocio.direccion ? "· " + escaparHtml(negocio.direccion) : ""}</div>
           <div class="card-cta">Ver panel completo &rarr;</div>
         </a>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid ${MARCA.borde};font-size:0.76rem;">
-          <a href="/restablecer-clave/${slug}?token=${tokenPanel}" style="color:${MARCA.verde};font-weight:600;">¿Olvidaste tu clave? Restablécela aquí →</a>
+          <a href="/restablecer-clave/${slug}?token=${generarTokenRestablecer(slug)}" style="color:${MARCA.verde};font-weight:600;">¿Olvidaste tu clave? Restablécela aquí →</a>
         </div>
       </div>`;
   }).join("");
@@ -7484,11 +7650,27 @@ function renderizarPaginaNegocios(email) {
 // El link "¿Olvidaste tu clave?" que sale en el correo del login mágico —
 // como ya se probó dueño del correo (así llegó hasta acá), el cambio se
 // aplica directo, sin pedir una SEGUNDA confirmación por correo.
+// Antes servía cualquier sesión abierta (y hasta la clave misma). Ahora hace
+// falta un permiso aparte, que solo se entrega a quien ya probó que es dueño del
+// correo: dura 2 horas y sirve una vez.
+function generarTokenRestablecer(slug) {
+  const tokens = leerTokensAccesoNegocio();
+  const token = "clave_" + generarToken();
+  tokens[huellaToken(token)] = { tipo: "restablecer", slug, expiraEl: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() };
+  guardarTokensAccesoNegocio(tokens);
+  return token;
+}
+function permisoRestablecer(slug, token) {
+  if (typeof token !== "string" || !token) return false;
+  const entrada = leerTokensAccesoNegocio()[huellaToken(token)];
+  return !!(entrada && entrada.tipo === "restablecer" && entrada.slug === slug && new Date(entrada.expiraEl) > new Date());
+}
 app.get("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
   const { slug } = req.params;
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
-  if (!claveNegocioValida(negocio, slug, req.query.token)) {
+  res.setHeader("Cache-Control", "no-store");
+  if (!permisoRestablecer(slug, req.query.token)) {
     return res.status(401).send("Este link no es válido o ya expiró. Pide uno nuevo en /mis-negocios.");
   }
 
@@ -7532,7 +7714,7 @@ app.post("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
   const { slug } = req.params;
   const negocio = obtenerNegocio(slug);
   if (!negocio) return res.status(404).send("Negocio no encontrado.");
-  if (!claveNegocioValida(negocio, slug, req.body.token)) {
+  if (!permisoRestablecer(slug, req.body.token)) {
     return res.status(401).send("Este link no es válido o ya expiró. Pide uno nuevo en /mis-negocios.");
   }
   const claveNueva = (req.body.claveNueva || "").trim();
@@ -7540,9 +7722,12 @@ app.post("/restablecer-clave/:slug", limitarIntentos(10, 15), (req, res) => {
     return res.status(400).send("La clave debe tener al menos 8 caracteres y no puede ser el código de tu tarjeta.");
   }
 
+  const permisos = leerTokensAccesoNegocio();
+  for (const k in permisos) if (permisos[k].slug === slug && permisos[k].tipo) delete permisos[k]; // el enlace usado y los cambios a medias
+  guardarTokensAccesoNegocio(permisos);
   const { salt, hash } = hashClaveNegocio(claveNueva);
   guardarCambiosNegocio(slug, negocio, { claveAccesoHash: hash, claveAccesoSalt: salt, claveAcceso: undefined });
-  cerrarSesionesNegocio(slug); // el enlace de "olvidé mi clave" deja de servir
+  cerrarSesionesNegocio(slug); // y cierra lo que estuviera abierto en otros equipos
   ponerCookieSesion(res, slug);
   registrarAuditoria(slug, negocio, "Restableció su clave desde el link de \"olvidé mi clave\"");
 
@@ -7680,9 +7865,15 @@ app.get("/auth/google/callback", limitarIntentos(20, 15), async (req, res) => {
       id = generarToken();
       clientes[id] = {
         nombre: String(datos.name || email.split("@")[0]).slice(0, 80),
-        email, salt: null, hash: null, google: true,
+        email, salt: null, hash: null, google: true, correoConfirmado: true,
         favoritos: [], historial: [], creado: new Date().toISOString(),
       };
+      guardarClientes(clientes);
+    } else if (!clientes[id].correoConfirmado) {
+      // Google prueba que el correo es de esta persona. Si la contraseña se puso
+      // antes sin confirmar el correo, pudo ponerla otra persona: deja de servir.
+      if (clientes[id].hash) cerrarSesionesCliente(id);
+      Object.assign(clientes[id], { salt: null, hash: null, correoConfirmado: true });
       guardarClientes(clientes);
     }
     iniciarSesionCliente(res, id, true);
@@ -7760,6 +7951,7 @@ app.get("/cliente", (req, res) => {
               </label>
               <button type="submit">Entrar</button>
             </form>
+            <p style="margin-top:14px;"><a href="/cliente/recuperar" style="color:${MARCA.verdeOscuro};font-size:0.88rem;">¿Olvidaste tu contraseña?</a></p>
           </div>
 
           <div class="panel" id="panel-registro">
@@ -7805,24 +7997,139 @@ app.post("/cliente/registro", limitarIntentos(10, 15), (req, res) => {
     return res.redirect("/cliente?error=faltan");
   }
 
-  const clientes = leerClientes();
-  const yaExiste = Object.values(clientes).some((c) => c.email === email);
-  if (yaExiste) {
-    return res.redirect("/cliente?error=existe");
-  }
+  if (nombre.length > 80 || password.length > 200 || !CORREO_CLIENTE.test(email)) return res.redirect("/cliente?error=faltan");
 
+  // La cuenta se crea cuando la persona confirma que el correo es suyo. La
+  // respuesta es igual exista o no la cuenta, para no revelar quién está.
+  const existe = Object.values(leerClientes()).some((c) => c.email === email);
   const { salt, hash } = crearHashConSal(password);
-  const clienteId = generarToken();
-  clientes[clienteId] = {
-    nombre, email, salt, hash,
-    favoritos: [],
-    historial: [],
-    creado: new Date().toISOString(),
-  };
-  guardarClientes(clientes);
+  const link = pedirCorreoCliente(req, existe ? null : { tipo: "nueva", nombre, email, salt, hash }, email);
+  if (link !== null) {
+    enviarEmail(email, existe ? "Ya tienes cuenta en Tapin" : "Confirma tu cuenta de Tapin", correoCliente(existe
+      ? `<p>Alguien quiso crear una cuenta con este correo, pero ya tienes una. Si fuiste tú, <a href="${req.protocol}://${req.get("host")}/cliente">entra aquí</a>. Si olvidaste tu contraseña, ahí mismo la puedes cambiar.</p>`
+      : `<p>Hola, ${escaparHtml(nombre)}. Toca el botón para confirmar tu cuenta.</p>`, link, "Confirmar mi cuenta")).catch(() => {});
+  }
+  res.send(paginaRevisaCorreo(email, link));
+});
 
+const CORREO_CLIENTE = /^[^\s@<>"']{1,64}@[^\s@<>"']+\.[^\s@<>"']{2,}$/;
+const CLIENTES_PENDIENTES_FILE = path.join(DATA_DIR, "clientes-pendientes.json");
+function leerPendientesCliente() {
+  const todos = leerJsonSeguro(CLIENTES_PENDIENTES_FILE, {});
+  for (const k of Object.keys(todos)) if (!(new Date(todos[k].expiraEl) > new Date())) delete todos[k];
+  return todos;
+}
+// Guarda el permiso y devuelve el enlace. Máximo 3 por correo (al día para crear
+// cuenta, por hora para la contraseña): nadie puede llenarle el buzón a otro.
+const correosCliente = new Map();
+function pedirCorreoCliente(req, datos, email) {
+  const ahora = Date.now();
+  for (const [k, f] of correosCliente) if (f.hasta < ahora) correosCliente.delete(k);
+  const cuenta = (datos && datos.tipo === "clave" ? "clave:" : "nueva:") + email;
+  const f = correosCliente.get(cuenta) || { n: 0, hasta: ahora + (cuenta.startsWith("clave:") ? 1 : 24) * 60 * 60 * 1000 };
+  if (f.n >= 3) return null;
+  correosCliente.set(cuenta, { ...f, n: f.n + 1 });
+  if (!datos) return "";
+  const pendientes = leerPendientesCliente();
+  const token = generarToken();
+  pendientes[huellaToken(token)] = { ...datos, expiraEl: new Date(ahora + (datos.tipo === "nueva" ? 24 : 1) * 60 * 60 * 1000).toISOString() };
+  escribirJsonSeguro(CLIENTES_PENDIENTES_FILE, pendientes);
+  return `${req.protocol}://${req.get("host")}/cliente/${datos.tipo === "nueva" ? "confirmar" : "clave"}/${token}`;
+}
+function pendienteCliente(token, tipo) {
+  const p = leerPendientesCliente()[huellaToken(String(token || ""))];
+  return p && p.tipo === tipo ? p : null;
+}
+function gastarPendienteCliente(token) {
+  const pendientes = leerPendientesCliente();
+  delete pendientes[huellaToken(String(token))];
+  escribirJsonSeguro(CLIENTES_PENDIENTES_FILE, pendientes);
+}
+const correoCliente = (texto, link, boton) => `<div style="font-family:-apple-system,Arial,sans-serif;max-width:440px;">${texto}${link ? `
+  <a href="${link}" style="display:inline-block;background:${MARCA.verde};color:#fff;text-decoration:none;padding:14px 24px;border-radius:10px;font-weight:700;margin:16px 0;">${boton}</a>` : ""}
+  <p style="font-size:0.8rem;color:#888;">Si no fuiste tú, ignora este correo.</p></div>`;
+const paginaRevisaCorreo = (email, link) => paginaRegistro("Revisa tu correo", `<div class="reg" style="text-align:center;">
+  <h1 class="titulo-pagina">Revisa tu correo</h1><p>Te mandamos un mensaje a <b>${escaparHtml(email)}</b> con el siguiente paso.</p>
+  <p class="nota">Si no lo ves, busca en "Spam" o "Promociones".</p>
+  ${process.env.TAPIN_SOLO_PRUEBAS === "si" && link ? `<p class="nota"><b>Solo en pruebas</b> (aquí no se mandan correos): <a href="${escaparHtml(link)}">abrir el enlace del correo</a></p>` : ""}</div>`);
+const enlaceClienteVencido = (res) => res.status(404).send(paginaRegistro("Enlace vencido", `<div class="reg" style="text-align:center;"><h1 class="titulo-pagina">Este enlace ya no sirve</h1><p>Puede que ya lo hayas usado o que haya vencido.</p><a class="boton" href="/cliente">Entrar o pedir otro</a></div>`));
+
+// Confirmar pide la contraseña que se eligió: así, si otra persona registró tu
+// correo, tocar el enlace por error no le abre una cuenta a tu nombre.
+const formConfirmarCliente = (token, p, error) => paginaRegistro("Confirma tu cuenta", `<form class="reg" method="POST" action="/cliente/confirmar/${encodeURIComponent(token)}">
+  <h1 class="titulo-pagina">Confirma tu cuenta</h1>${error ? `<p class="error">${escaparHtml(error)}</p>` : ""}
+  <p>Vas a activar la cuenta de <b>${escaparHtml(p.email)}</b>.</p>
+  <label for="clave">Escribe la contraseña que elegiste</label><input type="password" id="clave" name="password" required autocomplete="current-password">
+  <button type="submit">Activar mi cuenta</button><p class="nota">Si tú no creaste esta cuenta, cierra esta página.</p></form>`);
+app.get("/cliente/confirmar/:token", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const p = pendienteCliente(req.params.token, "nueva");
+  if (!p) return enlaceClienteVencido(res);
+  res.send(formConfirmarCliente(req.params.token, p));
+});
+app.post("/cliente/confirmar/:token", limitarIntentos(8, 15), (req, res) => {
+  const p = pendienteCliente(req.params.token, "nueva");
+  if (!p) return enlaceClienteVencido(res);
+  if (!verificarPassword(String(req.body.password || ""), p.salt, p.hash)) return res.status(400).send(formConfirmarCliente(req.params.token, p, "Esa no es la contraseña que elegiste."));
+  gastarPendienteCliente(req.params.token);
+  const clientes = leerClientes();
+  if (Object.values(clientes).some((c) => c.email === p.email)) return res.redirect(303, "/cliente");
+  const clienteId = generarToken();
+  clientes[clienteId] = { nombre: p.nombre, email: p.email, salt: p.salt, hash: p.hash, correoConfirmado: true, favoritos: [], historial: [], creado: new Date().toISOString() };
+  guardarClientes(clientes);
   iniciarSesionCliente(res, clienteId);
-  res.redirect("/cuenta");
+  res.redirect(303, "/cuenta");
+});
+
+// Olvidé mi contraseña.
+app.get("/cliente/recuperar", (req, res) => res.send(paginaRegistro("Recuperar contraseña", `<form class="reg" method="POST" action="/cliente/recuperar">
+  <h1 class="titulo-pagina">Cambiar mi contraseña</h1><p>Escribe tu correo y te mandamos un enlace.</p>
+  <label for="correo">Correo</label><input type="email" id="correo" name="email" required autocomplete="email">
+  <button type="submit">Enviarme el enlace</button></form>`)));
+app.post("/cliente/recuperar", limitarIntentos(5, 15), (req, res) => {
+  const email = String(req.body.email || "").trim().toLowerCase();
+  if (!CORREO_CLIENTE.test(email)) return res.redirect(303, "/cliente/recuperar");
+  const entrada = Object.entries(leerClientes()).find(([, c]) => c.email === email);
+  const link = entrada ? pedirCorreoCliente(req, { tipo: "clave", clienteId: entrada[0], email }, email) : "";
+  if (link) enviarEmail(email, "Cambia tu contraseña de Tapin", correoCliente("<p>Toca el botón para elegir una contraseña nueva. El enlace sirve por 1 hora.</p>", link, "Cambiar mi contraseña")).catch(() => {});
+  res.send(paginaRevisaCorreo(email, link)); // igual exista o no la cuenta
+});
+const formClaveCliente = (token, error) => paginaRegistro("Contraseña nueva", `<form class="reg" method="POST" action="/cliente/clave/${encodeURIComponent(token)}">
+  <h1 class="titulo-pagina">Elige tu contraseña nueva</h1>${error ? `<p class="error">${escaparHtml(error)}</p>` : ""}
+  <label for="nueva">Contraseña nueva (mínimo 8 caracteres)</label><input type="password" id="nueva" name="password" required minlength="8" maxlength="200" autocomplete="new-password">
+  <button type="submit">Guardar y entrar</button></form>`);
+app.get("/cliente/clave/:token", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!pendienteCliente(req.params.token, "clave")) return enlaceClienteVencido(res);
+  res.send(formClaveCliente(req.params.token));
+});
+app.post("/cliente/clave/:token", limitarIntentos(8, 15), (req, res) => {
+  const p = pendienteCliente(req.params.token, "clave");
+  if (!p) return enlaceClienteVencido(res);
+  const password = String(req.body.password || "");
+  if (password.length < 8 || password.length > 200) return res.status(400).send(formClaveCliente(req.params.token, "Debe tener entre 8 y 200 caracteres."));
+  gastarPendienteCliente(req.params.token);
+  const clientes = leerClientes();
+  if (!clientes[p.clienteId] || clientes[p.clienteId].email !== p.email) return enlaceClienteVencido(res);
+  const { salt, hash } = crearHashConSal(password);
+  Object.assign(clientes[p.clienteId], { salt, hash, correoConfirmado: true });
+  guardarClientes(clientes);
+  cerrarSesionesCliente(p.clienteId); // cierra lo que estuviera abierto en otros equipos
+  iniciarSesionCliente(res, p.clienteId);
+  res.redirect(303, "/cuenta");
+});
+
+// Borrar la cuenta y todo lo que tiene (Ley 1581).
+app.post("/cuenta/borrar", limitarIntentos(10, 15), (req, res) => {
+  const cliente = clienteActual(req);
+  if (!cliente) return res.redirect(303, "/cliente");
+  if (String(req.body.confirmar || "").trim().toUpperCase() !== "BORRAR") return res.status(400).send(paginaRegistro("Falta confirmar", `<div class="reg" style="text-align:center;"><h1 class="titulo-pagina">No se borró nada</h1><p>Para borrar tu cuenta tienes que escribir la palabra BORRAR.</p><a class="boton" href="/cuenta">Volver a mi cuenta</a></div>`));
+  const clientes = leerClientes();
+  delete clientes[cliente.id];
+  guardarClientes(clientes);
+  cerrarSesionesCliente(cliente.id);
+  res.append("Set-Cookie", "tapin_sesion=; HttpOnly; Secure; Path=/; Max-Age=0; SameSite=Lax");
+  res.send(paginaRegistro("Cuenta borrada", `<div class="reg" style="text-align:center;"><h1 class="titulo-pagina">Tu cuenta se borró</h1><p>Ya no guardamos tu nombre, tu correo, tus favoritos ni tu historial. Pueden quedar unos días en las copias de seguridad.</p><a class="boton" href="/">Ir al inicio</a></div>`));
 });
 
 app.post("/cliente/login", limitarIntentos(8, 15), (req, res) => {
@@ -7963,14 +8270,14 @@ app.get("/cuenta", (req, res) => {
       const color = h.valor >= 4 ? MARCA.verde : h.valor === 3 ? MARCA.oro : MARCA.rojo;
       const indiceOriginal = historial.length - 1 - i; // historial ya está invertido; esto lo devuelve al índice real
       return `
-        <div class="linea-item" data-nombre="${(h.negocioNombre || "").toLowerCase()}">
+        <div class="linea-item" data-nombre="${escaparHtml(String(h.negocioNombre || "").toLowerCase())}">
           <div class="linea-punto" style="background:${color};"></div>
           <div class="linea-contenido">
             <div class="linea-top">
-              <b>${h.negocioNombre}</b>
+              <b>${escaparHtml(h.negocioNombre || "")}</b>
               <span class="linea-estrellas" style="color:${MARCA.oro};">${"★".repeat(h.valor)}${"☆".repeat(5 - h.valor)}</span>
             </div>
-            <div class="linea-fecha">${h.fecha}
+            <div class="linea-fecha">${escaparHtml(h.fecha || "")}
               <a href="#" onclick="borrarHistorial(${indiceOriginal});return false;" style="color:${MARCA.rojo};font-weight:600;margin-left:8px;">Borrar</a>
             </div>
           </div>
@@ -8140,9 +8447,17 @@ app.get("/cuenta", (req, res) => {
           <div class="buscar-caja"><input type="text" id="buscar-historial" placeholder="Buscar en tu historial..." oninput="filtrarHistorial(this.value)"></div>
           <div class="linea" id="lista-historial">${historialHtml}</div>
           ` : `<div class="vacio-msg">Todavía no has calificado ningún negocio con Tapin.</div>`}
+          <details style="margin-top:28px;font-size:0.85rem;color:${MARCA.textoSuave};">
+            <summary style="cursor:pointer;">Borrar mi cuenta</summary>
+            <form method="POST" action="/cuenta/borrar" style="margin-top:12px;">
+              <p>Se borran tu nombre, tu correo, tus favoritos y tu historial. No se puede deshacer. Los puntos de cada negocio van aparte, con tu celular.</p>
+              <label>Escribe BORRAR para confirmar<br><input type="text" name="confirmar" required autocomplete="off" style="margin:8px 0;padding:10px;border:1px solid ${MARCA.borde};border-radius:9px;font:inherit;"></label><br>
+              <button type="submit" style="background:${MARCA.rojo};color:#fff;border:0;border-radius:9px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer;">Borrar mi cuenta</button>
+            </form>
+          </details>
         </div>
-        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
         <script>
           async function quitar(slug) {
             await fetch('/favoritos/' + slug + '/quitar', { method: 'POST' });
@@ -8201,13 +8516,13 @@ app.get("/cuenta", (req, res) => {
           if (localStorage.getItem('tapin_accesible') === '1') document.body.classList.add('accesible');
 
           // Idea 9: mini-mapa de tus favoritos con ubicación configurada.
-          const favoritosMapa = ${JSON.stringify(favoritosConMapa)};
+          const favoritosMapa = ${JSON.stringify(favoritosConMapa).replace(/</g, "\\u003c")};
           if (favoritosMapa.length > 0) {
             const centro = favoritosMapa[0];
             const mm = L.map('mini-mapa', { zoomControl: false, dragging: true, scrollWheelZoom: false })
               .setView([centro.lat, centro.lng], 12);
             L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '' }).addTo(mm);
-            favoritosMapa.forEach((p) => L.marker([p.lat, p.lng]).addTo(mm).bindPopup(p.nombre));
+            favoritosMapa.forEach((p) => L.marker([p.lat, p.lng]).addTo(mm).bindPopup(document.createTextNode(String(p.nombre))));
           }
         </script>
       </body>
@@ -8697,6 +9012,20 @@ app.get("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
   }
   res.redirect("/stats");
 });
+app.post("/admin/salir", (req, res) => {
+  cerrarSesionAdmin(req, res);
+  res.setHeader("Cache-Control", "no-store");
+  res.redirect(303, "/admin");
+});
+
+// Para comprobar que Tapin ve la conexión real de cada persona (de eso dependen
+// los límites de intentos). Solo el administrador, y solo ve la suya.
+app.get("/admin/conexion", (req, res) => {
+  if (!adminSesionValida(req)) return res.status(401).send("No autorizado.");
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ conexionQueVeTapin: req.ip, pasos: String(req.get("x-forwarded-for") || "").split(",").filter(Boolean).length });
+});
+
 // El formulario manda la clave oculta (POST), no en la dirección.
 app.post("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
   if (!esClaveAdmin(req.body && req.body.key)) {
@@ -10483,6 +10812,13 @@ setInterval(() => avisarPruebasPorVencer().catch(() => {}), 6 * 60 * 60 * 1000);
 // Debe ir DESPUÉS de todas las rutas — Express solo la usa cuando algo
 // lanza un error dentro de una ruta y nadie lo atrapó explícitamente.
 app.use((err, req, res, next) => {
+  // Un envío dañado o demasiado grande es culpa de quien lo manda: no es una
+  // falla de Tapin y no debe llenar de alertas el correo.
+  const estado = Number(err && (err.status || err.statusCode));
+  if (estado >= 400 && estado < 500 && !res.headersSent) {
+    const mensaje = estado === 413 ? "Lo que enviaste es demasiado grande." : "No pudimos leer lo que enviaste. Recarga la página e inténtalo de nuevo.";
+    return /json/.test(req.get("accept") || "") ? res.status(estado).json({ ok: false, error: mensaje }) : res.status(estado).send(mensaje);
+  }
   avisarErrorCritico(`${req.method} ${req.path}`, err);
   if (res.headersSent) return next(err);
   res.status(500).send("Ocurrió un error inesperado. Ya quedó registrado para revisarlo.");

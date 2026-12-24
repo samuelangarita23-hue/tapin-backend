@@ -19,6 +19,8 @@ function estadoSalida(o) {
   if (o.estado === "cancelado") return "cancelado";
   if (o.devolver) return "devolver";
   if (!o.pagado) return "sinpagar";
+  // Un QR de hace días no sirve para sacar mercancía hoy.
+  if (!(Date.now() - Date.parse(o.creadaEl) < DOS_DIAS)) return "vencido";
   return "bien";
 }
 // Lo que ve el cliente en su pedido.
@@ -117,6 +119,7 @@ function montar(app, d) {
   const MALOS = {
     sinpagar: () => ["Todavía no está pagado", "No puede salir. Llévalo a la caja. Si acaba de pagar, espera unos segundos y toca «Revisar otra vez»."],
     cancelado: () => ["Pedido cancelado", "No puede salir con este pedido. Llévalo a la caja."],
+    vencido: () => ["Este QR ya venció", "Es de un pedido de hace más de 2 días. No puede salir con él. Llévalo a la caja."],
     devolver: () => ["Este pago está por devolver", "No puede salir con este pedido. Llévalo a la caja."],
     salio: (o, slug) => ["Este pedido ya salió", `Se revisó el ${cuandoFue(slug, o.salida.cuando)} (${o.salida.quien}). Este QR no sirve otra vez.`],
   };
