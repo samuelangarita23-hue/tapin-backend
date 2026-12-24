@@ -16,6 +16,7 @@
 // por eso un aviso de pago repetido o un doble toque nunca descuenta dos veces.
 
 const fs = require("fs");
+const plano = require("./plano"); // mapa de la tienda y camino más corto
 const path = require("path");
 const crypto = require("crypto");
 const { montarCarga, CODIGO_CAMARA, ESTILO_CAMARA } = require("./inventario-cargar"); // lista, factura del proveedor y escáner
@@ -229,7 +230,7 @@ function almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso, diaDe }
   function paraCliente(slug, p) {
     const inv = ver(slug);
     const d = tiene(inv.productos, p.id) ? inv.productos[p.id] : {};
-    if (d.pasillo) p = { ...p, pasillo: d.pasillo };
+    if (d.pasillo) p = { ...p, pasillo: d.pasillo, ...(d.parte ? { parte: d.parte } : {}) };
     if (d.barras) p = { ...p, barras: d.barras };
     const q = quedaVenta(inv, p.id);
     if (q === null) return p;
@@ -248,7 +249,7 @@ function almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso, diaDe }
       const porReceta = directo === null ? posibles(inv, p.id) : null;
       if (porReceta !== null) {
         return { prev: null, comprar: 0, porReceta: true, id: p.id, nombre: p.nombre, categoria: p.categoria, precio: p.precio, quedan: porReceta,
-          minimo: null, avisarEn: 0, barras: d.barras || "", codigo: p.codigo || "", pasillo: d.pasillo || "", estado: porReceta < 1 ? "agotado" : "bien" };
+          minimo: null, avisarEn: 0, barras: d.barras || "", codigo: p.codigo || "", pasillo: d.pasillo || "", parte: d.parte || "", estado: porReceta < 1 ? "agotado" : "bien" };
       }
       const q = directo;
       const minimo = avisarEn(inv, p.id);
@@ -259,7 +260,7 @@ function almacen({ DATA_DIR, leerConCache, guardarConCache, pagoEnCurso, diaDe }
         prev, comprar,
         id: p.id, nombre: p.nombre, categoria: p.categoria, precio: p.precio, quedan: q,
         minimo: typeof d.minimo === "number" ? d.minimo : null, avisarEn: minimo,
-        barras: d.barras || "", codigo: p.codigo || "", pasillo: d.pasillo || "",
+        barras: d.barras || "", codigo: p.codigo || "", pasillo: d.pasillo || "", parte: d.parte || "",
         estado: q === null ? "sin-contar" : q < 0 ? "revisar" : q < 1 ? "agotado" : q <= minimo ? "poco" : "bien",
       };
     });
@@ -681,6 +682,10 @@ function montar(app, alm, d) {
         if (l && !/^[\p{L}\p{N} .#-]+$/u.test(l)) return mal("el pasillo solo puede tener letras y números.");
         if (l) x.pasillo = l; else delete x.pasillo;
       }
+      if (f.parte !== undefined) {
+        if (f.parte !== "" && !(typeof f.parte === "string" && tiene(plano.PARTES, f.parte))) return mal("revisa en qué parte del pasillo está.");
+        if (f.parte) x.parte = f.parte; else delete x.parte;
+      }
       if (f.barras !== undefined) {
         const b = texto(f.barras, 40);
         if (b && !/^[A-Za-z0-9._/-]+$/.test(b)) return mal("el código solo puede tener letras, números y guiones.");
@@ -803,6 +808,15 @@ function montar(app, alm, d) {
     alm.guardar(slug, inv);
     apuntar(req, `Cambió lo que gasta ${p.nombre}`);
     res.json({ ok: true });
+  });
+  app.post(`${rutaPanel}/inventario/plano`, exigirDueno, conInventario, (req, res) => {
+    const r = plano.leerPlano(req.body);
+    if (r.error) return paginaMensaje(res, 400, "Revisa el mapa", r.error);
+    const inv = alm.leer(req.params.slug);
+    inv.plano = r.plano;
+    alm.guardar(req.params.slug, inv);
+    apuntar(req, "Cambió el mapa de la tienda");
+    res.redirect(303, urlPanel(req) + "#mapa-tienda");
   });
   app.post(`${rutaPanel}/inventario/dias`, exigirDueno, (req, res) => {
     const n = Number(req.body.dias);
@@ -981,6 +995,7 @@ function montar(app, alm, d) {
             ${campo("llegaron", "Llegaron", "", NUMERO)}
             ${campo("minimo", "Avisar en", x.minimo, `${NUMERO} placeholder="${AVISAR_EN}"`)}
             ${T ? "" : campo("pasillo", "Pasillo", x.pasillo || "", `maxlength="20" autocomplete="off" placeholder="Ej: 3"`)}
+            ${T ? "" : `<label><span>Parte del pasillo</span><select class="r-campo" data-campo="parte" data-antes="${e(x.parte || "")}"><option value="">Sin decir</option>${Object.entries(plano.PARTES).map(([k, n]) => `<option value="${k}"${x.parte === k ? " selected" : ""}>${n}</option>`).join("")}</select></label>`}
             ${campo("barras", "Código de barras", x.barras, `maxlength="40" autocomplete="off"`)}
           </div>`;
     return `${abrir}
@@ -1013,7 +1028,7 @@ function montar(app, alm, d) {
           <div class="r-error" id="i-error" role="alert" hidden></div>
           <div class="i-guardar"><button type="submit" class="r-btn" id="i-guardar" disabled>Guardar inventario</button><span class="r-suave" id="i-cuenta" role="status">Sin cambios</span></div>
         </form>` : `<div class="r-caja"><p>Todavía no tienes productos. Súbelos de una vez desde tu Excel o escaneándolos: <a href="${url("/inventario/cargar")}">Cargar productos</a>. También puedes agregarlos uno a uno en <a href="#menu">Menú</a>.</p></div>`}
-        ${T ? "</div>" : ""}
+        ${T ? "</div>" : mapaTienda(l, inv, url)}
         <details class="r-caja"><summary><b>Entradas y salidas</b></summary>
           ${inv.movimientos.length ? `<ul class="i-falta">${inv.movimientos.slice(0, 40).map((m) => `<li><span>${e(m.nombre)}<small>${e(fecha(m.cuando))}, ${e(m.motivo)}${m.quien ? `, ${e(m.quien)}` : ""}</small></span><b>${m.delta > 0 ? "+" : "−"}${num(Math.abs(m.delta))}<small>quedan ${num(m.queda)}</small></b></li>`).join("")}</ul>`
     : `<p class="r-suave">Aquí verás cada venta, devolución, conteo y entrada de mercancía.</p>`}
@@ -1033,6 +1048,26 @@ function montar(app, alm, d) {
           <input type="hidden" name="activa" value="no"><button type="submit" class="r-btn claro">Apagar inventario</button></form>
         <script>(${clienteInventario.toString()})();</script>
         </section>`;
+  }
+  // Mapa de la tienda: con él, el cliente ve el camino más corto para recoger su compra.
+  function mapaTienda(l, inv, url) {
+    const usados = [...new Set(l.map((x) => x.pasillo).filter(Boolean))].sort(plano.ordenPasillos);
+    const p = inv.plano || { entrada: "izquierda", caja: "derecha", orden: usados };
+    const lado = (nombre, rotulo) => `<label>${rotulo}<select class="r-campo" name="${nombre}">${plano.LADOS.map((x) => `<option value="${x}"${p[nombre] === x ? " selected" : ""}>${x === "centro" ? "En el centro" : "A la " + x}</option>`).join("")}</select></label>`;
+    return `<div class="r-caja" id="mapa-tienda">
+          <h3 class="p-sub" style="margin-top:0;">Mapa de tu tienda</h3>
+          <p class="r-suave">${inv.plano ? "Tus clientes ven este mapa con el camino más corto para recoger su compra." : "Tus clientes todavía no ven el mapa. Revisa estos datos y guárdalo: Tapin les dibuja el camino más corto para recoger su compra."}</p>
+          ${usados.length ? "" : '<p class="r-suave">Escribe primero el pasillo de tus productos, arriba en la lista, y guarda.</p>'}
+          <form method="POST" action="${url("/inventario/plano")}" id="i-mapa">
+            <p class="r-suave">Párate en la entrada, mirando hacia adentro:</p>
+            <div class="i-lados">${lado("entrada", "¿Dónde está la entrada?")}${lado("caja", "¿Dónde está la caja?")}</div>
+            <label>Pasillos, de izquierda a derecha, separados por comas<input class="r-campo" name="orden" maxlength="800" required autocomplete="off" placeholder="Ej: 1, 2, 3, Panadería" value="${e(plano.columnasDe(p, usados).join(", "))}"></label>
+            <div id="i-dibujo"></div>
+            <button type="submit" class="r-btn">Guardar mapa</button>
+          </form>
+          <script>${plano.CODIGO}
+          (${clientePlano.toString()})();</script>
+        </div>`;
   }
   // Pestañas de los negocios que cuentan insumos: insumos, recetas y lo que se cuenta por unidad.
   function pestanas(T, ins, todos, inv, url, cant) {
@@ -1115,7 +1150,10 @@ function montar(app, alm, d) {
       .i-rec-botones .r-btn{margin:0;}
       @media(max-width:640px){.i-linea{grid-template-columns:minmax(0,1fr) auto;}.i-linea select{grid-column:1/-1;}.i-nuevo{grid-template-columns:repeat(2,minmax(0,1fr));}.i-nuevo .i-n-nombre{grid-column:1/-1;}.i-fila-ins{grid-template-columns:repeat(2,minmax(0,1fr));}}
       .i-fila{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.7fr);gap:4px 10px;border-top:1px solid var(--r-borde);padding:12px 0 4px;}
-      .i-fila.con-lugar{grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.7fr);}
+      .i-fila.con-lugar{grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.4fr) minmax(0,1.7fr);}
+      #mapa-tienda{scroll-margin-top:90px;}
+      .i-lados{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
+      ${plano.ESTILO}
       .i-nombre{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;overflow-wrap:anywhere;}
       .i-nombre small{flex:1 1 100%;color:var(--r-suave);}
       .i-acciones{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 6px;}
@@ -1139,7 +1177,7 @@ function montar(app, alm, d) {
       .i-falta b{text-align:right;}
       .i-falta small{display:block;font-weight:400;color:var(--r-suave);}
       .i-guardar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;position:sticky;bottom:0;background:var(--r-caja);border-top:1px solid var(--r-borde);padding:12px 0;}
-      @media(max-width:560px){.i-fila{grid-template-columns:repeat(3,minmax(0,1fr));}.i-fila label:last-child{grid-column:1/-1;}.i-fila.con-lugar label:last-child{grid-column:span 2;}}
+      @media(max-width:560px){.i-fila{grid-template-columns:repeat(3,minmax(0,1fr));}.i-fila label:last-child{grid-column:1/-1;}.i-fila.con-lugar{grid-template-columns:repeat(3,minmax(0,1fr));}.i-fila.con-lugar label:nth-last-child(2){grid-column:span 2;}}
       @media(max-width:900px){.dashboard-main .i-guardar{bottom:calc(68px + env(safe-area-inset-bottom));}}`;
   // Texto corto para la pestaña del panel.
   function resumen(slug, rest) {
@@ -1341,6 +1379,17 @@ function clienteRecetas(D) {
   }
   pintar();
 }
+// El dibujo cambia mientras el dueño escribe.
+function clientePlano() {
+  const f = document.getElementById("i-mapa"), dibujo = document.getElementById("i-dibujo");
+  const pintar = () => {
+    const orden = [...new Set(f.orden.value.split(/[,;]/).map((x) => x.trim().slice(0, 20)).filter(Boolean))].slice(0, 30);
+    dibujo.replaceChildren(...(orden.length ? [dibujarPlano({ entrada: f.entrada.value, caja: f.caja.value, orden }, orden, [], () => "")] : []));
+  };
+  f.addEventListener("input", pintar);
+  pintar();
+}
+
 function clienteInventario() {
   const tabla = document.getElementById("i-tabla");
   if (!tabla) return;

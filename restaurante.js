@@ -37,6 +37,8 @@ const lectorLocal = require("./lector-local"); // leer PDF y fotos sin IA, en el
 const facturacion = require("./facturacion"); // ventas para el programa de facturación del negocio
 const puntos = require("./puntos"); // puntos de fidelización
 const modInventario = require("./inventario"); // cuánto queda de cada producto (celular y caja)
+const plano = require("./plano"); // tiendas: mapa y camino más corto para recoger la compra
+const salida = require("./salida"); // tiendas: QR del pedido pagado para revisar a la salida
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
 
@@ -1264,7 +1266,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Tipo del negocio de esta dirección ("restaurante" si no tiene).
   function tipoDeRuta(req) {
     if (req.path === "/demo-menu") return vocabulario.tipoValido(String(req.query.tipo || ""));
-    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
+    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo|salida)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
     if (!m) return "restaurante";
     let slug = m[1];
     try { slug = decodeURIComponent(slug); } catch (_) { return "restaurante"; }
@@ -1413,6 +1415,7 @@ module.exports = function montarRestaurante(app, deps) {
     res.redirect(303, "/admin/placas?nuevas=" + nuevas.join(","));
   });
 
+  const esTienda = (rest) => vocabulario.tipoValido(rest.tipoLocal) === "tienda";
   // Lo que el cliente puede ver de su comanda.
   function comandaPublica(slug, rest, o, comandas) {
     return {
@@ -1426,6 +1429,7 @@ module.exports = function montarRestaurante(app, deps) {
       esperaFactura: facturacion.estadoFactura(o) === "pendiente" && Date.now() - Date.parse(o.creadaEl) < 6 * 36e5,
       correoFactura: !!(o.clienteFactura && o.clienteFactura.correo),
       puntos: panelPuntos ? panelPuntos.dePedido(slug, rest, o) : null,
+      ...(esTienda(rest) ? { salida: salida.paraCliente(o) } : {}),
     };
   }
 
@@ -1434,6 +1438,8 @@ module.exports = function montarRestaurante(app, deps) {
   function opcionesDePago(slug, rest) {
     const activo = sistemaActivo(slug, rest);
     return {
+      ...(esTienda(rest) ? { rutaSalida: salida.rutaDe(slug) } : {}),
+      plano: (inventario.activo(slug) && inventario.ver(slug).plano) || null,
       entrega: rest.entrega,
       cobro: rest.cobro,
       propina: propinaActiva(rest),
@@ -1508,11 +1514,12 @@ module.exports = function montarRestaurante(app, deps) {
         p("d4", "Servicios", "Salida tarde (hasta las 3 p. m.)", 60000),
       ] },
       tienda: { negocio: "Minimercado de ejemplo", mesa: "Caja 1", entrega: "recoger", cobro: "antes", productos: [
-        { ...p("d1", "Despensa", "Arroz 1 kg", 5200), pasillo: "3", barras: "7700000000011" },
-        { ...p("d2", "Despensa", "Aceite 900 ml", 12900), pasillo: "3", barras: "7700000000028" },
-        { ...p("d3", "Lácteos", "Leche entera 1 L", 4800), pasillo: "1", barras: "7700000000035" },
+        { ...p("d1", "Despensa", "Arroz 1 kg", 5200), pasillo: "3", parte: "fondo", barras: "7700000000011" },
+        { ...p("d2", "Despensa", "Aceite 900 ml", 12900), pasillo: "3", parte: "mitad", barras: "7700000000028" },
+        { ...p("d3", "Lácteos", "Leche entera 1 L", 4800), pasillo: "1", parte: "fondo", barras: "7700000000035" },
         { ...p("d4", "Aseo", "Jabón para ropa 1 kg", 11500, "", false), pasillo: "5", barras: "7700000000042" },
-        { ...p("d5", "Bebidas", "Gaseosa 1.5 L", 6500), pasillo: "2", barras: "7700000000059" },
+        { ...p("d5", "Bebidas", "Gaseosa 1.5 L", 6500), pasillo: "2", parte: "principio", barras: "7700000000059" },
+        { ...p("d6", "Panadería", "Pan tajado", 7900), pasillo: "Panadería", parte: "principio", barras: "7700000000066" },
       ] },
       servicios: { negocio: "Barbería de ejemplo", mesa: "Silla 2", entrega: "recoger", cobro: "despues", productos: [
         p("d1", "Cortes", "Corte clásico", 25000, "Incluye lavado"),
@@ -1531,11 +1538,12 @@ module.exports = function montarRestaurante(app, deps) {
       demo: true, base: "/demo-menu", calificar: "/#menus", abierto: true, negocio: ej.negocio,
       entrega: ej.entrega, cobro: ej.cobro, propina: true, propinas: PROPINAS_SUGERIDAS, enLinea: EN_LINEA, alFinal: AL_FINAL,
       maxPartes: MAX_PARTES, minParte: MIN_PARTE, sistema: "el sistema de pago", pagos: [EN_LINEA, ...PAGOS],
-      productos: ej.productos, escanear: ej === EJEMPLOS.tienda,
+      productos: ej.productos, escanear: ej === EJEMPLOS.tienda, ...(ej === EJEMPLOS.tienda ? { rutaSalida: salida.rutaDe("ejemplo"), plano: { entrada: "izquierda", caja: "derecha", orden: ["1", "2", "3", "4", "5", "Panadería"] } } : {}),
     }));
   });
 
   function paginaMesa(nombreNegocio, nombreMesa, datos) {
+    const conPasillos = datos.productos.some((p) => p.pasillo);
     return pagina(`${nombreNegocio} — ${nombreMesa}`, `
       body{overflow-x:clip;}
       button:hover,.btn:hover{transform:none;box-shadow:none;}
@@ -1624,6 +1632,10 @@ module.exports = function montarRestaurante(app, deps) {
       .m-estado-pago{background:var(--r-tenue);border-radius:12px;padding:10px 13px;margin-top:12px;font-weight:700;}
       .m-estado-pago.alerta{background:#fff3cd;color:#5c4400;}
       .m-pagar{display:flex;align-items:center;justify-content:center;text-align:center;padding:12px 16px;line-height:1.3;text-decoration:none;border-radius:14px;margin-top:12px;min-height:50px;background:${MARCA.verdeOscuro};color:#fff;font-weight:800;}
+      .m-salida{margin-top:14px;padding:16px;border-radius:16px;background:#fff;color:#14261d;text-align:center;border:2px solid ${MARCA.verdeOscuro};}
+      .m-salida b{display:block;font-size:1.15rem;}
+      .m-salida svg{display:block;width:min(100%,260px);height:auto;margin:10px auto;}
+      .m-salida span{display:block;font-size:.92rem;}
       .m-datos-pago{border:2px dashed var(--r-borde);border-radius:14px;padding:14px;margin-top:12px;display:grid;gap:8px;}
       .m-datos-pago .m-pagar{margin:0;}
       .m-cuenta-pago{border-top:1px solid var(--r-borde);padding-top:10px;}
@@ -1668,6 +1680,9 @@ module.exports = function montarRestaurante(app, deps) {
       .m-parada label{grid-column:2;display:flex;align-items:center;gap:10px;min-height:36px;cursor:pointer;overflow-wrap:anywhere;}
       .m-parada input{width:20px;height:20px;margin:0;flex:none;accent-color:${MARCA.verde};}
       .m-parada input:checked+span{text-decoration:line-through;color:var(--r-suave);}
+      .m-parada .m-donde{color:var(--r-suave);font-size:.84rem;}
+      .m-ruta>.m-sigue{font-weight:700;font-size:1rem;margin:0 0 6px;}
+      ${conPasillos ? plano.ESTILO : ""}
       ${datos.escanear ? modInventario.ESTILO_CAMARA : ""}
     `, `
       <header class="m-hero"><div>
@@ -1733,7 +1748,7 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="m-pie">Menú y pedidos con Tapin</div>
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
-      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+      <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}${datos.rutaSalida ? salida.CODIGO_QR : ""}${conPasillos ? "\n" + plano.CODIGO : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
     `);
   }
 
@@ -2679,6 +2694,7 @@ module.exports = function montarRestaurante(app, deps) {
           <span class="r-suave">${escaparHtml(quien.nombre)}</span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
           ${rol === "cocina" && inventario.activo(req.params.slug) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(`${datos.base}/caja${datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""}`)}">Vender en la caja</a>` : ""}
+          ${esTienda(leerRestaurante(req.params.slug)) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(salida.rutaDe(req.params.slug) + (datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""))}">Revisar salida</a>` : ""}
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
         </div>
         <div id="error" class="r-error" role="alert" hidden></div>
@@ -2893,6 +2909,10 @@ module.exports = function montarRestaurante(app, deps) {
     exigirDueno, exigirCocina, personalAutorizado, rutaPanel, urlPanel, quienPanel, paginaMensaje, pagina, escaparHtml, jsonScript, logoSvg, pesos, MARCA, aleatorio,
     datosProducto, MAX_PRODUCTOS, precioExtra: Number(deps.PRECIO_INVENTARIO_COP) || 0,
     nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
+  });
+  salida.montar(app, {
+    obtenerNegocio, leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, anotar, personalAutorizado, revisarPendientes,
+    limitarIntentos, pagina, paginaMensaje, escaparHtml, jsonScript, logoSvg, pesos, MARCA, zonaDe, esTienda, camara: modInventario,
   });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
@@ -4893,6 +4913,7 @@ function clienteMesa(D) {
     const pagado = s.orden.pagado || (cuenta ? cuenta.estado === "pagada" : !alFinal && paso > 0);
     return responder(200, {
       ...s.orden, estado: ["nuevo", "preparando", "listo", "entregado"][paso], pagado,
+      ...(D.rutaSalida ? { salida: pagado ? "lista" : "" } : {}),
       cuentable: !pagado && !cu && s.orden.pago === D.alFinal, cuenta,
     });
   }
@@ -5145,29 +5166,51 @@ function clienteMesa(D) {
   }
   // Dónde está cada producto (tiendas): "3" se lee "Pasillo 3".
   const lugar = (p) => (!p.pasillo ? "" : /^\d+[A-Za-z]?$/.test(p.pasillo) ? "Pasillo " + p.pasillo : p.pasillo);
-  // Orden del recorrido: primero los pasillos con número (1, 2, 10), luego los demás por nombre.
-  const ordenLugar = (a, b) => {
-    const na = parseInt(a, 10), nb = parseInt(b, 10);
-    if (!isNaN(na) || !isNaN(nb)) return isNaN(na) ? 1 : isNaN(nb) ? -1 : na - nb || a.localeCompare(b, "es");
-    return a.localeCompare(b, "es");
-  };
+  const PARTE = { principio: "al principio", mitad: "en la mitad", fondo: "al fondo" };
   const recogidos = new Set(leer(":recogidos", []));
+  // Qué pasillos visitar y en qué orden. Con el mapa del negocio, el camino más
+  // corto de la entrada a la caja; sin mapa, en orden de pasillo.
+  function calcularRuta(ls) {
+    const paradas = new Map();
+    const columnas = D.plano ? columnasDe(D.plano, D.productos.map((p) => p.pasillo || "")) : [];
+    for (const l of ls) {
+      // "panadería" y "Panadería" son el mismo pasillo.
+      const suyo = l.p.pasillo || "", k = columnas.find((c) => c.toLowerCase() === suyo.toLowerCase()) || suyo;
+      if (!paradas.has(k)) paradas.set(k, []);
+      paradas.get(k).push(l);
+    }
+    const sinLugar = paradas.has("") ? [""] : [];
+    const claves = [...paradas.keys()].filter((k) => k);
+    if (!D.plano) return { paradas, orden: [...claves.sort(ordenPasillos), ...sinLugar], pasos: null };
+    const F = { principio: 0.12, mitad: 0.5, fondo: 0.88 };
+    const r = rutaCorta(claves.map((k) => {
+      const f = paradas.get(k).map((l) => F[l.p.parte] || 0.5);
+      return { col: columnas.indexOf(k), a: Math.min(...f), b: Math.max(...f) };
+    }), xLado(D.plano.entrada, columnas.length), xLado(D.plano.caja, columnas.length));
+    for (const p of r.pasos) {
+      // Dentro del pasillo, los productos también van en el orden en que aparecen.
+      paradas.get(columnas[p.col]).sort((a, b) => ((F[a.p.parte] || 0.5) - (F[b.p.parte] || 0.5)) * (p.s ? -1 : 1));
+    }
+    return { paradas, columnas, pasos: r.pasos, exacta: r.exacta, orden: [...r.pasos.map((p) => columnas[p.col]), ...sinLugar] };
+  }
   function pintarRuta() {
     const caja = $("ruta");
     caja.replaceChildren();
     const ls = lineas();
     if (!ls.some((l) => l.p.pasillo)) return;
-    const paradas = new Map();
-    for (const l of ls) {
-      const k = l.p.pasillo || "";
-      if (!paradas.has(k)) paradas.set(k, []);
-      paradas.get(k).push(l);
-    }
-    const orden = [...paradas.keys()].filter((k) => k).sort(ordenLugar);
-    if (paradas.has("")) orden.push("");
+    const { paradas, columnas, pasos, exacta, orden } = calcularRuta(ls);
     const r = crear("section", "r-caja m-ruta");
     r.setAttribute("aria-label", "Tu recorrido en la tienda");
-    r.append(crear("h3", "", "Tu recorrido"), crear("p", "r-suave", "Ve en este orden y marca lo que ya tienes."));
+    r.append(crear("h3", "", "Tu recorrido"), crear("p", "r-suave", pasos && exacta ? "Este es el camino más corto sin repetir pasillos. Marca lo que ya tienes." : "Ve en este orden y marca lo que ya tienes."));
+    const sigue = crear("p", "m-sigue"), mapa = crear("div");
+    sigue.setAttribute("role", "status");
+    const lista = (k) => paradas.get(k).every((l) => recogidos.has(l.p.id));
+    const actualizar = () => {
+      const s = orden.find((k) => !lista(k));
+      sigue.textContent = s === undefined ? "Ya tienes todo. Ve a la caja." : s ? "Ahora: " + lugar({ pasillo: s }) : "Ahora: pregunta en la caja";
+      if (pasos) mapa.replaceChildren(dibujarPlano(D.plano, columnas, pasos, (i) => (lista(orden[i]) ? "listo" : orden[i] === s ? "sigue" : "")));
+    };
+    r.append(sigue, mapa);
     const ol = crear("ol");
     orden.forEach((k, i) => {
       const li = crear("li", "m-parada");
@@ -5180,12 +5223,15 @@ function clienteMesa(D) {
         c.onchange = () => {
           if (c.checked) recogidos.add(l.p.id); else recogidos.delete(l.p.id);
           guardar(":recogidos", [...recogidos]);
+          actualizar();
         };
         label.append(c, crear("span", "", l.p.nombre + (l.cantidad > 1 ? " × " + l.cantidad : "")));
+        if (k && PARTE[l.p.parte]) label.append(crear("span", "m-donde", PARTE[l.p.parte]));
         li.append(label);
       }
       ol.append(li);
     });
+    actualizar();
     r.append(ol);
     caja.append(r);
   }
@@ -5268,6 +5314,8 @@ function clienteMesa(D) {
   }
 
   function mensajeEstado(o) {
+    if (o.salida === "hecha") return "Revisado. ¡Gracias por tu compra!";
+    if (o.salida === "lista" && ["nuevo", "preparando"].includes(o.estado)) return "Pagado. Si ya tienes tus productos, muestra el QR al salir. Si pediste para recoger, te avisamos aquí cuando esté listo.";
     if (o.estado === "cancelado") return "Pedido cancelado. Acércate a la caja.";
     if (o.estado === "nuevo") {
       return o.cobro === "antes" && !o.pagado ? "Falta el pago para empezar a prepararlo." : "Recibido. Pronto empezamos a prepararlo.";
@@ -5324,6 +5372,26 @@ function clienteMesa(D) {
     caja.append(crear("div", "r-suave", "Después, muestra el comprobante y el pedido #" + o.numero + " en la caja. Si ya pagaste, no pagues otra vez."));
     return caja;
   }
+  // Tiendas: con el pedido pagado, este QR se muestra a un empleado al salir.
+  function qrSalida(o) {
+    const qr = dibujarQr(location.origin + D.rutaSalida + "/" + o.id);
+    if (!qr) return null;
+    const NS = "http://www.w3.org/2000/svg", lado = qr.n + 8;
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "-4 -4 " + lado + " " + lado);
+    svg.setAttribute("shape-rendering", "crispEdges");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "QR del pedido " + o.numero);
+    const trazo = document.createElementNS(NS, "path");
+    trazo.setAttribute("d", qr.camino);
+    trazo.setAttribute("fill", "#000");
+    svg.append(trazo);
+    const caja = crear("div", "m-salida");
+    caja.append(crear("b", "", "Muestra este QR al salir"), svg,
+      crear("span", "", D.demo ? "Es un ejemplo: en una compra real, un empleado lo escanea y revisa que lleves lo que pagaste."
+        : "Un empleado lo escanea y revisa que lleves lo que pagaste. Sirve una sola vez."));
+    return caja;
+  }
   let firmaOrdenes = "";
   function pintarOrdenes() {
     // Solo se repinta si algo cambió, para no mover el botón de pagar.
@@ -5352,6 +5420,8 @@ function clienteMesa(D) {
       const pago = mensajePago(o);
       if (pago) caja.append(crear("div", "m-estado-pago" + (pago[1] ? " alerta" : ""), pago[0]));
       if (o.comoPagar) caja.append(datosDePago(o));
+      const qr = o.salida === "lista" && D.rutaSalida ? qrSalida(o) : null;
+      if (qr) caja.append(qr);
       if (o.pagable && o.pago !== D.alFinal) {
         const a = crear("a", "m-pagar", (o.pagoEstado === "iniciado" ? "Continuar con el pago" : o.pagoEstado === "fallo" ? "Intentar otra vez" : "Pagar en línea")
           + (D.pruebaPago ? " (PRUEBA)" : "") + " · " + pesos(o.total));
