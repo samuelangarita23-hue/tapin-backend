@@ -1447,8 +1447,11 @@ function generarLinkAccesoNegocio(slug, diasValidez = 7) {
 // Al cambiar la clave se cierran todas las sesiones y enlaces de ese negocio.
 function cerrarSesionesNegocio(slug) {
   const tokens = leerTokensAccesoNegocio();
+  // Desde la principal se entra a sus sedes: al cambiar su clave se cierran también.
+  const codigos = leerCodigos();
+  const suyos = new Set([slug, ...Object.keys(codigos).filter((c) => codigos[c].negocio && codigos[c].negocio.sedeDe === slug)]);
   let cambio = false;
-  for (const t in tokens) if (tokens[t].slug === slug && !tokens[t].tipo) { delete tokens[t]; cambio = true; }
+  for (const t in tokens) if (suyos.has(tokens[t].slug) && !tokens[t].tipo) { delete tokens[t]; cambio = true; }
   if (cambio) guardarTokensAccesoNegocio(tokens);
 }
 // Una sola vez: los archivos viejos guardaban los tokens tal cual.
@@ -3910,6 +3913,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               <div class="sb-grupo">Tu negocio</div>
               ${sub("menu", pedidosRestaurante.palabras ? pedidosRestaurante.palabras(slug, "Menú") : "Menú")}
               ${sub("inventario", "Inventario")}
+              ${(obtenerNegocio(slug) || {}).sedeDe ? "" : `<a class="sb-sub" href="/mi-panel/${s}/restaurante/sedes?key=${k}">Sedes</a>`}
               <div class="sb-grupo">Clientes</div>
               <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Reseñas</span><span class="sb-movil">Reseñas</span></a>
               <a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad de reseñas</a>
@@ -8902,6 +8906,7 @@ app.get("/", (req, res) => {
                 <li>Puntos para que tus clientes vuelvan</li>
                 <li>Conexión con tu programa de factura electrónica</li>
                 <li>Pantalla de cocina, cuenta abierta y dividir la cuenta</li>
+                <li>Panel para ver todas tus sedes juntas</li>
               </ul>
               <p class="extra-inv" style="grid-column:1/-1;margin:6px 0 0;"><b>Extra opcional:</b> inventario que se descuenta solo con cada venta, por $${PRECIO_INVENTARIO_COP.toLocaleString("es-CO")} más al mes, IVA incluido. Solo lo pagas si lo activas, y lo pruebas gratis en tus 30 días.</p>
             </div>
@@ -8913,6 +8918,7 @@ app.get("/", (req, res) => {
               <div class="lista">
                 <details><summary>¿Sirve para mi negocio?</summary><p>Sí, si vendes productos o servicios con precio. Al registrarte eliges tu tipo de negocio y Tapin cambia las palabras: en un hotel dice "habitación" y en una tienda, "catálogo".</p></details>
                 <details><summary>¿Lleva el inventario?</summary><p>Sí, como extra opcional de $${PRECIO_INVENTARIO_COP.toLocaleString("es-CO")} al mes, IVA incluido: solo lo pagas si lo activas, y en tu prueba gratis no se cobra. Cuentas lo que tienes y se descuenta con cada pedido desde el celular y con cada venta que registres en la caja de Tapin. Si ya usas otro programa de caja, se puede conectar cuando su proveedor lo permita. Para contar, Tapin te muestra una cosa a la vez y al final ves las diferencias antes de guardar.</p></details>
+                <details><summary>Tengo varias sedes. ¿Sirve?</summary><p>Sí. Cada sede tiene su panel, sus mesas, su equipo y sus pagos. Desde la principal ves las ventas de todas, abres una sede nueva con el menú ya copiado y mandas los cambios de menú y precios a las que elijas. Cada sede paga su mensualidad y empieza con 30 días gratis.</p></details>
                 <details><summary>¿Puedo dar puntos a mis clientes?</summary><p>Sí. Tú decides cuántos puntos da cada compra y qué premios hay. El cliente suma con su celular, si acepta, y si deja su correo le llega un aviso cada vez que gana puntos. Para cambiar un premio da su código de 4 números.</p></details>
                 <details><summary>¿Sirve con mi factura electrónica?</summary><p>Tapin no hace la factura: se conecta con el programa de facturación que ya usas, si su proveedor acepta conectarse. Cuando el programa la hace, el cliente la ve en su pedido y, si dejó su correo, también le llega allí.</p></details>
                 <details><summary>¿Maneja citas o domicilios?</summary><p>Todavía no. Tus clientes pueden pedir para recoger o para que se lo lleves a su lugar dentro del negocio.</p></details>
@@ -10796,6 +10802,30 @@ async function avisarPruebasPorVencer() {
   }
 }
 
+// ---------- Varias sedes ----------
+// Una sede nueva es un negocio aparte (sedes.js), con su prueba gratis y su
+// mensualidad. La clave es al azar: el dueño entra desde la sede principal o con su correo.
+function crearSede(principal, n, { nombre, ciudad, direccion, tipoLocal }, req) {
+  const codigos = leerCodigos();
+  let slug;
+  do { slug = generarCodigo(); } while (codigos[slug] || NEGOCIOS[slug]);
+  const { salt, hash } = hashClaveNegocio(crypto.randomBytes(24).toString("hex"));
+  const ahora = new Date().toISOString();
+  codigos[slug] = {
+    activado: true, creado: ahora, activadoEl: ahora, origen: "sede",
+    negocio: {
+      nombre, googleUrl: "", categoria: n.categoria || "otro", pais: n.pais || "colombia",
+      claveAccesoHash: hash, claveAccesoSalt: salt,
+      email: n.email || "", dueno: n.dueno || "", telefono: n.telefono || "", ciudad, direccion,
+      plan: "basico", planRestaurante: true, precioMensual: PRECIO_RESTAURANTE_COP, sedeDe: principal,
+    },
+  };
+  guardarCodigos(codigos);
+  pedidosRestaurante.iniciarPrueba(slug, DIAS_PRUEBA, tipoLocal);
+  registrarAuditoriaGlobal("sede_nueva", `"${nombre}" (${slug}) se creó como sede de "${n.nombre}" (${principal})`, req);
+  return slug;
+}
+
 // ---------- Menús y pedidos desde la mesa ----------
 // Todo vive en restaurante.js; aquí solo le pasamos lo que necesita.
 const pedidosRestaurante = require("./restaurante")(app, {
@@ -10803,7 +10833,8 @@ const pedidosRestaurante = require("./restaurante")(app, {
   claveEfectiva, claveNegocioValida, tieneClaveConfigurada, adminSesionValida,
   generarLinkAccesoNegocio, limitarIntentos, htmlSidebarNegocio, ESTILO_SIDEBAR_NEGOCIO,
   anotarFalloClave, negocioBloqueado, pagoAlDia, cobroFallido, precioMensualDe, enviarEmail,
-  PRECIO_INVENTARIO_COP,
+  PRECIO_INVENTARIO_COP, PRECIO_RESTAURANTE_COP, DIAS_PRUEBA,
+  todosLosNegocios, guardarCambiosNegocio, leerCookie, ponerCookieSesion, crearSede,
 });
 if (typeof pedidosRestaurante.extrasMensuales === "function") extrasMensualesDe = pedidosRestaurante.extrasMensuales;
 setTimeout(() => avisarPruebasPorVencer().catch(() => {}), 60 * 1000);

@@ -40,6 +40,7 @@ const modInventario = require("./inventario"); // cuánto queda de cada producto
 const plano = require("./plano"); // tiendas: mapa y camino más corto para recoger la compra
 const salida = require("./salida"); // tiendas: QR del pedido pagado para revisar a la salida
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
+const sedes = require("./sedes"); // varias sedes de un mismo negocio
 const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
@@ -2945,6 +2946,30 @@ module.exports = function montarRestaurante(app, deps) {
   salida.montar(app, {
     obtenerNegocio, leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, anotar, personalAutorizado, revisarPendientes,
     limitarIntentos, pagina, paginaMensaje, escaparHtml, jsonScript, logoSvg, pesos, MARCA, zonaDe, esTienda, camara: modInventario,
+  });
+  // Fotos al copiar el menú de una sede a otra: cada sede guarda su propia copia.
+  function copiarArchivoFoto(de, a) {
+    try { fs.mkdirSync(path.dirname(a), { recursive: true }); fs.copyFileSync(de, a); return true; } catch (err) {
+      console.error(`[sedes] no se pudo copiar una foto: ${err.message}`);
+      return false;
+    }
+  }
+  if (deps.crearSede) sedes.montar(app, {
+    rutaPanel, exigirDueno, urlPanel, quienPanel, pagina, paginaMensaje, escaparHtml, pesos, limitarIntentos,
+    leerRestaurante, guardarRestaurante, anotar, resumenPedidos, zonaDe, aleatorio, MAX_PRODUCTOS, borrarFoto,
+    precioMensual: deps.PRECIO_RESTAURANTE_COP, diasPrueba: deps.DIAS_PRUEBA,
+    obtenerNegocio, claveNegocioValida, todosLosNegocios: deps.todosLosNegocios, guardarCambiosNegocio: deps.guardarCambiosNegocio,
+    leerCookie: deps.leerCookie, ponerCookieSesion: deps.ponerCookieSesion, crearSede: deps.crearSede,
+    copiarFotoProducto(deSlug, de, aSlug, a) {
+      return copiarArchivoFoto(archivoFoto(deSlug, de.id, de.foto), archivoFoto(aSlug, a.id, de.foto)) ? de.foto : null;
+    },
+    copiarFotosCategorias(deSlug, de, aSlug) {
+      const fotos = {};
+      for (const [cat, v] of Object.entries(de.fotosCategoria || {})) {
+        if (copiarArchivoFoto(archivoFotoCat(deSlug, cat, v), archivoFotoCat(aSlug, cat, v))) fotos[cat] = v;
+      }
+      return fotos;
+    },
   });
   app.get(rutaPanel, exigirDueno, (req, res) => {
     const { slug } = req.params;
