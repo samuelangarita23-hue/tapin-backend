@@ -19,6 +19,10 @@ const CORREGIR = ["reserva", "reservar", "horario", "direccion", "ubicacion", "p
   "domingo", "miercoles", "viernes", "sabado", "mensaje", "cancelar", "abierto", "recomiendas"];
 const NO_CORREGIR = new Set(["personal", "mensajes"]);
 
+// Palabras que acompañan una pregunta sobre un producto y no cambian la respuesta.
+const RELLENO = new Set(("quier quisier dame dam deme regal vend ped pid pide pedir pedirl orden ordenar compr comprar comprarl agreg agregar llev llevar encim arrib algun produc plat bebid comid men cart catalog carit "
+  + "barat cost cuest val vale sale sali cuant tene tien teni qued disponibl agotad est esta estan hoy ahor ahorit aun todavi tambien entonce much bien ric ricos ric mejor favor graci otr igual cad unidad person "
+  + "tom tomar tomarm com comer comerm beb beber prob probar antoj gust gustari ver mir sab dec dig pued podri ser seri mand traer traig dan mism est ese segur verdad mas prec par nosotr amig señor senor ok clar bueno bno list dale perfect uy ah").split(" "));
 const quitarTildes = (s) => String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 function distancia1(a, b) { // ¿se diferencian en una sola letra (o dos volteadas)?
   if (Math.abs(a.length - b.length) > 1) return false;
@@ -252,6 +256,7 @@ function limpiarEstado(e) {
     if (celularValido(m.celular)) q.celular = celularValido(m.celular);
     s.mensaje = q;
   }
+  if (typeof e.tema === "string" && !s.reserva && !s.mensaje) s.tema = e.tema.slice(0, 40); // último producto del que se habló
   if (typeof e.falta === "string") s.falta = e.falta.slice(0, 12);
   return s;
 }
@@ -305,17 +310,59 @@ function buscarProductos(ctx, texto) {
     return { p, n };
   }).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).filter((x, i, l) => x.n >= l[0].n * 0.7).slice(0, 6).map((x) => x.p);
 }
+// Lo que el cliente nombró y no está en el producto: "¿la limonada tiene azúcar?" -> ["azucar"].
+function noEsta(texto, lista) {
+  const del = lista.flatMap((p) => claves(`${p.nombre} ${p.categoria} ${p.descripcion || ""}`)), vistas = new Set();
+  return normalizar(texto).split(" ").filter((w) => {
+    const k = claves(w)[0];
+    if (!k || k.length < 3 || /\d/.test(k) || NUMEROS[w] || RELLENO.has(k) || RELLENO.has(w) || vistas.has(k)) return false;
+    vistas.add(k);
+    return !del.some((y) => y === k || (y.length > 4 && k.length > 4 && distancia1(y, k)));
+  });
+}
+const SIN = /\b(sin|menos|poc[oa]|extra|doble|adicion(?:al)? de|aparte)\s+(?!duda|falta|problema|afan|de\b|\d)([a-z0-9ñ]+(?:\s+(?:ni|y|o)\s+[a-z0-9ñ]+)?)/;
+const comoLoEscribio = (original, palabras) => { // con sus tildes: "azúcar", no "azucar"
+  const suyas = original.split(/[^\p{L}\p{N}]+/u);
+  return palabras.map((p) => suyas.find((x) => normalizar(x) === p) || p).join(" ");
+};
+const PEDIR = /\b(quiero|quisiera|queremos|dame|deme|regalame|regala|pedir|pedirl\w*|pido|ordenar|comprar|agregar|agregame|para llevar|me das?)\b/;
+const comoPedir = (ctx, p, nota) => (ctx.pideEnMenu
+  ? `Para pedirl${genero(p)}${nota ? ` “${nota}”` : ""}, toca + en el menú${nota ? " y escríbelo en la nota" : ""}.`
+  : `Para pedirl${genero(p)}${nota ? ` “${nota}”` : ""}, acerca tu celular a la placa de tu mesa${nota ? " y escríbelo en la nota" : ""}, o díselo al equipo.`);
+const genero = (p) => (/a$/.test(claves(p.nombre)[0] ? normalizar(p.nombre).split(" ")[0] : "") ? "a" : "o");
+const alMenu = (ctx) => (ctx.enlaceMenu ? { enlace: { texto: "Ir al menú", url: ctx.enlaceMenu, menu: true } } : {});
+// Respuesta sobre un producto ya identificado (en este mensaje o en el anterior).
+function delProducto(ctx, p, original, t) {
+  const tema = { estado: { tema: p.id } }, r = (texto, extra = {}) => ({ texto, opciones: [], ...tema, ...extra });
+  const vale = `Vale ${ctx.pesos(p.precio)}.`;
+  if (!p.disponible) return r(`${p.nombre} está agotad${genero(p)} por ahora.`, { opciones: ["Ver el menú"] });
+  const cambio = t.match(SIN);
+  if (cambio) {
+    const nota = original.replace(/\s+/g, " ").match(new RegExp(`(?:^|\\s)(${cambio[1].replace("o", "[oó]")}\\s+.{1,60}?)(?=[,.;?!]|\\s(?:por favor|porfa|gracias|cuanto|cuánto|vale)|$)`, "iu"));
+    return r(`${p.nombre}: ${ctx.pesos(p.precio)}.\n${comoPedir(ctx, p, nota ? nota[1].trim() : cambio[0])} El equipo te confirma si se puede.\nSi es por una alergia, avísale a alguien del equipo antes de pedir.`, alMenu(ctx));
+  }
+  if (/\b(trae|contiene|ingredientes|que es|como es|en que consiste|de que es|viene con)\b/.test(t) && !noEsta(original, [p]).filter((x) => !/^(trae|contiene|ingredientes|consiste|viene)$/.test(x)).length) {
+    return r(p.descripcion ? `${p.nombre}: ${p.descripcion}. ${vale}` : `El menú no dice qué trae ${p.nombre}. Pregúntale al equipo. ${vale}`);
+  }
+  const falta = noEsta(original, [p]).filter((x) => !/^(trae|contiene|ingredientes|consiste|viene|son|hacen|como|preparan)$/.test(x));
+  const base = `Sí hay ${p.nombre}. ${vale}${p.descripcion ? `\n${p.descripcion}` : ""}`;
+  if (PEDIR.test(t)) return r(`${base}\n${comoPedir(ctx, p, "")}`, alMenu(ctx));
+  if (falta.length) return r(`${base}\nLo de “${comoLoEscribio(original, falta.slice(0, 3))}” no lo sé. Pregúntale al equipo.`, { noSupo: true, opciones: ["Dejar un mensaje"] });
+  return r(base);
+}
 const INICIO = (ctx) => [...(reglas(ctx.config).activa ? ["Hacer una reserva"] : []), "Ver el menú", "Horario", ...(ctx.config.direccion ? ["Dirección"] : [])];
 
-function contestar(ctx, original, t) {
+function contestar(ctx, original, t, previo) {
   const r = (texto, opciones = [], extra = {}) => ({ texto, opciones, ...extra });
   const { config, productos } = ctx;
+  t = t.replace(/\b(?:no (?:la |lo )?quiero|no le (?:pongan|echen|pongas|eches)|que no (?:tenga|lleve|traiga)) (?:con |el |la |los |las |nada de )?(?=[a-z])/g, "sin ");
   // Alergias: nunca se responde "sí, puedes comerlo" con datos del menú.
   if (/\b(alergi\w*|celiac\w*|gluten|intoleran\w*|lactosa|anafil\w*)\b/.test(t)) {
     return r("No puedo asegurar que un plato no tenga un ingrediente ni que no se haya mezclado en la cocina. Díselo directamente a alguien del equipo antes de pedir.", ["Dejar un mensaje"]);
   }
   const propia = buscarPregunta(ctx, original);
   if (propia) return r(propia.r);
+  if (/\b(la|mi) cuenta\b|\b(mesero|mesera|camarero)\b/.test(t)) return r(ctx.pideEnMenu ? "Toca “Pedir la cuenta” o “Llamar al mesero”, arriba en el menú, y el equipo se entera de una." : "Eso se pide en el local: acerca tu celular a la placa de tu mesa o llama a alguien del equipo.", [], alMenu(ctx));
   if (/\b(cancelar|cambiar|mover|modificar)\b.*\breserva/.test(t)) return r("Para cambiar o cancelar una reserva, abre el enlace que te dimos al hacerla. Si no lo tienes, déjale un mensaje al negocio.", ["Dejar un mensaje"]);
   if (/\b(dejar (un )?mensaje|hablar con|queja|reclamo|persona real|asesor|gerente|dueno|contactar)\b/.test(t)) return seguirMensaje({});
   if (/\b(reserva\w*|apartar|separar|agendar|cita|cupo|mesas?)\b/.test(t)) return { reservar: true };
@@ -343,15 +390,25 @@ function contestar(ctx, original, t) {
       : r("Todavía no tengo datos de lo más pedido. Dime qué se te antoja y te digo qué hay.", categorias(ctx));
   }
   if (/\b(menu|carta|catalogo)\b/.test(t) || /^(que|cuales) (venden|tienen|hay|productos|platos)\b/.test(t) && !claves(original).length) {
-    return productos.length ? r("¿Qué quieres ver?", categorias(ctx), ctx.enlaceMenu ? { enlace: { texto: "Abrir el menú completo", url: ctx.enlaceMenu } } : {}) : r("El negocio todavía no ha subido su menú.");
+    return productos.length ? r("¿Qué quieres ver?", categorias(ctx), ctx.enlaceMenu ? { enlace: { texto: "Abrir el menú completo", url: ctx.enlaceMenu, menu: true } } : {}) : r("El negocio todavía no ha subido su menú.");
   }
-  const cat = [...new Set(productos.map((p) => p.categoria))].find((c) => normalizar(c) === t);
-  const lista = cat ? productos.filter((p) => p.categoria === cat).slice(0, 12) : buscarProductos(ctx, original);
-  if (lista.length === 1) {
-    const p = lista[0];
-    return r(`${p.disponible ? `Sí hay ${p.nombre}. Vale ${ctx.pesos(p.precio)}.` : `${p.nombre} está agotado por ahora.`}${p.disponible && p.descripcion ? `\n${p.descripcion}` : ""}`);
+  const grupo = /\b(tomar|beber|bebidas?|sed)\b/.test(t) ? /bebid|jugo|cerve|coctel|cafe|trago|refresc|vino/ : /\b(postres?|dulce|dulcecito)\b/.test(t) ? /postre|dulce|torta|helado/ : null;
+  const cats = [...new Set(productos.map((p) => p.categoria))];
+  const cat = cats.find((c) => normalizar(c) === t) || (grupo && !claves(original).filter((k) => !RELLENO.has(k) && !/^(sed|postr|dulc|dulcecit)$/.test(k)).length ? cats.find((c) => grupo.test(normalizar(c))) : undefined);
+  // Lo que va después de "sin" no se busca: "hamburguesa sin queso" no es buscar queso.
+  const nombrados = cat ? [] : buscarProductos(ctx, t.replace(new RegExp(SIN.source, "g"), " "));
+  const lista = cat ? productos.filter((p) => p.categoria === cat).slice(0, 12) : nombrados;
+  // Si ya se hablaba de un producto, "la quiero", "sin coco" o "¿cuánto vale?" son sobre ese.
+  if (previo && !cat && (!nombrados.length || nombrados.some((p) => p.id === previo.id)) && (SIN.test(t) || !claves(original).filter((k) => !RELLENO.has(k)).length && (PEDIR.test(t) || /\b(cuanto|precio|vale|trae|esa|ese|eso|la|lo)\b/.test(t)) || /\b(trae|contiene|lleva|ingredientes)\b/.test(t))) return delProducto(ctx, previo, original, t);
+  if (lista.length === 1) return delProducto(ctx, lista[0], original, t);
+  if (lista.length) {
+    const titulo = `${cat || "Esto encontré"}:\n${lista.map((p) => linea(ctx, p)).join("\n")}`, cambio = !cat && t.match(SIN);
+    if (cambio) return r(`${titulo}\nNo sé si se puede preparar “${cambio[0]}”: eso lo confirma el equipo. Al pedir, escríbelo en la nota.`, [], alMenu(ctx));
+    if (!cat && PEDIR.test(t)) return r(`${titulo}\n${ctx.pideEnMenu ? "Para pedir, toca + en el menú." : "Para pedir, acerca tu celular a la placa de tu mesa."}`, [], alMenu(ctx));
+    return r(titulo);
   }
-  if (lista.length) return r(`${cat || "Esto encontré"}:\n${lista.map((p) => linea(ctx, p)).join("\n")}`);
+  if (SIN.test(t) || /\b(vegetarian\w*|vegan\w*|picante|azucar)\b/.test(t)) return r("El menú no me da ese dato, así que no te lo puedo asegurar. Pregúntale a alguien del equipo.", ["Dejar un mensaje"], { noSupo: true });
+  if (PEDIR.test(t) && productos.length) return r(`${ctx.pideEnMenu ? "Los pedidos se hacen en el menú, con el botón +." : "Los pedidos se hacen en el local: acerca tu celular a la placa de tu mesa."} ¿Qué se te antoja?`, categorias(ctx), alMenu(ctx));
   if (/^(gracias|muchas gracias|ok|listo|vale|perfecto|genial|dale|chao|adios|hasta luego)\b/.test(t)) return r("¡Con gusto! Si necesitas algo más, aquí estoy.", INICIO(ctx));
   if (/^(hola|buenas|buenos|buen dia|hey|que tal|ayuda|inicio)\b/.test(t)) return r("¡Hola! ¿Qué necesitas?", INICIO(ctx));
   return null;
@@ -396,7 +453,7 @@ function pensar(ctx, original, estadoCrudo) {
     if (n.duda) return n.duda;
     if (n.cambio) return seguirReserva(ctx, r);
     const c = pregunta || !["nombre", "celular"].includes(estado.falta) ? contestar(ctx, original, t) : null;
-    if (c && c.texto && !c.estado) {
+    if (c && c.texto && !(c.estado && c.estado.mensaje)) {
       const s = seguirReserva(ctx, r);
       return { ...s, texto: `${c.texto}\n\nSigamos con tu reserva. ${s.texto}` };
     }
@@ -407,7 +464,8 @@ function pensar(ctx, original, estadoCrudo) {
     return NO[estado.falta] && estado.falta === s.estado.falta ? { ...s, texto: NO[estado.falta] } : s;
   }
 
-  const c = contestar(ctx, original, t);
+  const previo = estado.tema ? ctx.productos.find((p) => p.id === estado.tema) : null;
+  const c = contestar(ctx, original, t, previo);
   if (c && c.reservar) {
     if (!activa) return { texto: "Este negocio no recibe reservas por aquí.", opciones: ["Dejar un mensaje"], estado: {} };
     const n = llenar(ctx, r, original, t, "");
