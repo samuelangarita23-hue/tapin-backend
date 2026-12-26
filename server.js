@@ -432,7 +432,6 @@ const NEGOCIOS_PORTADA = [
   ["tienda", "Tienda", '<path d="M7 19v21h34V19"/><path d="M9 8h30l4 11a6 6 0 0 1-12.6 0 6.4 6.4 0 0 1-12.8 0A6 6 0 0 1 5 19L9 8z"/><path d="M19 40V29h10v11"/>'],
   ["restaurante", "Restaurante", '<path d="M11 7v11a5 5 0 0 0 10 0V7M16 7v34"/><path d="M34 27v14M34 27c-5-2-5-18 0-20z"/>'],
   ["hotel", "Hotel", '<path d="M5 39V13M5 33h38v6M43 33v-5a7 7 0 0 0-7-7H21v12"/><circle cx="13" cy="25" r="4"/>'],
-  ["servicios", "Peluquería", '<circle cx="13" cy="36" r="6"/><circle cx="35" cy="36" r="6"/><path d="M16.500 31 33 7M31.500 31 15 7"/>'],
   ["bar", "Bar", '<path d="M8 9h32L24 27 8 9zM24 27v14M15 41h18M14.500 16h19"/>'],
   ["otro", "Otro negocio", '<path d="M9 16h30l3 25H6l3-25z"/><path d="M16 21v-6a8 8 0 0 1 16 0v6"/>'],
 ];
