@@ -1772,7 +1772,7 @@ module.exports = function montarRestaurante(app, deps) {
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
       <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}${datos.rutaSalida ? salida.CODIGO_QR : ""}${conPasillos ? "\n" + plano.CODIGO : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
-      ${datos.asistente ? `${asistente.MENU.caja}<script>${asistente.MENU.codigo}(${jsonScript(datos.asistente)});</script>` : ""}
+      ${datos.asistente ? `${asistente.MENU.caja}<script>${asistente.MENU.codigo}(${jsonScript(datos.asistente)}, ${datos.abierto ? "true" : "false"});</script>` : ""}
     `);
   }
 

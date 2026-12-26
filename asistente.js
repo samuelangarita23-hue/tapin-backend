@@ -144,13 +144,14 @@ function montar(app, d) {
         </form>
         <p class="as-pie">No escribas claves ni datos de tarjetas. <a href="/privacidad#asistente" target="_blank" rel="noopener">Privacidad</a></p>
       </div>
-      <script>(${clienteAsistente.toString()})(${jsonScript({ base: rutaDe(a.slug), inicio, dias: DIAS_DATOS })});</script>`));
+      <script>(${clienteAsistente.toString()})(${jsonScript({ base: rutaDe(a.slug), inicio, dias: DIAS_DATOS, dentro, pedir: dentro && req.query.pedir === "1" })});</script>`));
   });
 
   app.post("/asistente/:slug/mensaje", plano, limite(400, 10), (req, res) => {
     const a = abrir(req.params.slug);
     if (!a) return cerrado(res);
     const b = req.body || {}, original = texto(b.texto, 500);
+    a.ctx.pideEnMenu = a.rest.activo && (b.pedir === true || a.rest.general === "pedir");
     const r = motor.responder(a.ctx, original, b.estado);
     if (r.noSupo && original.length > 2) anotarSinRespuesta(a, original);
     res.json({ texto: r.texto, opciones: r.opciones || [], estado: r.estado || {}, confirmar: r.confirmar || "", enlace: r.enlace || null });
@@ -430,7 +431,9 @@ function clienteAsistente(D) {
     m.textContent = texto;
     if (enlace && /^\/(?!\/)/.test(enlace.url)) {
       const a = document.createElement("a");
-      a.href = enlace.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = enlace.texto;
+      a.href = enlace.url; a.target = "_blank";
+      // Abierto desde el menú: volver es cerrar el chat, sin perder el pedido.
+      if (enlace.menu && D.dentro && parent !== window) a.onclick = (ev) => { ev.preventDefault(); parent.document.getElementById("caja-asistente").close(); }; a.rel = "noopener"; a.textContent = enlace.texto;
       m.append(a);
     }
     chat.append(m); abajo();
@@ -468,7 +471,7 @@ function clienteAsistente(D) {
     const mio = burbuja(t, "yo"), espera = burbuja("Escribiendo…", "espera");
     campo.value = "";
     try {
-      const j = await pedir("/mensaje", { texto: t, estado });
+      const j = await pedir("/mensaje", { texto: t, estado, pedir: D.pedir });
       estado = j.estado || {};
       if (j.confirmar) intento = intento || nuevoIntento();
       espera.remove();
@@ -512,7 +515,7 @@ const MENU = {
       @media(max-width:520px){.m-as-caja{width:100vw;height:100dvh;border-radius:0;margin:0;}}`,
   boton: `<button type="button" class="m-ayuda m-asistente" id="abrir-asistente"><span aria-hidden="true">💬</span> Preguntar o reservar</button>`,
   caja: `<dialog class="m-as-caja" id="caja-asistente" aria-label="Asistente"><button type="button" class="m-as-cerrar" aria-label="Cerrar asistente">×</button></dialog>`,
-  codigo: `(function(u){var d=document.getElementById("caja-asistente"),b=document.getElementById("abrir-asistente");if(!d||!b)return;b.onclick=function(){if(!d.showModal){location.href=u;return;}if(!d.querySelector("iframe")){var f=document.createElement("iframe");f.title="Asistente";f.src=u+"?dentro=1";d.append(f);}d.showModal();};d.querySelector(".m-as-cerrar").onclick=function(){d.close();};})`,
+  codigo: `(function(u,p){var d=document.getElementById("caja-asistente"),b=document.getElementById("abrir-asistente");if(!d||!b)return;b.onclick=function(){if(!d.showModal){location.href=u;return;}if(!d.querySelector("iframe")){var f=document.createElement("iframe");f.title="Asistente";f.src=u+"?dentro=1"+(p?"&pedir=1":"");d.append(f);}d.showModal();};d.querySelector(".m-as-cerrar").onclick=function(){d.close();};})`,
 };
 
 module.exports = { montar, almacen, MENU };

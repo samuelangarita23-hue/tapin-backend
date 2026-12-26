@@ -123,3 +123,22 @@ test("la hora se lee bien", () => {
   assert.match(m.resumenReserva(ctx, r), /a la 1 p\.\sm\. A nombre/);
   assert.match(m.resumenReserva(ctx, { ...r, hora: "20:00" }), /a las 8 p\.\sm\. A nombre/);
 });
+test("cambios en un producto: \"sin\" no se ignora y se recuerda de qué se hablaba", () => {
+  const c = { ...base(), pideEnMenu: true, enlaceMenu: "/menu/X" };
+  let x = di("Limonada de coco sin coco", {}, c);
+  assert.match(x.texto, /Limonada de coco: \$11\.000\.\nPara pedirla “sin coco”, toca \+ en el menú y escríbelo en la nota\. El equipo te confirma/);
+  x = di("La quiero pedir sin coco encima", x.estado, c); assert.match(x.texto, /“sin coco encima”/);
+  x = di("no quiero coco", x.estado, c); assert.match(x.texto, /“sin coco”/);
+  x = di("¿cuánto vale?", x.estado, c); assert.match(x.texto, /Limonada de coco\. Vale \$11\.000/);
+  x = di("la quiero", x.estado, c); assert.match(x.texto, /Para pedirla, toca \+/);
+  assert.match(di("hamburguesa sin queso", {}, c).texto, /Hamburguesa clásica[\s\S]*“sin queso”/);
+  assert.match(di("hamburguesa sin queso", {}, { ...c, pideEnMenu: false }).texto, /placa de tu mesa/);
+  assert.match(di("ajiaco sin pollo", {}, c).texto, /está agotado/);
+});
+test("no finge saber lo que el menú no dice", () => {
+  for (const [t, e] of [["¿la hamburguesa tiene azúcar?", /Lo de “azúcar” no lo sé/], ["¿cuánto se demora la hamburguesa?", /“demora” no lo sé/], ["algo vegetariano", /no te lo puedo asegurar/], ["algo sin azúcar", /no te lo puedo asegurar/]]) { const x = di(t); assert.match(x.texto, e, t); assert.equal(x.noSupo, true); }
+  assert.doesNotMatch(di("¿la hamburguesa trae queso?").texto, /no lo sé/);
+  assert.match(di("qué trae la hamburguesa").texto, /Carne, queso y papas/);
+  assert.match(di("quiero la cuenta", {}, { ...base(), pideEnMenu: true }).texto, /Pedir la cuenta/);
+  assert.match(di("algo de tomar").texto, /Limonada natural/);
+});
