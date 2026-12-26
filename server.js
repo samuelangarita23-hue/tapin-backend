@@ -7128,7 +7128,7 @@ app.get("/descubre", (req, res) => {
           const hayCliente = ${cliente ? "true" : "false"};
           const mapa = L.map('mapa').setView([${centroLat}, ${centroLng}], 12);
           L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '&copy; OpenStreetMap'
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
           }).addTo(mapa);
 
           let capaCalor = null;
@@ -8564,7 +8564,7 @@ app.get("/cuenta", (req, res) => {
             const centro = favoritosMapa[0];
             const mm = L.map('mini-mapa', { zoomControl: false, dragging: true, scrollWheelZoom: false })
               .setView([centro.lat, centro.lng], 12);
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '' }).addTo(mm);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(mm);
             favoritosMapa.forEach((p) => L.marker([p.lat, p.lng]).addTo(mm).bindPopup(document.createTextNode(String(p.nombre))));
           }
         </script>
@@ -8782,8 +8782,15 @@ app.get("/", (req, res) => {
           .portada .com .nota{display:inline-block;margin:4px 16px 0 56px;background:#ffe08a;border-radius:6px;padding:1px 9px;font-size:1rem;}
           .com-b{margin:14px 16px 16px;padding:13px;text-align:center;border-radius:12px;background:#0d432b;color:#fff;font-weight:700;}
           @media(prefers-reduced-motion:no-preference){.com{animation:llega .7s cubic-bezier(.2,.8,.2,1) .5s both;}@keyframes llega{from{opacity:0;transform:translate(-60px,20px);}}}
-          @media(max-width:960px){.heroe{grid-template-columns:minmax(0,1fr);gap:36px;}.escena{width:100%;max-width:460px;margin:0 auto;}}
-          body #tapin-theme-toggle{position:absolute;top:84px;bottom:auto;right:16px;}@media(max-width:760px){body #tapin-theme-toggle{display:none;}}@media(max-width:520px){.escena{min-height:470px;}.cel{width:232px;}.com{width:236px;}.rubros .rubro:last-child{grid-column:1/-1;}}
+          @media(max-width:960px){.heroe{grid-template-columns:minmax(0,1fr);gap:36px;}.escena{width:100%;max-width:560px;margin:0 auto;}}
+          body #tapin-theme-toggle{position:absolute;top:84px;bottom:auto;right:16px;}@media(max-width:760px){body #tapin-theme-toggle{display:none;}}.escena .paso{display:none;}
+          @media(max-width:620px){
+            .escena{min-height:0;display:flex;flex-direction:column;align-items:center;max-width:340px;}
+            .cel,.com{position:static;width:100%;} .cel{border-width:7px;border-radius:30px;} .cel-p:nth-of-type(4){display:none;}
+            .portada .escena .paso{display:block;font-weight:700;font-size:1.05rem;margin:0 0 10px;} .portada .escena .com{margin-top:0;} .portada .escena .cel{margin-bottom:26px;}
+            .com{animation:none!important;}
+          }
+          @media(max-width:520px){.rubros .rubro:last-child{grid-column:1/-1;}}
           .rubros-t{font-weight:700;font-size:1.1rem;margin:54px 0 16px!important;}
           .rubros{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;}
           .rubro{display:flex;flex-direction:column;align-items:center;gap:12px;padding:24px 10px 18px;border-radius:20px;background:#fbf6e9;text-decoration:none;line-height:1.3;}
@@ -8894,12 +8901,12 @@ app.get("/", (req, res) => {
               <p class="sin">Sin tarjeta de crédito para empezar. Después, $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, IVA incluido.</p>
              </div>
              <div class="escena" role="img" aria-label="Un cliente pide desde su celular en la Mesa 4 y el pedido aparece en la cocina">
-              <div class="cel" aria-hidden="true"><div class="cel-c"><small>Mesa 4</small><b>Café La Plaza</b></div>
+              <p class="paso" aria-hidden="true">Tu cliente pide desde la mesa</p><div class="cel" aria-hidden="true"><div class="cel-c"><small>Mesa 4</small><b>Café La Plaza</b></div>
                 <div class="cel-p"><span><b>Hamburguesa clásica</b>$24.000<em>Sin cebolla</em></span><i>2</i></div>
                 <div class="cel-p"><span><b>Limonada de coco</b>$11.000</span><i>2</i></div>
                 <div class="cel-p"><span><b>Torta de tres leches</b>$12.000</span><i class="mas">+</i></div>
                 <div class="cel-b"><span>Pedir</span><span>$70.000</span></div></div>
-              <div class="com" aria-hidden="true"><div class="com-t"><i></i></div><div class="com-c"><span><b>Mesa 4</b>#15, Camila</span><strong>0:04</strong></div>
+              <p class="paso" aria-hidden="true">Y a ti te llega así</p><div class="com" aria-hidden="true"><div class="com-t"><i></i></div><div class="com-c"><span><b>Mesa 4</b>#15, Camila</span><strong>0:04</strong></div>
                 <p><i>2</i>Hamburguesa clásica</p><p class="nota">Sin cebolla</p><p><i>2</i>Limonada de coco</p><div class="com-b">Empezar a preparar</div></div>
              </div></div>
               <p class="rubros-t">¿Qué negocio tienes? Toca el tuyo y haz un pedido de prueba.</p>
