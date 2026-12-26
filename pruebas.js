@@ -55,8 +55,9 @@ const PERMITIDAS = [
   /^\/conectar-facturacion$/,
   // Puntos de fidelización: página pública "Mis puntos" de cada negocio.
   /^\/puntos\/[a-z0-9]+$/,
+  /^\/@[a-z0-9._-]+$/, // enlace propio de cada negocio
   // Asistente: el chat del cliente y la página de su reserva.
-  /^\/asistente\/[a-z0-9]+(\/(mensaje|enviar|reserva\/[a-f0-9]+(\/cancelar)?))?$/,
+  /^\/asistente\/[a-z0-9]+(\/(mensaje|enviar|reserva\/[a-f0-9]+(\/(cancelar|olvidarme))?))?$/,
   // Inventario compartido con el programa de caja del negocio (pide su clave).
   /^\/conectar-inventario$/,
   /^\/api\/inventario\/v1\/(existencias|ventas|devoluciones)$/,
@@ -186,6 +187,11 @@ function crearAsistenteEjemplo(dir) {
   fs.writeFileSync(archivo, JSON.stringify({ slug: SLUG, config: { activa: true, direccion: "Calle 5 # 6-10, Chía (dirección de ejemplo)", horario, preguntas, reservas: { activa: true, auto: false, maxPersonas: 12, diasMax: 60, horasAntes: 1 } }, reservas: [], mensajes: [], sinRespuesta: [] }));
 }
 
+function crearEnlaceEjemplo(dir) {
+  const archivo = path.join(dir, "enlaces.json");
+  if (!fs.existsSync(archivo)) fs.writeFileSync(archivo, JSON.stringify({ [SLUG]: { nombres: ["cafe-de-pruebas"], whatsapp: "", frase: "Café y parrilla en Chía (ejemplo)" } }));
+}
+
 function iguales(a, b) {
   const h = (v) => crypto.createHash("sha256").update(String(v || "")).digest();
   return crypto.timingSafeEqual(h(a), h(b));
@@ -230,6 +236,7 @@ module.exports = function prepararPruebas(app) {
   crearDatos(process.env.DATA_DIR);
   crearInventarioEjemplo(process.env.DATA_DIR);
   crearAsistenteEjemplo(process.env.DATA_DIR);
+  crearEnlaceEjemplo(process.env.DATA_DIR);
 
   const panel = () => `/mi-panel/${SLUG}/restaurante?key=${derivar("dueno")}`;
   const panelTienda = () => `/mi-panel/${TIENDA}/restaurante?key=${derivar("tienda-dueno")}#inventario`;
