@@ -92,6 +92,9 @@ function decirHorario(horario) { // junta los días seguidos con el mismo horari
   }).join("\n");
 }
 
+// [["Lunes", "cerrado"], ["Martes a domingo", "11 a. m. a 9 p. m."]]
+const horarioPorDias = (h) => decirHorario(h).split("\n").map((l) => { const i = l.indexOf(": "); return [l.slice(0, i), l.slice(i + 2).replace(/^de /, "")]; });
+const diaDeHoy = (h, ahora) => decirDia(diaAbierto(h, diaSemana(ahora.fecha)));
 // "mañana" (el día) no es "en la mañana" (la parte del día).
 const sinParteDelDia = (t) => t.replace(/\b(?:de|en|por) la (?:manana|tarde|noche|madrugada)\b/g, " ");
 function leerFecha(t, hoy) {
@@ -495,4 +498,4 @@ function llenar(ctx, r, original, t, falta) {
   return { cambio };
 }
 
-module.exports = { responder, problemaReserva, resumenReserva, reglas, celularValido, limpiarEstado, normalizar, claves, ahoraLocal, sumarDias, aUtc, fechaValida, horaValida, decirHora, decirFecha, decirHorario, hayHorario, INICIO, DIAS };
+module.exports = { responder, problemaReserva, resumenReserva, reglas, celularValido, limpiarEstado, normalizar, claves, ahoraLocal, sumarDias, aUtc, fechaValida, horaValida, decirHora, decirFecha, decirHorario, hayHorario, estaAbierto, horarioPorDias, diaDeHoy, INICIO, DIAS };
