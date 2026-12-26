@@ -436,6 +436,22 @@ const NEGOCIOS_PORTADA = [
   ["otro", "Otro negocio", '<path d="M9 16h30l3 25H6l3-25z"/><path d="M16 21v-6a8 8 0 0 1 16 0v6"/>'],
 ];
 
+const BANNER_COOKIES = `
+  <div id="tapin-cookies" style="position:fixed;left:12px;right:12px;bottom:12px;z-index:100000;max-width:720px;margin:0 auto;background:#0d432b;color:#fff;border-radius:14px;padding:14px 16px;box-shadow:0 12px 30px rgba(0,0,0,.35);font-family:'Inter',-apple-system,Arial,sans-serif;display:none;">
+    <div style="font-size:.9rem;line-height:1.5;">Usamos cookies necesarias para que Tapin funcione (tu sesion y tus preferencias). Puedes aceptar todas o solo las necesarias. <a href="/cookies" style="color:#8be0b0;">Mas informacion</a>.</div>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+      <button type="button" onclick="tapinCookies('todas')" style="flex:1;min-width:140px;background:#18b45c;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;">Aceptar todas</button>
+      <button type="button" onclick="tapinCookies('necesarias')" style="flex:1;min-width:140px;background:transparent;color:#fff;border:1px solid rgba(255,255,255,.5);border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;">Solo necesarias</button>
+    </div>
+  </div>
+  <script>
+    (function(){
+      function set(v){try{localStorage.setItem('tapin_cookies',v);document.cookie='tapin_cookies='+v+';path=/;max-age=31536000;samesite=lax';}catch(e){}}
+      window.tapinCookies=function(v){set(v);var b=document.getElementById('tapin-cookies');if(b)b.style.display='none';};
+      try{var ya=localStorage.getItem('tapin_cookies')||(document.cookie.match(/tapin_cookies=([^;]+)/)||[])[1];var el=document.getElementById('tapin-cookies');if(el&&!ya)el.style.display='block';}catch(e){}
+    })();
+  </script>
+`;
 const CONTROL_TEMA_GLOBAL = `
   <style>
     #tapin-theme-toggle{position:fixed;right:16px;bottom:16px;z-index:99999;width:48px;height:48px;border:1px solid rgba(255,255,255,.45);border-radius:50%;padding:0;background:#0d432b;color:#fff;font:700 21px/1 'Segoe UI Emoji','Segoe UI',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;display:flex;align-items:center;justify-content:center;}
@@ -561,7 +577,7 @@ app.use((req, res, next) => {
       else if (/^\/(mi-panel|mis-negocios)(\/|$)/.test(req.path) || /^\/editar\/[^/]+/.test(req.path)) pagina = "negocio";
       else if (/^\/(admin|stats|editar|codigos|auditoria|respaldo)(\/|$)/.test(req.path)) pagina = "admin";
       contenido = contenido.replace(/<body([^>]*)>/i, `<body$1 data-tapin-page="${pagina}">`);
-      contenido = contenido.replace(/<\/body>/i, `${CONTROL_TEMA_GLOBAL}</body>`);
+      contenido = contenido.replace(/<\/body>/i, `${CONTROL_TEMA_GLOBAL}${BANNER_COOKIES}</body>`);
     }
     return enviar(contenido);
   };
@@ -1289,6 +1305,16 @@ function firmaIntegridadWompi(referencia, montoCentavos, moneda) {
 // de reseñas entre visitas.
 const crypto = require("crypto");
 const CLIENTES_FILE = path.join(DATA_DIR, "clientes.json");
+const CONSENTIMIENTOS_FILE = path.join(DATA_DIR, "consentimientos.json");
+// Deja constancia de cuando alguien acepto los Terminos y la Privacidad (trazabilidad).
+function registrarConsentimiento(d) {
+  try {
+    const todos = leerJsonSeguro(CONSENTIMIENTOS_FILE, []);
+    todos.push({ fecha: new Date().toISOString(), terminos: true, privacidad: true, ...d });
+    if (todos.length > 20000) todos.splice(0, todos.length - 20000);
+    escribirJsonSeguro(CONSENTIMIENTOS_FILE, todos);
+  } catch (e) {}
+}
 const SESIONES_FILE = path.join(DATA_DIR, "sesiones-clientes.json");
 
 function leerClientes() {
@@ -6982,6 +7008,7 @@ app.get("/conoce", (req, res) => {
         <footer class="site-footer">
           <span>© ${new Date().getFullYear()} Tapin. Hecho en Colombia.</span>
           <span><a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a><a href="https://wa.me/573003489609" target="_blank">WhatsApp</a></span>
+          <span><a href="/terminos">Terminos</a> · <a href="/privacidad">Privacidad</a> · <a href="/cookies">Cookies</a> · <a href="/retracto">Retracto y reembolsos</a></span>
         </footer>
       </body>
     </html>
@@ -7937,7 +7964,7 @@ app.get("/cliente", (req, res) => {
             <div class="tab activo" id="tab-login" onclick="mostrar('login')">Iniciar sesión</div>
             <div class="tab" id="tab-registro" onclick="mostrar('registro')">Crear cuenta</div>
           </div>
-          ${error ? `<div class="error">${error === "credenciales" ? "Correo o contraseña incorrectos." : error === "existe" ? "Ya existe una cuenta con ese correo." : "Faltan datos."}</div>` : ""}
+          ${error ? `<div class="error">${error === "credenciales" ? "Correo o contraseña incorrectos." : error === "existe" ? "Ya existe una cuenta con ese correo." : error === "acepta" ? "Debes aceptar los Términos y la Política de Privacidad." : "Faltan datos."}</div>` : ""}
 
           <div class="panel activo" id="panel-login">
             <h2>Bienvenido de vuelta</h2>
@@ -7967,6 +7994,8 @@ app.get("/cliente", (req, res) => {
                 <input type="password" id="clave-registro" name="password" required minlength="8" placeholder="Contraseña (mínimo 8 caracteres)">
                 <button type="button" class="ver-clave" id="boton-clave-registro" onclick="alternarClave('clave-registro')">${ICONO_OJO_ABIERTO}</button>
               </div>
+              <label style="display:flex;gap:8px;align-items:flex-start;font-size:0.78rem;font-weight:400;margin:-2px 0 8px;text-align:left;"><input type="checkbox" name="acepto_terminos" value="si" required style="width:auto;margin:3px 0 0;"> <span>Acepto los <a href="/terminos" target="_blank" style="color:${MARCA.verdeOscuro};">Términos y Condiciones</a>.</span></label>
+              <label style="display:flex;gap:8px;align-items:flex-start;font-size:0.78rem;font-weight:400;margin:0 0 12px;text-align:left;"><input type="checkbox" name="acepto_privacidad" value="si" required style="width:auto;margin:3px 0 0;"> <span>Acepto la <a href="/privacidad" target="_blank" style="color:${MARCA.verdeOscuro};">Política de Privacidad</a>.</span></label>
               <button type="submit">Crear cuenta</button>
             </form>
           </div>
@@ -8004,6 +8033,11 @@ app.post("/cliente/registro", limitarIntentos(10, 15), (req, res) => {
 
   // La cuenta se crea cuando la persona confirma que el correo es suyo. La
   // respuesta es igual exista o no la cuenta, para no revelar quién está.
+  if (req.body.acepto_terminos !== "si" || req.body.acepto_privacidad !== "si") {
+    return res.redirect("/cliente?error=acepta#registro");
+  }
+  registrarConsentimiento({ email, origen: "registro-cliente", ip: req.ip });
+
   const existe = Object.values(leerClientes()).some((c) => c.email === email);
   const { salt, hash } = crearHashConSal(password);
   const link = pedirCorreoCliente(req, existe ? null : { tipo: "nueva", nombre, email, salt, hash }, email);
@@ -10347,7 +10381,7 @@ app.get("/robots.txt", (req, res) => {
 });
 
 app.get("/sitemap.xml", (req, res) => {
-  const paginas = ["/", "/como-funciona", "/privacidad", "/terminos"];
+  const paginas = ["/", "/como-funciona", "/privacidad", "/terminos", "/cookies", "/retracto"];
   const urls = paginas
     .map((p) => `<url><loc>https://tapincol.com${p}</loc></url>`)
     .join("\n  ");
@@ -10504,6 +10538,85 @@ app.get("/terminos", (req, res) => {
   `);
 });
 
+app.get("/cookies", (req, res) => {
+  res.send(`
+    <html lang="es">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Politica de Cookies — Tapin</title>
+        <style>
+          body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.crema};color:${MARCA.texto};margin:0;line-height:1.65;}
+          .topbar{background:${MARCA.verdeOscuro};padding:18px 32px;}
+          .contenido{max-width:720px;margin:0 auto;padding:48px 24px 80px;}
+          h1{font-size:1.6rem;color:${MARCA.verdeOscuro};}
+          h2{font-size:1.05rem;color:${MARCA.verdeOscuro};margin-top:32px;}
+          p,li{font-size:0.92rem;color:${MARCA.texto};}
+          .fecha{color:${MARCA.textoSuave};font-size:0.85rem;margin-bottom:32px;}
+          a{color:${MARCA.verde};}
+        </style>
+      </head>
+      <body>
+        <div class="topbar">${logoSvg("#FFFFFF", 28)}</div>
+        <div class="contenido">
+          <h1>Politica de Cookies</h1>
+          <div class="fecha">Ultima actualizacion: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}</div>
+          <p>Esta politica explica que son las cookies y cuales usa Tapin, en linea con la Ley 1581 de 2012 de proteccion de datos personales de Colombia.</p>
+          <h2>1. ¿Que son las cookies?</h2>
+          <p>Son pequenos archivos que una pagina guarda en tu dispositivo para que funcione o para recordar tus preferencias.</p>
+          <h2>2. ¿Que cookies usa Tapin?</h2>
+          <ul>
+            <li><b>Necesarias (siempre activas):</b> mantienen tu sesion iniciada, protegen los formularios (seguridad), recuerdan si el tema es claro u oscuro y guardan tu eleccion sobre estas cookies. Sin ellas la pagina no funciona.</li>
+            <li><b>Analiticas o de publicidad:</b> hoy Tapin no las usa ni comparte tus datos con terceros con fines publicitarios. Si en el futuro se agregan, se pediran por separado antes de activarlas.</li>
+          </ul>
+          <h2>3. ¿Como las controlas?</h2>
+          <p>Cuando entras, puedes elegir "Aceptar todas" o "Solo necesarias". Tambien puedes borrar o bloquear cookies desde la configuracion de tu navegador; si bloqueas las necesarias, algunas funciones dejaran de servir.</p>
+          <p style="margin-top:32px;"><a href="/privacidad">Ver Politica de Privacidad →</a> · <a href="/terminos">Ver Terminos y Condiciones →</a></p>
+        </div>
+      </body>
+    </html>
+  `);
+});
+
+app.get("/retracto", (req, res) => {
+  res.send(`
+    <html lang="es">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Retracto y reembolsos — Tapin</title>
+        <style>
+          body{font-family:'Inter','Segoe UI',-apple-system,Arial,sans-serif;background:${MARCA.crema};color:${MARCA.texto};margin:0;line-height:1.65;}
+          .topbar{background:${MARCA.verdeOscuro};padding:18px 32px;}
+          .contenido{max-width:720px;margin:0 auto;padding:48px 24px 80px;}
+          h1{font-size:1.6rem;color:${MARCA.verdeOscuro};}
+          h2{font-size:1.05rem;color:${MARCA.verdeOscuro};margin-top:32px;}
+          p,li{font-size:0.92rem;color:${MARCA.texto};}
+          .fecha{color:${MARCA.textoSuave};font-size:0.85rem;margin-bottom:32px;}
+          a{color:${MARCA.verde};}
+        </style>
+      </head>
+      <body>
+        <div class="topbar">${logoSvg("#FFFFFF", 28)}</div>
+        <div class="contenido">
+          <h1>Derecho de retracto y reembolsos</h1>
+          <div class="fecha">Ultima actualizacion: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}</div>
+          <p>Esta politica se rige por el Estatuto del Consumidor de Colombia (Ley 1480 de 2011).</p>
+          <h2>1. Derecho de retracto</h2>
+          <p>En las compras hechas a distancia (por internet), tienes derecho a retractarte dentro de los <b>cinco (5) dias habiles</b> siguientes a recibir el producto o a contratar el servicio, sin necesidad de justificarlo, segun el articulo 47 de la Ley 1480 de 2011.</p>
+          <h2>2. ¿Como pides el retracto o un reembolso?</h2>
+          <p>Escribenos por WhatsApp al <a href="https://wa.me/573003489609">+57 300 348 9609</a> o al correo <a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a> con el nombre del negocio y el correo con el que te registraste.</p>
+          <h2>3. Devolucion del dinero</h2>
+          <p>Cuando aplique el retracto, se devuelve el dinero pagado a mas tardar dentro de los <b>treinta (30) dias calendario</b> siguientes. Si recibiste la tarjeta fisica, debes devolverla en buen estado; el costo de ese envio corre por tu cuenta, como permite la ley.</p>
+          <h2>4. Pagos a los negocios</h2>
+          <p>Los pagos que un cliente hace dentro del sistema de un negocio (su menu o catalogo) van directo a ese negocio. Las devoluciones de esas compras las maneja cada negocio segun su propia politica; Tapin solo las registra.</p>
+          <p style="margin-top:32px;"><a href="/terminos">Ver Terminos y Condiciones →</a> · <a href="/privacidad">Ver Politica de Privacidad →</a></p>
+        </div>
+      </body>
+    </html>
+  `);
+});
+
 // ---------- Monitoreo básico de errores ----------
 // Antes, un error en cualquier ruta simplemente aparecía en la consola de
 // Render y se perdía ahí — nadie se enteraba hasta que un negocio se quejara.
@@ -10619,6 +10732,8 @@ function formularioRegistro(error, v = {}) {
       <label for="r-ciudad">Ciudad</label>
       <input id="r-ciudad" name="ciudad" required maxlength="60" value="${e(v.ciudad || "")}">
       <div class="trampa" aria-hidden="true"><label>No llenar<input name="sitio" tabindex="-1" autocomplete="off"></label></div>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:.85rem;font-weight:400;margin:4px 0;"><input type="checkbox" name="acepto_terminos" value="si" required style="width:auto;margin-top:3px;"> <span>He leido y acepto los <a href="/terminos" target="_blank">Terminos y Condiciones</a>.</span></label>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:.85rem;font-weight:400;margin:4px 0 10px;"><input type="checkbox" name="acepto_privacidad" value="si" required style="width:auto;margin-top:3px;"> <span>He leido y acepto la <a href="/privacidad" target="_blank">Politica de Privacidad</a> y autorizo el tratamiento de mis datos.</span></label>
       <button type="submit">Empezar mis 30 días gratis</button>
       <p class="nota" style="margin-top:14px;">Te llega un correo para confirmar. No pedimos tarjeta para empezar. Después de los 30 días cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, IVA incluido, sin permanencia. Al registrarte aceptas los <a href="/terminos" target="_blank" rel="noopener">términos</a> y la <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
     </form>
@@ -10667,6 +10782,11 @@ app.post("/registro", limitarIntentos(5, 60), async (req, res) => {
   if (v.telefono.replace(/\D/g, "").length < 7) {
     return res.status(400).send(formularioRegistro("Escribe un número de celular válido.", v));
   }
+
+  if (req.body.acepto_terminos !== "si" || req.body.acepto_privacidad !== "si") {
+    return res.status(400).send(formularioRegistro("Para continuar, acepta los Términos y la Política de Privacidad.", v));
+  }
+  registrarConsentimiento({ email: v.email, origen: "registro-negocio", ip: req.ip });
 
   const pendientes = leerRegistrosPendientes();
   // Máximo 3 correos de confirmación al día para el mismo correo.
