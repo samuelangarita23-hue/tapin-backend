@@ -120,6 +120,7 @@ function montar(app, d) {
       l(req, res, () => { res.send = enviar; next(); });
     };
   };
+  // Límites altos a propósito: todo un local suele compartir la misma conexión.
   const cerrado = (res) => res.status(404).json({ error: "El asistente de este negocio no está disponible." });
 
   // ==================== CLIENTE ====================
@@ -146,7 +147,7 @@ function montar(app, d) {
       <script>(${clienteAsistente.toString()})(${jsonScript({ base: rutaDe(a.slug), inicio, dias: DIAS_DATOS })});</script>`));
   });
 
-  app.post("/asistente/:slug/mensaje", plano, limite(80, 10), (req, res) => {
+  app.post("/asistente/:slug/mensaje", plano, limite(400, 10), (req, res) => {
     const a = abrir(req.params.slug);
     if (!a) return cerrado(res);
     const b = req.body || {}, original = texto(b.texto, 500);
@@ -163,7 +164,7 @@ function montar(app, d) {
     alm.guardar(a.slug, a.datos);
   }
 
-  app.post("/asistente/:slug/enviar", plano, limite(12, 15), (req, res) => {
+  app.post("/asistente/:slug/enviar", plano, limite(60, 15), (req, res) => {
     const a = abrir(req.params.slug);
     if (!a) return cerrado(res);
     const b = req.body || {}, { datos, ctx, slug, negocio } = a;
