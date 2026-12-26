@@ -7369,7 +7369,7 @@ app.get("/mis-negocios", (req, res) => {
           <a href="/" aria-label="Tapin inicio">${logoSvg("#FFFFFF", 30)}</a>
           <div style="position:relative;z-index:1;">
             <h2>Tu negocio, en un solo lugar.</h2>
-            <p>Restaurante, bar, tienda, hotel o peluquería. El dueño, el equipo y los clientes entran cada uno a lo suyo.</p>
+            <p>Restaurante, bar, tienda u hotel. El dueño, el equipo y los clientes entran cada uno a lo suyo.</p>
             <ul class="lista">
               <li><span>${ICONO.pedidos}</span>Pedidos y ventas en vivo</li>
               <li><span>${ICONO.menu}</span>Tus productos, precios e inventario</li>
@@ -8670,11 +8670,11 @@ app.get("/", (req, res) => {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Tapin — Pedidos desde el celular para cualquier negocio</title>
-        <meta name="description" content="Tapin ayuda a restaurantes, tiendas, hoteles, peluquerías y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
+        <meta name="description" content="Tapin ayuda a restaurantes, tiendas, hoteles y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
         <meta name="google-site-verification" content="H7LUjIzom1urhBIS-T8yWBsUl1T2-o6NBbVAiEZf-Nw" />
         <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d432b'/%3E%3Ctext x='32' y='46' text-anchor='middle' font-family='Arial,sans-serif' font-size='42' font-weight='700' fill='%23fbf6e9'%3ET%3C/text%3E%3C/svg%3E">
         <meta property="og:title" content="Tapin — Pedidos desde el celular para cualquier negocio">
-        <meta property="og:description" content="Tapin ayuda a restaurantes, tiendas, hoteles, peluquerías y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
+        <meta property="og:description" content="Tapin ayuda a restaurantes, tiendas, hoteles y otros negocios en Colombia a mostrar su menú o catálogo, recibir pedidos desde el celular y conseguir más reseñas en Google.">
         <meta property="og:type" content="website">
         <meta property="og:url" content="https://tapincol.com">
         <meta property="og:locale" content="es_CO">
@@ -10463,7 +10463,7 @@ app.get("/terminos", (req, res) => {
           <div class="fecha">Última actualización: 21 de diciembre de 2026</div>
 
           <h2>1. Qué es Tapin</h2>
-          <p>Tapin es un sistema para negocios en Colombia (restaurantes, cafeterías, tiendas, hoteles, peluquerías y otros). Permite mostrar el menú o catálogo, recibir pedidos desde el celular del cliente, ver los pedidos en vivo, cobrar con el sistema de pagos del propio negocio, llevar inventario, dar puntos a los clientes, conectarse con un programa de facturación electrónica e invitar a los clientes a dejar su reseña en Google. Tapin también vende tarjetas con chip NFC que llevan al cliente a la página de reseñas de Google del negocio.</p>
+          <p>Tapin es un sistema para negocios en Colombia (restaurantes, cafeterías, tiendas, hoteles y otros). Permite mostrar el menú o catálogo, recibir pedidos desde el celular del cliente, ver los pedidos en vivo, cobrar con el sistema de pagos del propio negocio, llevar inventario, dar puntos a los clientes, conectarse con un programa de facturación electrónica e invitar a los clientes a dejar su reseña en Google. Tapin también vende tarjetas con chip NFC que llevan al cliente a la página de reseñas de Google del negocio.</p>
 
           <h2>2. Plan mensual y prueba gratis</h2>
           <p>Los negocios nuevos pueden probar Tapin gratis durante 30 días, sin dar una tarjeta. Al terminar la prueba, el plan cuesta $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} COP al mes, sin permanencia mínima. Si el negocio no registra un medio de pago al terminar la prueba, su menú se pausa hasta que lo haga. El cobro mensual es automático en la tarjeta que registre el negocio y lo procesa Wompi. Si un cobro es rechazado, lo intentamos de nuevo y avisamos por correo; si sigue sin pagarse después de 7 días, el servicio se puede pausar.</p>
