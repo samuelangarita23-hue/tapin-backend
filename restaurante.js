@@ -2662,11 +2662,11 @@ module.exports = function montarRestaurante(app, deps) {
       [["nuevo"], "Nuevos", "Empezar a preparar"],
       [["preparando"], "Preparando", "Marcar listo"],
       [["listo"], "Listos", "Marcar entregado"],
-      [["entregado"], "Entregados por cobrar", null],
+      [["entregado"], "Por cobrar", null],
     ],
     mesero: [
       [["listo"], "Listos para llevar", "Marcar entregado"],
-      [["entregado"], "Entregados por cobrar", null],
+      [["entregado"], "Por cobrar", null],
       [["nuevo", "preparando"], "En la cocina", null, true],
     ],
   };
@@ -2691,18 +2691,74 @@ module.exports = function montarRestaurante(app, deps) {
     };
     res.send(pagina(`${rol === "mesero" ? "Meseros" : "Cocina"} — ${negocio.nombre}`, `
       .content{max-width:1500px;padding:20px 16px 60px;}
+      /* Tablero: una columna por paso; la cuenta va en el título, no repetida arriba. */
       .r-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start;}
       @media(max-width:1000px){.r-cols{grid-template-columns:repeat(2,minmax(0,1fr));}}
-      @media(max-width:600px){.r-cols{grid-template-columns:1fr;}}
-      .r-cols h2{font-size:1.1rem;margin:6px 0 10px;}
-      .r-num{font-size:1.35rem;font-weight:800;}
-      .r-item{font-size:1.15rem;font-weight:600;margin:6px 0;overflow-wrap:anywhere;}
+      .k-barra{display:flex;align-items:center;gap:8px 14px;background:${MARCA.verdeOscuro};color:#fff;padding:10px 72px 10px 16px;min-height:64px;}
+      .k-barra h1{font:700 1.25rem/1.15 'DM Sans',sans-serif;letter-spacing:0;margin:0;color:#fff;min-width:0;overflow-wrap:anywhere;}
+      .k-barra h1 small{display:block;font:500 .84rem/1.3 'DM Sans',sans-serif;color:#cfe3d8;}
+      .k-barra .k-hueco{flex:1;}
+      .k-barra:has(+.content #activar:not([hidden])) #sonido{display:none;} /* el aviso grande ya hace lo mismo */
+      html.tapin-dark body .k-pie .k-fuerte{background:#ffdc7a!important;border-color:#ffdc7a!important;color:#062e1e!important;}
+      .k-barra .r-btn{background:transparent;color:#fff;border-color:rgba(255,255,255,.4);white-space:nowrap;}
+      .k-titulo{display:flex;align-items:baseline;gap:8px;margin:0 0 10px;padding:0 0 8px;border-bottom:3px solid var(--k,#9fb3a6);font:700 1.1rem/1.2 'DM Sans',sans-serif!important;letter-spacing:0;}
+      .k-titulo b{font-size:1.5rem;font-variant-numeric:tabular-nums;}
+      .k-titulo em{margin-left:auto;font-style:normal;font-size:.84rem;color:${MARCA.rojo};}
+      html.tapin-dark .k-titulo em{color:#ffb4a9;}
+      .k-nuevo{--k:#f2b632;}.k-preparando{--k:${MARCA.verde};}.k-listo{--k:#6fdc8c;}
+      .k-vacio{border:2px dashed var(--r-borde);border-radius:14px;padding:22px 14px;text-align:center;color:var(--r-suave);}
+      /* La comanda: mesa y platos grandes; el dinero, abajo y tranquilo. */
+      .k-com{background:var(--r-caja);border-radius:14px;margin-bottom:12px;overflow:hidden;box-shadow:0 1px 0 var(--r-borde),0 0 0 1px var(--r-borde);}
+      .k-tiempo{height:6px;background:var(--r-tenue);}
+      .k-tiempo i{display:block;height:100%;width:0;background:${MARCA.verde};}
+      .k-pronto .k-tiempo i{background:#f2b632;}.r-tarde .k-tiempo i{background:${MARCA.rojo};width:100%!important;}
+      .k-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:12px 14px 10px;}
+      .k-cab b{display:block;font-size:1.5rem;line-height:1.1;overflow-wrap:anywhere;}
+      .k-cab small{color:var(--r-suave);font-size:.88rem;}
+      .k-com .r-tiempo,.k-aviso .r-tiempo{background:none;padding:0;border-radius:0;font-size:1.35rem;line-height:1.15;}
+      .k-com.r-tarde{border:0!important;box-shadow:0 0 0 2px ${MARCA.rojo};}
+      .k-com.r-tarde .r-tiempo{background:none;color:${MARCA.rojo};}
+      html.tapin-dark .k-com.r-tarde .r-tiempo{color:#ffb4a9;}
+      .k-platos{list-style:none;margin:0;padding:4px 14px 12px;border-top:1px solid var(--r-borde);}
+      .k-platos li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:2px 10px;padding-top:10px;font-size:1.2rem;font-weight:700;line-height:1.25;}
+      .k-platos .k-n{display:grid;place-items:center;height:30px;border-radius:8px;background:${MARCA.verdeOscuro};color:#fff;font-size:1.05rem;}
+      html.tapin-dark .k-platos .k-n{background:#ffdc7a;color:#062e1e;}
+      .k-platos .k-p{padding-top:3px;overflow-wrap:anywhere;}
+      .k-platos .k-nota{grid-column:2;justify-self:start;background:#ffe08a;color:#3d2c00;border-radius:6px;padding:3px 9px;font-size:1.05rem;}
+      .k-pie{border-top:1px solid var(--r-borde);padding:10px 14px 14px;}
+      .k-plata{display:flex;justify-content:space-between;gap:10px;font-size:.92rem;color:var(--r-suave);}
+      .k-plata b{color:var(--r-texto);}
+      .k-pie .r-acciones{margin-top:10px;}
+      .k-pie .r-btn{flex:1 1 auto;white-space:nowrap;padding:10px 12px;}
+      .k-pie .k-fuerte{flex:1 1 100%;min-height:54px;font-size:1.08rem;}
+      .k-pie .k-leve{border-color:transparent;background:var(--r-tenue);}
+      .k-pie .rojo.k-leve{background:none;}
+      .k-solo .k-cab b{font-size:1.2rem;}.k-solo .k-platos li{font-size:1rem;font-weight:600;}
+      .k-aviso{display:flex;align-items:center;gap:12px;background:#f2b632;color:#062e1e;border-radius:14px;padding:8px 8px 8px 16px;margin-bottom:10px;font-size:1.15rem;}
+      .k-aviso.ayuda{background:${MARCA.rojo};color:#fff;}
+      .k-aviso>b{flex:1;min-width:0;}
+      .k-aviso.r-tarde{border:0!important;}.k-aviso.r-tarde .r-tiempo{background:none;color:inherit;}
+      .k-tabs{display:none;}
+      /* Celular: una columna a la vez, con pestañas que muestran cuántos hay. */
+      @media(max-width:700px){
+        .k-barra{padding-left:14px;flex-wrap:wrap;}
+        .k-tabs{display:flex;gap:6px;position:sticky;top:0;z-index:5;background:var(--r-fondo);padding:8px 0;margin:0 0 6px;}
+        .k-tabs button{flex:1;min-width:0;min-height:58px;font:700 .8rem/1.15 'DM Sans',sans-serif;border:1px solid var(--r-borde);border-bottom:4px solid var(--k,#9fb3a6);border-radius:12px;background:var(--r-caja);color:var(--r-texto);padding:4px 2px;cursor:pointer;}
+        .k-tabs button b{display:block;font-size:1.35rem;}
+        .k-tabs button.tarde b{color:${MARCA.rojo};}
+        .k-tabs button[aria-pressed=true]{background:${MARCA.verdeOscuro};color:#fff;}
+        .k-tabs button[aria-pressed=true] b{color:#fff;}
+        .r-cols{grid-template-columns:1fr;}
+        .r-cols>section:not(.k-abierta){display:none;}
+        .r-cols .k-titulo{display:none;}
+        .content{padding-top:12px!important;}
+      }
       .r-nota{background:#fff3cd;color:#5c4400;border-radius:8px;padding:5px 9px;font-weight:700;overflow-wrap:anywhere;}
       .r-acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
       .r-aviso{border:2px solid ${MARCA.oro};}
       .r-devolver{border:3px solid ${MARCA.rojo};flex-wrap:wrap;}
       .r-devolver b{overflow-wrap:anywhere;}
-      .r-activar{display:block;width:100%;text-align:left;font:inherit;font-size:1.15rem;font-weight:800;cursor:pointer;border:0;border-radius:16px;padding:18px 20px;margin:0 0 14px;background:#f2b632;color:#062e1e;animation:r-latido 1.6s ease-in-out infinite;}
+      .r-activar{display:block;width:100%;text-align:left;font:inherit;font-size:1.02rem;font-weight:700;cursor:pointer;border:0;border-radius:14px;padding:13px 16px;margin:0 0 12px;background:#f2b632;color:#062e1e;animation:r-latido 1.6s ease-in-out infinite;}
       .r-activar small{display:block;font-size:.88rem;font-weight:600;margin-top:4px;}
       .r-activar[hidden]{display:none;}
       @keyframes r-latido{50%{box-shadow:0 0 0 7px rgba(242,182,50,.35);}}
@@ -2715,7 +2771,7 @@ module.exports = function montarRestaurante(app, deps) {
       @keyframes r-entra{50%{box-shadow:0 0 0 6px rgba(242,182,50,.6);}}
       @media(prefers-reduced-motion:reduce){.r-activar,.r-nueva{animation:none;}}
       .r-perfil{background:${MARCA.oroClaro};color:${MARCA.texto};border-radius:999px;padding:4px 12px;font-weight:800;font-size:.85rem;margin-left:8px;vertical-align:middle;}
-      ${rol === "mesero" ? `@media(min-width:601px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
+      ${rol === "mesero" ? `@media(min-width:701px){.r-cols{grid-template-columns:repeat(3,minmax(0,1fr));}}` : ""}
       .r-cifras{display:grid;grid-template-columns:repeat(${COLUMNAS[rol].length + 1},minmax(0,1fr));gap:10px;margin:0 0 14px;}
       .r-cifras:empty{display:none;}
       .r-cifra{background:var(--r-caja);border:1px solid var(--r-borde);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;}
@@ -2727,19 +2783,17 @@ module.exports = function montarRestaurante(app, deps) {
       .r-cifra.tarde span{color:#fff;}
       @media(max-width:700px){.r-cifras{grid-template-columns:repeat(${Math.ceil((COLUMNAS[rol].length + 1) / 2)},minmax(0,1fr));}.r-cifra b{font-size:1.5rem;}}
     `, `
-      <div class="topbar"><div>${logoSvg("#FFFFFF", 26)}</div></div>
-      <div class="content">
-        <div class="r-fila" style="flex-wrap:wrap;margin-bottom:14px;">
-          <h1 class="titulo-pagina">${escaparHtml(negocio.nombre)}<span class="r-perfil">${PERFILES[rol].nombre}</span></h1>
-          <span class="r-suave">${escaparHtml(quien.nombre)}</span>
+      <header class="k-barra">
+          <h1>${escaparHtml(negocio.nombre)}<small>${PERFILES[rol].nombre}${quien.id ? ` · ${escaparHtml(quien.nombre)}` : ""}</small></h1><span class="k-hueco"></span>
           <button type="button" class="r-btn claro" id="sonido">Activar sonido</button>
           ${rol === "cocina" && inventario.activo(req.params.slug) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(`${datos.base}/caja${datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""}`)}">Vender en la caja</a>` : ""}
           ${esTienda(leerRestaurante(req.params.slug)) ? `<a class="r-btn claro" style="text-decoration:none;" href="${escaparHtml(salida.rutaDe(req.params.slug) + (datos.clave ? `?k=${encodeURIComponent(datos.clave)}` : ""))}">Revisar salida</a>` : ""}
           ${quien.id ? `<a class="r-btn claro" href="/equipo/${escaparHtml(encodeURIComponent(req.params.slug))}">Salir</a>` : ""}
-        </div>
+      </header>
+      <div class="content">
         <div id="error" class="r-error" role="alert" hidden></div>
-        <button type="button" class="r-activar" id="activar">🔔 Toca aquí para activar los avisos con sonido<small>Así no se te pasa ningún pedido ni mesa que llame. La pantalla se queda encendida.</small></button>
-        <div class="r-cifras" id="cifras" role="group" aria-label="Resumen de pedidos"></div>
+        <button type="button" class="r-activar" id="activar">🔔 Toca aquí para que suene cuando llegue un pedido</button>
+        <div class="k-tabs" id="tabs" role="group" aria-label="Pasos de los pedidos"></div>
         <div id="avisos" aria-live="polite"></div>
         <div class="r-cols" id="columnas"></div>
       </div>
@@ -3174,7 +3228,7 @@ module.exports = function montarRestaurante(app, deps) {
       : semanasConDatos < 2 ? `Por ahora el ${NOMBRES_DIA[mejorDia.i]}. Con más semanas de pedidos será más preciso.`
         : `Tu día más fuerte es el ${NOMBRES_DIA[mejorDia.i]}${peorDia.i >= 0 && peorDia.i !== mejorDia.i ? `; el más flojo, el ${NOMBRES_DIA[peorDia.i]}` : ""}`;
     const momento = n.momentoPico && n.momentoPico.n >= 2
-      ? `El momento con más pedidos es el ${NOMBRES_DIA[n.momentoPico.dia]} a las ${n.momentoPico.hora}:00. Ten todo listo un rato antes.` : "";
+      ? `El momento con más pedidos es el ${NOMBRES_DIA[n.momentoPico.dia]} a las ${n.momentoPico.hora % 12 || 12} ${n.momentoPico.hora < 12 ? "a. m." : "p. m."} Ten todo listo un rato antes.` : "";
     const pasos = [
       [rest.productos.length > 0, "Sube tu menú", "#menu"],
       [rest.mesas.length > 0, "Crea tus mesas y sus QR", "#mesas"],
@@ -3235,17 +3289,12 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="r-caja">
           <p><b>Para empezar a recibir pedidos</b></p>
           ${pasos.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
-        </div>` : !extras.every((p) => p[0]) ? `
-        <div class="r-caja">
-          <p><b>Para sacarle más a Tapin</b> <span class="r-suave">(opcional)</span></p>
-          ${extras.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
         </div>` : ""}
         <div class="n-tarjetas">
-          <div class="r-caja n-tarjeta"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
+          <div class="r-caja n-tarjeta n-hoy"><span>Ventas de hoy</span><b>${pesos(n.hoy.ventas)}</b><small>${n.hoy.pedidos} ${n.hoy.pedidos === 1 ? "pedido" : "pedidos"}</small>${cambio(n.hoy.ventas, n.ayer.ventas, "vs. ayer")}</div>
           <div class="r-caja n-tarjeta"><span>Últimos 7 días</span><b>${pesos(n.ventas7)}</b><small>${n.pedidos7} ${n.pedidos7 === 1 ? "pedido" : "pedidos"}</small>${cambio(n.ventas7, n.ventasAnterior, "vs. semana anterior")}</div>
-          <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>últimos 30 días</small></div>
+          <div class="r-caja n-tarjeta"><span>Pedido promedio</span><b>${pesos(n.ticket)}</b><small>${n.propinas30 ? `y ${pesos(n.propinas30)} en propinas` : "últimos 30 días"}</small></div>
           <div class="r-caja n-tarjeta"><span>Últimos 30 días</span><b>${pesos(n.ventas30)}</b><small>${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"}${n.cancelados30 ? ` · ${n.cancelados30} cancelados` : ""}</small></div>
-          ${n.propinas30 || propinaActiva(rest) ? `<div class="r-caja n-tarjeta"><span>Propinas (30 días)</span><b>${pesos(n.propinas30)}</b><small>${n.conPropina30} de ${n.pedidos30} ${n.pedidos30 === 1 ? "pedido" : "pedidos"} · no suman a ventas</small></div>` : ""}
         </div>
         ${!n.total ? `<div class="r-caja n-vacio"><p><b>Todavía no tienes pedidos.</b></p><p class="r-suave">Cuando tus clientes pidan desde la mesa, aquí verás tus ventas, lo que más se vende y tus horas con más movimiento.</p></div>` : `
         <div class="r-caja">
@@ -3255,7 +3304,7 @@ module.exports = function montarRestaurante(app, deps) {
         <div class="n-dos">
           <div class="r-caja"><b>Lo más vendido</b><p class="r-suave n-nota">Últimos 30 días</p>
             ${n.productos.length ? lista(n.productos.map((p) => ({ nombre: p.nombre, n: p.cantidad, ventas: p.ventas })), (f) => `${f.n} · ${pesos(f.ventas)}`) : `<p class="r-suave">Sin ventas todavía.</p>`}</div>
-          <div class="r-caja"><b>Horas con más pedidos</b><p class="r-suave n-nota">${pico.c ? `Tu hora pico es a las ${pico.h}:00` : "Últimos 30 días"}</p>
+          <div class="r-caja"><b>Horas con más pedidos</b><p class="r-suave n-nota">${pico.c ? `Tu hora pico es a las ${pico.h % 12 || 12} ${pico.h < 12 ? "a. m." : "p. m."}` : "Últimos 30 días"}</p>
             <div class="n-horas" role="img" aria-label="Pedidos por hora">${barrasHoras}</div></div>
           <div class="r-caja"><b>Días más concurridos</b><p class="r-suave n-nota">${e(notaDias)}</p>
             <div class="n-horas n-semana" role="img" aria-label="Pedidos promedio por día de la semana">${barrasSemana}</div>
@@ -3271,12 +3320,18 @@ module.exports = function montarRestaurante(app, deps) {
             <div class="n-item"><div class="r-fila"><span>Cancelados en 30 días</span><b>${n.cancelados30}</b></div>
               <div class="n-pista"><i style="width:${n.pedidos30 + n.cancelados30 ? Math.round((n.cancelados30 / (n.pedidos30 + n.cancelados30)) * 100) : 0}%;background:${MARCA.rojo};"></i></div></div></div>
         </div>`}
+        ${listo && !extras.every((p) => p[0]) ? `<details class="r-caja"><summary><b>Para sacarle más a Tapin</b> <span class="r-suave">${extras.filter((p) => !p[0]).length} ideas</span></summary>
+          ${extras.map(([hecho, t, h]) => `<a class="n-paso${hecho ? " hecho" : ""}" href="${h}"><span aria-hidden="true">${hecho ? "✓" : "○"}</span>${t}</a>`).join("")}
+        </details>` : ""}
         <p class="r-suave">Las ventas son el valor de los pedidos no cancelados. Comprueba siempre los pagos en tu cuenta o en la caja.</p>
         </section>`;
 
     res.send(pagina(`Pedidos — ${req.negocio.nombre}`, `
       .n-tarjetas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
       .n-tarjetas .r-caja{margin:0;}
+      .n-tarjetas .n-hoy{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};color:#fff;}
+      .n-tarjetas .n-hoy :is(span,small){color:#cfe3d8;}.n-tarjetas .n-hoy .n-delta{color:#9be3b8;}.n-tarjetas .n-hoy .n-delta.baja{color:#ffcabf;}
+      @media(min-width:901px){.dashboard-main .n-tarjetas .n-hoy b{font-size:2.1rem;}}@media(max-width:900px){.dashboard-main .n-tarjetas :is(.n-hoy,.n-tarjeta:last-child){grid-column:1/-1;}.dashboard-main .n-tarjetas .n-hoy b{font-size:2rem;}}
       .n-tarjeta span{display:block;color:var(--r-suave);font-size:.84rem;font-weight:600;}
       .n-tarjeta b{display:block;font-size:1.7rem;line-height:1.2;margin:4px 0 2px;overflow-wrap:anywhere;}
       .n-tarjeta small{color:var(--r-suave);font-size:.84rem;}
@@ -3286,7 +3341,7 @@ module.exports = function montarRestaurante(app, deps) {
       .n-tarjetas+.r-caja,.n-tarjetas+.n-vacio{margin-top:12px;}
       .n-barras{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;height:170px;margin-top:14px;}
       .n-barra{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0;}
-      .n-barra i{display:block;width:100%;max-width:44px;border-radius:8px 8px 3px 3px;background:var(--r-tenue);border:1px solid var(--r-borde);}
+      .n-barra i{display:block;width:100%;max-width:64px;border-radius:8px 8px 3px 3px;background:#a9c9b5;}html.tapin-dark .n-barra i{background:#4f8a69;}
       .n-barra.hoy i{background:${MARCA.verdeOscuro};border-color:${MARCA.verdeOscuro};}
       html.tapin-dark .n-barra.hoy i{background:#ffdc7a;border-color:#ffdc7a;}
       .n-valor{font-size:.7rem;font-weight:700;color:var(--r-suave);white-space:nowrap;}
@@ -3304,8 +3359,8 @@ module.exports = function montarRestaurante(app, deps) {
       .n-semana{gap:8px;}
       .n-momento{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--r-tenue);font-size:.86rem;font-weight:600;}
       .n-hora{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0;}
-      .n-hora i{display:block;width:100%;border-radius:4px 4px 1px 1px;background:var(--r-tenue);border:1px solid var(--r-borde);}
-      .n-hora.pico i{background:${MARCA.oro};border-color:${MARCA.oro};}
+      .n-hora i{display:block;width:100%;border-radius:4px 4px 1px 1px;background:#a9c9b5;}html.tapin-dark .n-hora i{background:#4f8a69;}
+      .n-hora.pico i,html.tapin-dark .n-hora.pico i{background:#f2b632;}
       .n-hora span{font-size:.66rem;color:var(--r-suave);height:14px;margin-top:3px;}
       .n-alerta{display:flex;align-items:center;justify-content:space-between;gap:12px;text-decoration:none;color:var(--r-texto);border:2px solid ${MARCA.oro};}
       .n-alerta small{display:block;color:var(--r-suave);font-size:.84rem;}
@@ -3353,7 +3408,7 @@ module.exports = function montarRestaurante(app, deps) {
       .dashboard-main .p-seccion:not(#en-vivo):not(#resumen),.dashboard-main .content>.r-error,.dashboard-main .content>form.r-caja{max-width:760px;}
       /* Tablero: en pantallas anchas las ventas se ven como un panel de cifras completo. */
       @media(min-width:1000px){
-        .dashboard-main .n-tarjetas{grid-template-columns:repeat(4,minmax(0,1fr));}
+        .dashboard-main .n-tarjetas{grid-template-columns:1.5fr repeat(3,minmax(0,1fr));}
         .dashboard-main .n-dos{grid-template-columns:repeat(3,minmax(0,1fr));}
         .dashboard-main .n-tarjeta b{font-size:1.45rem;}
       }
@@ -3430,7 +3485,7 @@ module.exports = function montarRestaurante(app, deps) {
       @media(max-width:560px){.imp-fila{grid-template-columns:1fr;}}
       /* Mesas en vivo */
       .v-cabeza{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px;}
-      .v-cabeza h2{margin:0;}
+      .v-cabeza h2{margin:0;}.v-cabeza .v-oculto{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
       .v-cabeza #v-act{flex:1;min-width:140px;font-size:.88rem;}
       .v-cabeza .r-btn{min-height:40px;padding:8px 14px;font-size:.88rem;}
       .v-cifras{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px;}
@@ -3505,8 +3560,7 @@ module.exports = function montarRestaurante(app, deps) {
       <div class="topbar"><div>${logoSvg("#FFFFFF", 28)}</div>
         <a class="back" href="/mi-panel/${s}?key=${e(encodeURIComponent(req.claveDueno))}&amp;ver=resenas">&larr; Reseñas</a></div>`}
       <div class="content">
-        <div class="eyebrow">Pedidos · ${e(req.negocio.nombre)}</div>
-        <h1 class="titulo-pagina">Tu restaurante hoy</h1>
+        <h1 class="titulo-pagina">${e(req.negocio.nombre)} hoy</h1>
         <p class="subtitulo">Mira tus mesas en vivo, lo que piden y lo que falta cobrar.</p>
         ${req.query.error === "vacio" ? `<div class="r-error" role="alert">Antes de abrir el menú, agrega al menos un producto y una mesa.</div>` : ""}
         ${(() => {
@@ -3558,7 +3612,7 @@ module.exports = function montarRestaurante(app, deps) {
           </div>
         </section>
         <section class="p-seccion" id="en-vivo" data-seccion>
-          <div class="v-cabeza"><h2>Mesas en vivo</h2>
+          <div class="v-cabeza"><h2 class="v-oculto">Mesas en vivo</h2>
             <span id="v-act" class="r-suave" aria-live="polite">Cargando…</span>
             <button type="button" class="r-btn claro" id="v-sonido">Avisarme con sonido</button></div>
           <div id="v-red" class="r-error" role="alert" hidden>Sin conexión. Lo que ves puede no estar al día.</div>
@@ -6193,6 +6247,7 @@ function clienteCocina(D) {
   // [estados, título, botón para avanzar, solo para ver]
   const columnas = D.columnas;
   const esCocina = D.rol === "cocina";
+  let abierta = 0; // en el celular se ve una columna a la vez
   let vistos = null; // null = primera carga, para no sonar por lo que ya estaba
   let audio = null;
   let ultimo = "";
@@ -6216,7 +6271,7 @@ function clienteCocina(D) {
   // Cronómetro en vivo: 4:07 o 1:02:15.
   const hace = (iso) => {
     const s = segundos(iso), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    return "⏱ " + (h ? h + ":" + dos(m) : m) + ":" + dos(s % 60);
+    return (h ? h + ":" + dos(m) : m) + ":" + dos(s % 60);
   };
   const haceMin = (iso) => {
     const m = minutos(iso);
@@ -6290,50 +6345,61 @@ function clienteCocina(D) {
     return caja;
   }
   function tarjeta(o, textoAvanzar, soloVer) {
-    const caja = crear("div", "r-caja");
-    const fila = crear("div", "r-fila");
-    const desde = desdeCuando(o);
+    const caja = crear("article", "r-caja k-com" + (soloVer ? " k-solo" : ""));
+    caja.style.padding = "0";
+    const desde = desdeCuando(o), cab = crear("div", "k-cab"), quien = crear("div");
     const tiempo = crear("span", "r-tiempo", hace(desde));
     tiempo.dataset.desde = desde;
     tiempo.title = "Tiempo en este paso";
     if (!soloVer) tiempo.dataset.estado = o.estado;
-    fila.append(crear("span", "r-num", "#" + o.numero), crear("b", "", o.mesa + (o.mesaElegida ? " (elegida por el cliente)" : "")), tiempo);
+    quien.append(crear("b", "", o.mesa), crear("small", "", "#" + o.numero + ", " + o.nombre + (o.mesaElegida ? " (mesa elegida por el cliente)" : "") + (o.entrega === "mesa" ? "" : ", recoge en la barra")));
+    cab.append(quien, tiempo);
+    if (!soloVer && LIMITE[o.estado]) { // cuánto del tiempo máximo de este paso ya se usó
+      const barra = crear("div", "k-tiempo"), i = crear("i");
+      i.dataset.barra = desde; i.dataset.limite = LIMITE[o.estado];
+      barra.append(i); caja.append(barra);
+    }
     if (!soloVer && esTarde(o.estado, desde)) caja.classList.add("r-tarde");
     if (recien.has(o.id + o.estado)) caja.classList.add("r-nueva");
-    const hora = new Date(o.creadaEl).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
-    caja.append(fila, crear("div", "r-suave", o.nombre + " · " + hora + " · " + (o.entrega === "mesa" ? "Llevar a la mesa" : "Recoge en la barra")));
+    caja.append(cab);
     // Si ya pasó de "nuevo", también cuánto lleva el cliente esperando desde que pidió.
     if (o.estado !== "nuevo") {
-      const total = crear("div", "r-total", "Pidió hace " + haceMin(o.creadaEl));
+      const total = crear("small", "", "Pidió hace " + haceMin(o.creadaEl));
       total.dataset.total = o.creadaEl;
-      caja.append(total);
+      quien.append(crear("br"), total);
     }
+    const platos = crear("ul", "k-platos");
     for (const i of o.items) {
-      caja.append(crear("div", "r-item", i.cantidad + " × " + i.nombre));
-      if (i.nota) caja.append(crear("div", "r-nota", i.nota));
+      const li = crear("li");
+      li.append(crear("span", "k-n", String(i.cantidad)), crear("span", "k-p", i.nombre));
+      if (i.nota) li.append(crear("span", "k-nota", i.nota));
+      platos.append(li);
     }
-    caja.append(crear("b", "", pesos(o.total) + (o.propina ? " (incluye propina " + pesos(o.propina) + ")" : "") + " · " + (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
+    caja.append(platos);
+    const afuera = caja, pie = crear("div", "k-pie"), plata = crear("div", "k-plata");
+    plata.append(crear("span", "", (o.pagado ? (o.pagoTx ? "Pagado en línea" : o.pagoCuenta ? "Pagado (cuenta por partes)" : "Pagado")
       : o.pagoAnulado ? "SIN PAGAR: el pago se anuló"
         : o.pagoEstado === "iniciado" ? "Sin pagar: esperando a " + o.pagoCon
           : o.cuenta ? "Sin pagar (cuenta por partes)"
-            : "Sin pagar (" + o.pago + ")")));
+            : "Sin pagar (" + o.pago + ")")), crear("b", "", pesos(o.total) + (o.propina ? " con propina" : "")));
+    pie.append(plata); caja.append(pie);
     const porComprobar = !o.pagado && ["Enlace de pago", "Transferencia"].includes(o.pago);
-    if (porComprobar) caja.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
-    if (o.pagoPrueba) caja.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
-    if (o.cuenta && !o.pagado) caja.append(infoCuenta(o, !soloVer));
+    if (porComprobar) pie.append(crear("div", "r-nota", "Comprueba el pago en la cuenta del negocio. No te guíes solo por el comprobante."));
+    if (o.pagoPrueba) pie.append(crear("div", "r-nota", "PAGO DE PRUEBA: no es dinero real"));
+    if (o.cuenta && !o.pagado) pie.append(infoCuenta(o, !soloVer));
     if (soloVer) {
-      caja.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
-      return caja;
+      pie.append(crear("div", "r-suave", o.estado === "nuevo" ? "Recién llegado a la cocina" : "Lo están preparando"));
+      return afuera;
     }
     const acciones = crear("div", "r-acciones");
     const ruta = "/orden/" + o.id;
     const faltaPago = o.cobro === "antes" && !o.pagado;
     if (textoAvanzar && !faltaPago) {
-      acciones.append(boton(textoAvanzar, "", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
+      acciones.append(boton(textoAvanzar, "k-fuerte", () => enviar(ruta, { accion: "avanzar", desde: o.estado })));
     }
     // En una cuenta que ya empezaron a pagar por partes, se cobran las partes (arriba).
     if (!o.pagado && !(o.cuenta && o.cuenta.tocada)) {
-      acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "" : "claro", async () => {
+      acciones.append(boton("Marcar pagado", faltaPago || !textoAvanzar ? "k-fuerte" : "claro k-leve", async () => {
         if (o.pagoEstado === "iniciado" && !confirm("El cliente empezó un pago en línea. Revisa tu cuenta de " + o.pagoCon + " antes de cobrarle. ¿Marcar como pagado?")) return;
         if (porComprobar && !confirm("¿Ya comprobaste en la cuenta que llegaron " + pesos(o.total) + " del pedido #" + o.numero + "?")) return;
         if (o.cuenta && !confirm("El cliente dividió la cuenta para pagar desde los celulares. Si cobras este pedido aquí, esa división se deshace. ¿Seguir?")) return;
@@ -6341,13 +6407,13 @@ function clienteCocina(D) {
       }));
     }
     if (textoAvanzar && esCocina) {
-      acciones.append(boton("Cancelar", "rojo", async () => {
+      acciones.append(boton("Cancelar", "rojo k-leve", async () => {
         const pregunta = "¿Cancelar el pedido #" + o.numero + "?" + (o.pagado ? " Ya está pagado: tienes que devolver el dinero." : porComprobar ? " Revisa si ya pagó. Si pagó, tienes que devolver el dinero." : o.pagoEstado === "iniciado" ? " El cliente empezó un pago en línea. Si se aprueba, te avisaremos para que lo devuelvas." : "");
         if (confirm(pregunta)) await enviar(ruta, { accion: "cancelar", desde: o.estado });
       }));
     }
-    caja.append(acciones);
-    return caja;
+    pie.append(acciones);
+    return afuera;
   }
   function pintar(datos) {
     const devoluciones = datos.ordenes.filter((o) => o.devolver && esCocina).map((o) => {
@@ -6359,39 +6425,45 @@ function clienteCocina(D) {
       return caja;
     });
     $("avisos").replaceChildren(...devoluciones, ...datos.avisos.map((a) => {
-      const caja = crear("div", "r-caja r-aviso r-fila");
+      const caja = crear("div", "k-aviso r-caja" + (a.tipo === "cuenta" ? "" : " ayuda"));
+      caja.style.cssText = "border:0;";
       const tiempo = crear("span", "r-tiempo", hace(a.creadoEl));
       tiempo.dataset.desde = a.creadoEl;
       tiempo.dataset.estado = "aviso";
       if (esTarde("aviso", a.creadoEl)) caja.classList.add("r-tarde");
       if (recien.has(a.id)) caja.classList.add("r-nueva");
-      caja.append(crear("b", "", (a.tipo === "cuenta" ? "🧾 " : "🙋 ") + a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
+      caja.append(crear("b", "", a.mesa + (a.tipo === "cuenta" ? " pide la cuenta" : " necesita ayuda")),
         tiempo, boton("Atendido", "", () => enviar("/aviso/" + a.id, {})));
       return caja;
     }));
     // Tablero de cifras: cuántos hay en cada columna, cuántos van tarde y cuántas mesas llaman.
     const deColumna = (estados) => datos.ordenes.filter((o) => estados.includes(o.estado) && !(o.estado === "entregado" && o.pagado));
-    const cifra = (n, texto, tono, extra) => {
-      const c = crear("div", "r-cifra" + (tono ? " " + tono : ""));
-      c.append(crear("b", "", String(n)), crear("span", "", texto));
-      if (extra) c.append(crear("small", "", extra));
-      return c;
-    };
-    $("cifras").replaceChildren(
-      ...columnas.map(([estados, titulo, avanzar, soloVer], i) => {
-        const lista = deColumna(estados);
-        const tarde = soloVer ? 0 : lista.filter((o) => esTarde(o.estado, desdeCuando(o))).length;
-        return cifra(lista.length, titulo, tarde ? "tarde" : i === 0 && lista.length ? "toca" : "", tarde ? tarde + (tarde === 1 ? " atrasado" : " atrasados") : "");
-      }),
-      cifra(datos.avisos.length, "Mesas llamando", datos.avisos.length ? "tarde" : ""));
-    $("columnas").replaceChildren(...columnas.map(([estados, titulo, avanzar, soloVer]) => {
-      const col = crear("section");
-      const lista = deColumna(estados);
-      col.append(crear("h2", "", titulo + " (" + lista.length + ")"));
-      if (!lista.length) col.append(crear("p", "r-suave", "Nada por ahora"));
-      col.append(...lista.map((o) => tarjeta(o, avanzar, soloVer)));
+    const lista = (c) => deColumna(c[0]), tarde = (c) => (c[3] ? 0 : lista(c).filter((o) => esTarde(o.estado, desdeCuando(o))).length);
+    $("tabs").replaceChildren(...columnas.map((c, i) => {
+      const b = crear("button", "k-" + c[0][0] + (tarde(c) ? " tarde" : ""), "");
+      b.type = "button"; b.setAttribute("aria-pressed", String(i === abierta));
+      b.append(crear("b", "", String(lista(c).length)), c[4] || c[1]);
+      b.onclick = () => { abierta = i; pintar(datos); };
+      return b;
+    }));
+    $("columnas").replaceChildren(...columnas.map((c, i) => {
+      const [estados, titulo, avanzar, soloVer] = c, col = crear("section", i === abierta ? "k-abierta" : ""), h = crear("h2", "k-titulo k-" + estados[0]), n = tarde(c);
+      h.append(crear("b", "", String(lista(c).length)), titulo);
+      if (n) h.append(crear("em", "", n + (n === 1 ? " atrasado" : " atrasados")));
+      col.append(h);
+      if (!lista(c).length) col.append(crear("p", "k-vacio", "Nada por ahora"));
+      col.append(...lista(c).map((o) => tarjeta(o, avanzar, soloVer)));
       return col;
     }));
+    barras();
+  }
+  // La franja de arriba de cada pedido se llena a medida que se acaba el tiempo.
+  function barras() {
+    for (const i of document.querySelectorAll("[data-barra]")) {
+      const p = segundos(i.dataset.barra) / (i.dataset.limite * 60);
+      i.style.width = Math.min(100, p * 100) + "%";
+      i.closest(".r-caja").classList.toggle("k-pronto", p >= 0.7 && p < 1);
+    }
   }
   async function cargar() {
     try {
@@ -6442,7 +6514,7 @@ function clienteCocina(D) {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
       await audio.resume();
       if (probar) sonar();
-      $("sonido").textContent = "🔔 Sonido activado · tocar para silenciar";
+      $("sonido").textContent = "🔔 Sonido activado";
       $("activar").hidden = true;
       try { localStorage.setItem("tapin-equipo-sonido", "si"); } catch (_) {}
       if (probar && window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
@@ -6453,7 +6525,7 @@ function clienteCocina(D) {
   $("sonido").onclick = async () => {
     if (audio && audio.state === "running") {
       await audio.suspend().catch(() => {});
-      $("sonido").textContent = "🔇 Silenciado: tocar para activar";
+      $("sonido").textContent = "🔇 Silenciado";
       try { localStorage.setItem("tapin-equipo-sonido", "no"); } catch (_) {}
     } else activar(true);
   };
@@ -6461,7 +6533,7 @@ function clienteCocina(D) {
   // Si ya lo había activado en este equipo, cualquier toque lo vuelve a encender.
   try {
     if (localStorage.getItem("tapin-equipo-sonido") === "si") {
-      $("activar").firstChild.textContent = "🔔 Toca la pantalla para volver a activar los avisos con sonido";
+      $("activar").firstChild.textContent = "🔔 Toca la pantalla para volver a activar el sonido";
       const una = () => { activar(false); removeEventListener("pointerdown", una, true); removeEventListener("keydown", una, true); };
       addEventListener("pointerdown", una, true);
       addEventListener("keydown", una, true);
@@ -6475,6 +6547,7 @@ function clienteCocina(D) {
       const caja = el.closest(".r-caja");
       if (caja && el.dataset.estado && esTarde(el.dataset.estado, el.dataset.desde)) caja.classList.add("r-tarde");
     }
+    barras();
     for (const el of document.querySelectorAll("[data-total]")) el.textContent = "Pidió hace " + haceMin(el.dataset.total);
   }, 1000);
   // Cada 30 s: si algo lleva rato esperando, vuelve a sonar.
@@ -6760,7 +6833,7 @@ function clienteEnVivo(D) {
           c.append(h);
         }
         if (t.clientes.length) c.append(crear("span", "v-quien", t.clientes.slice(0, 2).join(", ") + (t.clientes.length > 2 ? " +" + (t.clientes.length - 2) : "")));
-        if (t.productos) c.append(crear("span", "v-linea", t.productos + (t.productos === 1 ? " producto · " : " productos · ") + pesos(t.total)));
+        if (t.productos) c.append(crear("span", "v-linea", t.productos + (t.productos === 1 ? " producto" : " productos") + (t.porCobrar === t.total ? "" : " · " + pesos(t.total))));
         if (t.porCobrar) c.append(crear("span", "v-cobrar", "Por cobrar " + pesos(t.porCobrar)));
         if (t.marcas.length) {
           const m = crear("span", "v-marcas");

@@ -8765,8 +8765,27 @@ app.get("/", (req, res) => {
           html.tapin-dark body .portada :is(h1,p){color:#fff!important;}
           .portada .bajo{font-size:1.2rem;color:#e3efe8;max-width:52ch;margin:20px auto 30px;}
           .portada .sin{font-size:1rem;color:#cfe3d8;margin:16px 0 0;}
+          .heroe{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px;align-items:center;text-align:left;}
+          .portada .heroe h1{font-size:clamp(2.1rem,4.300vw,3.6rem);margin:0;}
+          .portada .heroe .bajo{margin:20px 0 28px;}
+          .escena{position:relative;min-height:430px;}
+          .cel{position:absolute;left:0;top:0;width:258px;background:#fbf6e9;color:#062e1e;border:8px solid #062e1e;border-radius:34px;overflow:hidden;font-size:.92rem;line-height:1.35;}
+          .cel-c{background:#146542;color:#fff;padding:20px 16px 14px;} .cel-c small{display:block;color:#cfe3d8;} .cel-c b{font:700 1.35rem/1.2 'Playfair Display',Georgia,serif;}
+          .cel-p{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:10px 10px 0;padding:11px 12px;border-radius:14px;background:#fff;}
+          .cel-p b{display:block;} .cel-p em{display:block;font-style:normal;color:#50695b;}
+          .cel-p i{font-style:normal;font-weight:700;min-width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:#0d432b;color:#fff;flex:none;} .cel-p .mas{background:none;color:#0d432b;border:1.5px solid #0d432b;}
+          .cel-b{display:flex;justify-content:space-between;margin:14px 10px 12px;padding:14px 16px;border-radius:14px;background:#0d432b;color:#fff;font-weight:700;}
+          .com{position:absolute;right:0;bottom:0;width:272px;background:#fff;color:#062e1e;border-radius:16px;overflow:hidden;box-shadow:0 18px 40px rgba(2,24,14,.45);}
+          .com-t{height:7px;background:#e8efe6;} .com-t i{display:block;height:100%;width:6%;background:#146542;}
+          .com-c{display:flex;justify-content:space-between;padding:12px 16px 10px;border-bottom:1px solid #d9d8c8;color:#50695b;line-height:1.3;} .com-c b{display:block;font-size:1.5rem;color:#062e1e;} .com-c strong{font-size:1.35rem;color:#062e1e;font-variant-numeric:tabular-nums;}
+          .portada .com p{display:flex;gap:10px;align-items:center;margin:10px 16px 0;font-weight:700;font-size:1.08rem;color:#062e1e!important;} .com p i{font-style:normal;display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#0d432b;color:#fff;flex:none;}
+          .portada .com .nota{display:inline-block;margin:4px 16px 0 56px;background:#ffe08a;border-radius:6px;padding:1px 9px;font-size:1rem;}
+          .com-b{margin:14px 16px 16px;padding:13px;text-align:center;border-radius:12px;background:#0d432b;color:#fff;font-weight:700;}
+          @media(prefers-reduced-motion:no-preference){.com{animation:llega .7s cubic-bezier(.2,.8,.2,1) .5s both;}@keyframes llega{from{opacity:0;transform:translate(-60px,20px);}}}
+          @media(max-width:960px){.heroe{grid-template-columns:minmax(0,1fr);gap:36px;}.escena{width:100%;max-width:460px;margin:0 auto;}}
+          body #tapin-theme-toggle{position:absolute;top:84px;bottom:auto;right:16px;}@media(max-width:760px){body #tapin-theme-toggle{display:none;}}@media(max-width:520px){.escena{min-height:470px;}.cel{width:232px;}.com{width:236px;}.rubros .rubro:last-child{grid-column:1/-1;}}
           .rubros-t{font-weight:700;font-size:1.1rem;margin:54px 0 16px!important;}
-          .rubros{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;}
+          .rubros{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;}
           .rubro{display:flex;flex-direction:column;align-items:center;gap:12px;padding:24px 10px 18px;border-radius:20px;background:#fbf6e9;text-decoration:none;line-height:1.3;}
           .rubro,html.tapin-dark body .rubro{color:#062e1e;}
           .rubro b{font-size:1.08rem;}
@@ -8801,7 +8820,7 @@ app.get("/", (req, res) => {
           .precio-p{background:#0d432b;color:#fff;}
           html.tapin-dark .precio-p{background:#0f4a30;}
           html.tapin-dark body .precio-p :is(h2,p){color:#fff!important;}
-          .precio-p .dos{align-items:start;grid-template-columns:1fr 1fr;}
+          .precio-p .dos{align-items:start;grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
           .cifra{font:700 clamp(2.9rem,6vw,4.2rem)/1 'DM Sans','Segoe UI',sans-serif;letter-spacing:-.03em;font-variant-numeric:lining-nums;margin:26px 0 10px;white-space:nowrap;}
           .cifra span{font:500 1.15rem 'DM Sans',sans-serif;letter-spacing:0;}
           .precio-p p{margin:0 0 22px;color:#e3efe8;max-width:44ch;}
@@ -8830,7 +8849,7 @@ app.get("/", (req, res) => {
           .site-footer{border-top:1px solid var(--linea);padding:28px max(24px,calc((100vw - 1120px)/2)) 90px;display:flex;justify-content:space-between;gap:20px;color:var(--suave);font-size:1rem;}
           .site-footer nav{display:flex;flex-wrap:wrap;gap:8px 20px;}
 
-          @media(max-width:960px){.rubros{grid-template-columns:repeat(3,1fr);}.dos{grid-template-columns:1fr!important;gap:44px;}}
+          @media(max-width:960px){.rubros{grid-template-columns:repeat(3,1fr);}.dos{grid-template-columns:minmax(0,1fr)!important;gap:44px;}.cifra{white-space:normal;}.cifra span{display:block;margin-top:8px;}}
           @media(max-width:760px){
             .site-header{height:64px;padding:0 20px;}
             .site-nav{gap:8px;}
@@ -8868,11 +8887,21 @@ app.get("/", (req, res) => {
         <main>
           <section class="portada" id="empezar">
             <div class="ancho" id="negocios">
-              <h1><span>Tus clientes piden desde su celular</span> <span>y a ti te llega el pedido.</span></h1>
-              <p class="bajo">Sirve para cualquier negocio que venda productos o servicios. Ven tus precios, piden y te pagan directo a ti. Nadie instala nada.</p>
+             <div class="heroe"><div>
+              <h1>Tus clientes piden desde su celular y a ti te llega el pedido.</h1>
+              <p class="bajo">Ven tus precios, piden y te pagan directo a ti, sin comisión. Nadie instala nada.</p>
               <a class="boton oro" href="/registro">Probar 30 días gratis</a>
               <p class="sin">Sin tarjeta de crédito para empezar. Después, $${PRECIO_RESTAURANTE_COP.toLocaleString("es-CO")} al mes, IVA incluido.</p>
-              <p class="ya">¿Ya tienes Tapin? <a href="/mis-negocios">Entra a tu panel</a></p>
+             </div>
+             <div class="escena" role="img" aria-label="Un cliente pide desde su celular en la Mesa 4 y el pedido aparece en la cocina">
+              <div class="cel" aria-hidden="true"><div class="cel-c"><small>Mesa 4</small><b>Café La Plaza</b></div>
+                <div class="cel-p"><span><b>Hamburguesa clásica</b>$24.000<em>Sin cebolla</em></span><i>2</i></div>
+                <div class="cel-p"><span><b>Limonada de coco</b>$11.000</span><i>2</i></div>
+                <div class="cel-p"><span><b>Torta de tres leches</b>$12.000</span><i class="mas">+</i></div>
+                <div class="cel-b"><span>Pedir</span><span>$70.000</span></div></div>
+              <div class="com" aria-hidden="true"><div class="com-t"><i></i></div><div class="com-c"><span><b>Mesa 4</b>#15, Camila</span><strong>0:04</strong></div>
+                <p><i>2</i>Hamburguesa clásica</p><p class="nota">Sin cebolla</p><p><i>2</i>Limonada de coco</p><div class="com-b">Empezar a preparar</div></div>
+             </div></div>
               <p class="rubros-t">¿Qué negocio tienes? Toca el tuyo y haz un pedido de prueba.</p>
               <div class="rubros">
                 ${NEGOCIOS_PORTADA.map(([tipo, nombre, dibujo]) => `<a class="rubro" href="/demo-menu?tipo=${tipo}"><svg viewBox="0 0 48 48" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dibujo}</svg><b>${nombre}</b><span>Ver ejemplo</span></a>`).join("")}
@@ -8937,7 +8966,7 @@ app.get("/", (req, res) => {
                 <p class="sin">Sin tarjeta de crédito para empezar.</p>
               </div>
               <ul class="incluye">
-                <li>Menú o catálogo con tus códigos QR</li>
+                <li><b>Nuevo:</b> asistente que contesta y toma reservas a cualquier hora</li><li><b>Nuevo:</b> un enlace tuyo para Instagram</li><li>Menú o catálogo con tus códigos QR</li>
                 <li>Pedidos para recoger o para llevar a la mesa o habitación</li>
                 <li>Pedidos en vivo para quien prepara y avisos para quien atiende</li>
                 <li>Tus clientes te pagan directo a ti, sin comisión de Tapin</li>
