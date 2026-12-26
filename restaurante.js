@@ -42,6 +42,7 @@ const salida = require("./salida"); // tiendas: QR del pedido pagado para revisa
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 const sedes = require("./sedes"); // varias sedes de un mismo negocio
 const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
+const paginaNegocio = require("./pagina-negocio"); // enlace propio del negocio: /@nombre
 const asistente = require("./asistente"); // contesta preguntas y toma reservas, con reglas propias
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
@@ -2949,6 +2950,14 @@ module.exports = function montarRestaurante(app, deps) {
     pagosDe: (slug, rest) => { const o = opcionesDePago(slug, rest); return o.pagos.map((x) => (x === "Transferencia" && o.medio ? `Transferencia (${o.medio})` : x)); },
     enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
   });
+  const panelEnlace = paginaNegocio.montar(app, {
+    DATA_DIR, exigirDueno, rutaPanel, urlPanel, paginaMensaje, pagina, escaparHtml, logoSvg, MARCA, limitarIntentos, puntosActiva: puntos.activa, anotar, leerRestaurante, guardarRestaurante, quienPanel,
+    asistenteDe: panelAsistente.paraEnlace,
+    abrirNegocio(slug) {
+      const negocio = obtenerNegocio(slug), rest = negocio && leerRestaurante(slug);
+      return negocio && rest.habilitado && !(estadoPrueba(slug, rest) || {}).vencida ? { negocio, rest } : null;
+    },
+  });
   const panelInventario = modInventario.montar(app, inventario, {
     leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
     puntosActiva: puntos.activa, celularPuntos: puntos.celularValido, correoPuntos: puntos.correoValido, puntosDePedido: (slug, rest, o) => panelPuntos.dePedido(slug, rest, o),
@@ -3526,6 +3535,8 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
           <a href="#puntos"><b>Puntos</b><small>${panelPuntos.resumen(rest)}</small></a>
           <a href="#asistente"><b>Asistente</b><small>${panelAsistente.resumen(slug)}</small></a>
+          <a href="#clientes"><b>Clientes</b><small>${panelAsistente.resumenClientes(slug)}</small></a>
+          <a href="#enlace"><b>Tu enlace</b><small>${panelEnlace.resumen(slug)}</small></a>
           <a href="#ajustes"><b>Ajustes</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
         </nav>
         <section class="p-seccion" id="ajustes" data-seccion>
@@ -3649,6 +3660,8 @@ ${seccionResumen}
         ${panelInventario.seccion({ slug, rest, url, fecha, tablero })}
         ${panelPuntos.seccion({ slug, rest, url, fecha, tablero })}
         ${panelAsistente.seccion({ slug, rest, url, fecha, tablero, negocio: req.negocio })}
+        ${panelAsistente.seccionClientes({ slug, url, tablero, negocio: req.negocio })}
+        ${panelEnlace.seccion({ slug, url, negocio: req.negocio })}
 
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>

@@ -3944,6 +3944,8 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               <a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad de reseñas</a>
               ${sub("puntos", "Puntos")}
               ${sub("asistente", "Asistente")}
+              ${sub("clientes", "Clientes que vuelven")}
+              ${sub("enlace", "Tu enlace")}
               <div class="sb-grupo">Ajustes</div>
               <a href="${pedidosUrl("ajustes")}" class="sb-principal" data-sb="ajustes">${ico.ajustes}<span class="sb-txt">Ajustes del servicio</span><span class="sb-movil">Ajustes</span></a>
               <a href="/mi-panel/${s}/editar?key=${k}" class="sb-sub${activo === "editar" ? " activo" : ""}">Datos del negocio</a>
@@ -6690,7 +6692,7 @@ app.get("/respaldo", limitarIntentosAdmin, (req, res) => {
 // no están en un solo archivo (una por negocio), pero aquí salen juntas como antes.
 function armarRespaldo() {
   // Sin sesiones ni enlaces de acceso: un respaldo no debe servir para entrar.
-  const archivos = ["data.json", "codigos.json", "clientes.json", "pedidos.json", "restaurantes.json", "auditoria-global.json"];
+  const archivos = ["data.json", "codigos.json", "clientes.json", "pedidos.json", "restaurantes.json", "enlaces.json", "auditoria-global.json"];
   const respaldo = { generadoEl: new Date().toISOString() };
   for (const archivo of archivos) {
     const ruta = path.join(DATA_DIR, archivo);
@@ -9086,15 +9088,16 @@ app.post("/admin/entrar", limitarIntentos(6, 15), (req, res) => {
 // al final del archivo README sobre pagos recurrentes.
 const PRECIO_BASICO_COP = 90000;
 // Plan único de restaurantes (menú + pedidos + cocina + meseros), mensual.
-// Plan único con todo incluido: $120.000 + IVA 19% = $142.800 (decidido el 2026-12-21).
-const PRECIO_RESTAURANTE_COP = 142800;
+// Plan único con todo incluido: $149.900 al mes, IVA incluido (decidido el 2026-12-26).
+const PRECIO_RESTAURANTE_COP = 149900;
+const PRECIO_DESDE = "2026-12-26"; // se guarda en cada negocio nuevo, junto con su precio
 // Único extra: inventario, $30.000 + IVA 19% = $35.700 al mes. Se cobra solo
 // mientras el inventario esté activo (en la prueba gratis no se cobra nada).
 const PRECIO_INVENTARIO_COP = 35700;
 let extrasMensualesDe = () => 0; // lo conecta restaurante.js al montarse
-// Quien se registró antes del cambio de precio (no tiene precioMensual guardado)
-// sigue pagando el precio que vio al registrarse.
-const PRECIO_RESTAURANTE_ANTERIOR_COP = 149900;
+// Quien se registró antes de esa fecha (no tiene precioDesde guardado) pagaba
+// $142.800 y lo sigue pagando: a nadie se le sube el precio sin avisarle.
+const PRECIO_RESTAURANTE_ANTERIOR_COP = 142800;
 // Placa Tapin con NFC + QR para cada mesa (opcional, precio por unidad).
 const PRECIO_MESA_COP = 30000;
 // Foto de la placa en la sección de precios ("" = sin foto todavía).
@@ -10123,7 +10126,8 @@ function precioProSegunLocales(email, todosNegocios) {
 function precioMensualDe(slug, negocio, todos) {
   // Nadie paga más que el precio vigente: quien se registró a $224.900 baja al precio nuevo.
   if (negocio.planRestaurante) {
-    const base = Math.min(Number(negocio.precioMensual) > 0 ? Number(negocio.precioMensual) : PRECIO_RESTAURANTE_ANTERIOR_COP, PRECIO_RESTAURANTE_COP);
+    const tope = negocio.precioDesde ? PRECIO_RESTAURANTE_COP : PRECIO_RESTAURANTE_ANTERIOR_COP;
+    const base = Math.min(Number(negocio.precioMensual) > 0 ? Number(negocio.precioMensual) : tope, tope);
     let extras = 0;
     try { extras = Number(extrasMensualesDe(slug)) || 0; } catch { extras = 0; }
     return base + extras;
@@ -10440,7 +10444,7 @@ app.get("/privacidad", (req, res) => {
             <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario o hacer un pedido.</li>
             <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador). Si pides factura a tu nombre, también guardamos tu documento, nombre y correo: los usan el negocio y su programa de facturación para hacerla, y Tapin los borra a los 30 días de cerrado el pedido. Te enviamos la factura a ese correo cuando el negocio la devuelve.</li>
             <li id="puntos"><b>De quienes suman puntos en un negocio:</b> si aceptas, ese negocio guarda tu número de celular, el nombre que des, tu correo si lo escribes, los puntos que ganas y los premios que cambias. Solo se usa para tus puntos en ese negocio: al correo te llegan avisos de tus puntos y tu código para cambiar premios. No se comparte con otros negocios ni se usa para enviarte publicidad. Mientras tengas puntos, el negocio ve los últimos 4 números de tu celular. Puedes pedir que borren tu celular y tus puntos escribiéndole al negocio o a Tapin; si no usas tus puntos en 2 años, se borran.</li>
-            <li id="asistente"><b>De quienes le escriben al asistente de un negocio:</b> si haces una reserva o dejas un mensaje, y aceptas, ese negocio recibe tu nombre, tu celular y los datos de la reserva o el mensaje. Solo se usan para atenderte. Las reservas se borran 30 días después de su fecha y los mensajes a los 30 días. No guardamos la conversación: solo las preguntas que el asistente no supo contestar, sin números de teléfono ni correos, para que el negocio las responda; también se borran a los 30 días. Las respuestas las arma Tapin en su propio servidor, sin enviarle lo que escribes a empresas de inteligencia artificial.</li>
+            <li id="asistente"><b>De quienes le escriben al asistente de un negocio:</b> si haces una reserva o dejas un mensaje, y aceptas, ese negocio recibe tu nombre, tu celular y los datos de la reserva o el mensaje. Solo se usan para atenderte. Las reservas se borran 30 días después de su fecha y los mensajes a los 30 días. No guardamos la conversación: solo las preguntas que el asistente no supo contestar, sin números de teléfono ni correos, para que el negocio las responda; también se borran a los 30 días. <b>Que te recuerden es opcional:</b> si marcas esa casilla, el negocio guarda tu nombre, tu celular y las fechas de tus visitas para reconocerte cuando vuelvas, y nosotros guardamos cuándo lo aceptaste. Solo te escribe con promociones si marcas también la segunda casilla. No marcar ninguna no afecta tu reserva. Puedes borrar esos datos tú mismo en el enlace de tu reserva, o pidiéndoselo al negocio o a Tapin. Si pasas 2 años sin ir, se borran. Las respuestas las arma Tapin en su propio servidor, sin enviarle lo que escribes a empresas de inteligencia artificial.</li>
             <li><b>De usuarios registrados (clientes con cuenta):</b> nombre, correo, y contraseña (guardada de forma cifrada, nunca en texto plano).</li>
           </ul>
 
@@ -10872,7 +10876,7 @@ app.post("/registro/confirmar/:token", limitarIntentos(10, 15), async (req, res)
       ciudad: p.ciudad,
       plan: "basico",
       planRestaurante: true,
-      precioMensual: PRECIO_RESTAURANTE_COP,
+      precioMensual: PRECIO_RESTAURANTE_COP, precioDesde: PRECIO_DESDE,
       direccion: "",
     },
   };
@@ -10941,7 +10945,7 @@ function crearSede(principal, n, { nombre, ciudad, direccion, tipoLocal }, req) 
       nombre, googleUrl: "", categoria: n.categoria || "otro", pais: n.pais || "colombia",
       claveAccesoHash: hash, claveAccesoSalt: salt,
       email: n.email || "", dueno: n.dueno || "", telefono: n.telefono || "", ciudad, direccion,
-      plan: "basico", planRestaurante: true, precioMensual: PRECIO_RESTAURANTE_COP, sedeDe: principal,
+      plan: "basico", planRestaurante: true, precioMensual: PRECIO_RESTAURANTE_COP, precioDesde: PRECIO_DESDE, sedeDe: principal,
     },
   };
   guardarCodigos(codigos);

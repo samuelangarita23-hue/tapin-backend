@@ -17,6 +17,12 @@ const motor = require("./asistente-motor");
 
 const DIAS_DATOS = 30; // lo dice la política de privacidad
 const MAX_PREGUNTAS = 60, MAX_RESERVAS = 3000, MAX_MENSAJES = 500, MAX_SIN_RESPUESTA = 60;
+const DIAS_CLIENTE = 730; // 2 años sin venir: se olvida al cliente (lo dice la política de privacidad)
+const MAX_CLIENTES = 20000;
+const SIN_VOLVER = 60; // días sin venir para contarlo como "no ha vuelto"
+// Autorizaciones OPCIONALES y separadas de la reserva (Ley 1581 de 2012 y Decreto 1377 de 2013):
+// nacen sin marcar, dicen para qué son, y se guarda cuándo y qué texto aceptó cada cliente.
+const AUTORIZACION = { version: "2026-12", recordar: "Quiero que este negocio me recuerde: guarda mi nombre, mi celular y mis visitas para reconocerme cuando vuelva.", promos: "También me puede escribir con promociones." };
 const MAX_POR_CELULAR = 3; // reservas futuras a la vez con el mismo celular
 const ORDEN_DIAS = [1, 2, 3, 4, 5, 6, 0];
 const texto = (v, max) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, max) : "");
@@ -37,6 +43,7 @@ function almacen(DATA_DIR) {
     }
     d.config = d.config || {};
     for (const k of ["reservas", "mensajes", "sinRespuesta"]) d[k] = Array.isArray(d[k]) ? d[k] : [];
+    d.clientes = d.clientes && typeof d.clientes === "object" && !Array.isArray(d.clientes) ? d.clientes : {};
     d.config.preguntas = Array.isArray(d.config.preguntas) ? d.config.preguntas : [];
     // Solo se recuerdan los negocios que usan el asistente (la dirección la escribe cualquiera).
     if (fs.existsSync(a)) cache.set(slug, d);
@@ -53,11 +60,13 @@ function almacen(DATA_DIR) {
   }
   function limpiar(d) {
     const limite = Date.now() - DIAS_DATOS * 864e5, dia = new Date(limite).toISOString().slice(0, 10);
-    const antes = d.reservas.length + d.mensajes.length + d.sinRespuesta.length;
+    const cuantos = () => d.reservas.length + d.mensajes.length + d.sinRespuesta.length + Object.keys(d.clientes).length;
+    const antes = cuantos(), viejo = Date.now() - DIAS_CLIENTE * 864e5;
+    for (const [cel, c] of Object.entries(d.clientes)) if (Date.parse(c.ultima || c.autorizo.cuando) < viejo) delete d.clientes[cel];
     d.reservas = d.reservas.filter((r) => r.fecha >= dia);
     d.mensajes = d.mensajes.filter((m) => Date.parse(m.cuando) > limite);
     d.sinRespuesta = d.sinRespuesta.filter((q) => Date.parse(q.cuando) > limite);
-    return antes !== d.reservas.length + d.mensajes.length + d.sinRespuesta.length;
+    return antes !== cuantos();
   }
   function limpiarTodos() {
     for (const n of fs.readdirSync(DIR)) {
@@ -128,6 +137,7 @@ function montar(app, d) {
     const a = abrir(req.params.slug);
     if (!a) return paginaMensaje(res, 404, "Asistente no disponible", "Este negocio no tiene activo su asistente.");
     const nombre = a.negocio.nombre, dentro = req.query.dentro === "1";
+    const conReserva = req.query.reservar === "1" && motor.reglas(a.ctx.config).activa;
     const inicio = { texto: `¡Hola! Soy el asistente de ${nombre}. Respondo solo, a cualquier hora. ¿Qué necesitas?`, opciones: motor.INICIO(a.ctx) };
     // Dentro del menú, el aviso de cookies y el botón de tema ya están en la página de afuera.
     // En la página sola, el aviso va arriba para no tapar donde se escribe.
@@ -144,7 +154,7 @@ function montar(app, d) {
         </form>
         <p class="as-pie">No escribas claves ni datos de tarjetas. <a href="/privacidad#asistente" target="_blank" rel="noopener">Privacidad</a></p>
       </div>
-      <script>(${clienteAsistente.toString()})(${jsonScript({ base: rutaDe(a.slug), inicio, dias: DIAS_DATOS, dentro, pedir: dentro && req.query.pedir === "1" })});</script>`));
+      <script>(${clienteAsistente.toString()})(${jsonScript({ base: rutaDe(a.slug), inicio, conReserva, autorizacion: AUTORIZACION, dias: DIAS_DATOS, dentro, pedir: dentro && req.query.pedir === "1" })});</script>`));
   });
 
   app.post("/asistente/:slug/mensaje", plano, limite(400, 10), (req, res) => {
@@ -194,12 +204,23 @@ function montar(app, d) {
     if (futuras.length >= MAX_POR_CELULAR) return res.status(409).json({ error: `Ese celular ya tiene ${MAX_POR_CELULAR} reservas. Déjale un mensaje al negocio si necesitas otra.` });
     if (datos.reservas.length >= MAX_RESERVAS) return res.status(409).json({ error: "El negocio no puede recibir más reservas por ahora." });
     const nueva = { id: id(), intento, personas: r.personas, fecha: r.fecha, hora: r.hora, nombre: r.nombre, celular: r.celular, estado: g.auto ? "confirmada" : "pendiente", cuando: new Date().toISOString() };
+    if (b.recordar === true) { nueva.recordar = true; recordar(datos, r, b.promos === true); }
     datos.reservas.push(nueva);
     alm.guardar(slug, datos);
     avisar(negocio, slug, `${g.auto ? "Reserva confirmada" : "Reserva por confirmar"}: ${r.nombre}, ${r.personas} ${r.personas === 1 ? "persona" : "personas"}`,
       `<p style="font-size:17px;">${e(motor.resumenReserva(ctx, r))}</p><p>${g.auto ? "Quedó confirmada sola, porque había cupo." : "El cliente está esperando que la confirmes."}</p>`);
     res.status(201).json(respuestaReserva(a, nueva));
   });
+  function recordar(datos, r, promos) {
+    const ya = Object.prototype.hasOwnProperty.call(datos.clientes, r.celular) ? datos.clientes[r.celular] : null;
+    if (!ya && Object.keys(datos.clientes).length >= MAX_CLIENTES) return;
+    const cuando = new Date().toISOString();
+    datos.clientes[r.celular] = {
+      nombre: r.nombre, visitas: ya ? ya.visitas : [], noVino: ya ? ya.noVino : 0, ultima: ya ? ya.ultima : "", desde: ya ? ya.desde : cuando,
+      autorizo: { cuando, version: AUTORIZACION.version, texto: AUTORIZACION.recordar, medio: "asistente" },
+      promos: promos ? { cuando, version: AUTORIZACION.version, texto: AUTORIZACION.promos } : ya ? ya.promos : null,
+    };
+  }
   const urlReserva = (slug, r) => `${rutaDe(slug)}/reserva/${r.id}`;
   const respuestaReserva = (a, r) => ({
     texto: (r.estado === "confirmada" ? `¡Reserva confirmada! ` : `¡Listo! El negocio recibió tu solicitud y te confirma al ${r.celular}. Todavía no está confirmada. `) + motor.resumenReserva(a.ctx, r),
@@ -230,7 +251,16 @@ function montar(app, d) {
       <main class="content as-reserva"><h1 class="titulo-pagina">${e(ESTADOS[r.estado][0])}</h1><p>${e(ESTADOS[r.estado][1])}</p>
         <div class="r-caja"><p><b>${e(negocio.nombre)}</b></p><p>${e(motor.decirFecha(r.fecha, ahora.fecha).replace(/^./, (c) => c.toUpperCase()))}, ${e(motor.decirHora(r.hora))}</p><p>${r.personas} ${r.personas === 1 ? "persona" : "personas"}, a nombre de ${e(r.nombre)}</p></div>
         ${viva ? `<form method="POST" action="${e(urlReserva(req.params.slug, r))}/cancelar"><button type="submit" class="r-btn rojo">Cancelar esta reserva</button></form>` : `<a class="r-btn as-link" href="${e(rutaDe(req.params.slug))}">Hacer otra reserva</a>`}
+        ${r.recordar && x.datos.clientes[r.celular] ? `<form method="POST" action="${e(urlReserva(req.params.slug, r))}/olvidarme" class="as-olvidar"><p class="r-suave">Aceptaste que este negocio te recuerde. Puedes cambiar de opinión cuando quieras.</p><button type="submit" class="r-btn claro">Borrar mis datos de cliente</button></form>` : ""}
       </main>`));
+  });
+  app.post("/asistente/:slug/reserva/:id/olvidarme", plano, limitarIntentos(10, 15), (req, res) => {
+    const x = buscarReserva(req);
+    if (!x) return paginaMensaje(res, 404, "Reserva no encontrada", "Revisa el enlace.");
+    delete x.datos.clientes[x.r.celular];
+    for (const r of x.datos.reservas) if (r.celular === x.r.celular) delete r.recordar;
+    alm.guardar(req.params.slug, x.datos);
+    paginaMensaje(res, 200, "Listo, borramos tus datos", "El negocio ya no guarda tu historial de visitas. Si tienes una reserva pendiente, sigue en pie.");
   });
   app.post("/asistente/:slug/reserva/:id/cancelar", plano, limitarIntentos(10, 15), (req, res) => {
     const x = buscarReserva(req);
@@ -306,6 +336,44 @@ function montar(app, d) {
     volver(req, res);
   });
 
+  app.post(`${rutaPanel}/asistente/asistio/:id`, exigirDueno, (req, res) => {
+    const vino = { si: true, no: false }[req.body.vino], datos = alm.leer(req.params.slug), r = datos.reservas.find((x) => x.id === req.params.id);
+    if (vino === undefined || !r || r.estado !== "confirmada") return paginaMensaje(res, 404, "Reserva no encontrada", "Vuelve al panel y recarga la página.");
+    if (typeof r.asistio !== "boolean") cambiar(req, "", (x) => {
+      r.asistio = vino;
+      const c = r.recordar && x.clientes[r.celular]; // sin autorización no queda en el registro
+      if (c) { if (vino) { c.visitas = [...c.visitas, r.fecha].slice(-200); c.ultima = new Date(motor.aUtc(r.fecha, r.hora)).toISOString(); } else c.noVino += 1; }
+    });
+    volver(req, res);
+  });
+  app.post(`${rutaPanel}/asistente/cliente/borrar`, exigirDueno, (req, res) => {
+    cambiar(req, "Borró los datos de un cliente", (x) => { delete x.clientes[String(req.body.celular)]; for (const r of x.reservas) if (r.celular === req.body.celular) delete r.recordar; });
+    res.redirect(303, urlPanel(req) + "#clientes");
+  });
+  // Ley 2300 de 2023: mensajes comerciales solo de lunes a viernes 7 a. m. a 7 p. m. y sábados 8 a. m. a 3 p. m.
+  function horaDePromos({ fecha, hora }) {
+    const dia = new Date(motor.aUtc(fecha)).getUTCDay();
+    return dia >= 1 && dia <= 5 ? hora >= "07:00" && hora < "19:00" : dia === 6 && hora >= "08:00" && hora < "15:00";
+  }
+  function seccionClientes({ slug, url, tablero, negocio }) {
+    const datos = alm.leer(slug), ahora = motor.ahoraLocal(zonaDe(negocio)), hoy = motor.aUtc(ahora.fecha), puede = horaDePromos(ahora);
+    const l = Object.entries(datos.clientes).map(([cel, c]) => {
+      const n = c.visitas.length, dias = n ? Math.max(0, Math.round((hoy - motor.aUtc(c.visitas[n - 1])) / 864e5)) : null;
+      return { cel, ...c, n, dias, tipo: !n ? "nuevo" : dias > SIN_VOLVER ? "perdido" : n > 1 ? "vuelve" : "una" };
+    }).sort((a, b) => (b.ultima || b.desde).localeCompare(a.ultima || a.desde));
+    const vinieron = l.filter((c) => c.n), volvieron = l.filter((c) => c.n > 1), perdidos = l.filter((c) => c.tipo === "perdido");
+    const NOMBRE = { nuevo: "Aún no viene", una: "Vino 1 vez", vuelve: "Vuelve", perdido: "No ha vuelto" };
+    const fila = (c) => `<div class="as-fila"><div><b>${e(c.nombre)}</b><span>${e(c.cel)}</span><small>${c.n ? `${c.n} ${c.n === 1 ? "visita" : "visitas"} · la última ${c.dias === 0 ? "hoy" : `hace ${c.dias} ${c.dias === 1 ? "día" : "días"}`}` : "Reservó, todavía no viene"}${c.noVino ? ` · no llegó ${c.noVino} ${c.noVino === 1 ? "vez" : "veces"}` : ""}</small></div>
+        <div class="as-acciones"><span class="as-tipo as-${c.tipo}">${NOMBRE[c.tipo]}</span>${c.promos && c.tipo === "perdido" && puede ? `<a class="r-btn claro as-link" href="${e(whatsapp(c.cel, `Hola, ${c.nombre}. Te escribo de ${negocio.nombre}. ¡Hace rato no te vemos y nos gustaría que volvieras! Si no quieres recibir estos mensajes, dímelo y no te escribo más.`))}" target="_blank" rel="noopener">Invitar a volver</a>` : ""}
+          <form method="POST" action="${url("/asistente/cliente/borrar")}" data-confirmar="¿Borrar a este cliente y sus visitas? No se puede deshacer."><input type="hidden" name="celular" value="${e(c.cel)}"><button type="submit" class="r-btn claro">Borrar</button></form></div></div>`;
+    return `<section class="p-seccion" id="clientes" data-seccion><h2>Clientes que vuelven</h2>
+        <p class="r-suave">Quién vuelve y quién no. Aquí solo aparecen los clientes que aceptaron que los recuerdes al reservar.</p>
+        ${tablero([[l.length, l.length === 1 ? "cliente" : "clientes"], [vinieron.length ? `${Math.round((volvieron.length / vinieron.length) * 100)}%` : "—", "volvió al menos una vez", volvieron.length ? "t-bien" : ""], [volvieron.length, volvieron.length === 1 ? "vuelve" : "vuelven"], [perdidos.length, `sin venir hace ${SIN_VOLVER} días`, perdidos.length ? "t-aviso" : ""]], "Cifras de clientes")}
+        ${l.length ? `<div class="r-caja">${l.slice(0, 200).map(fila).join("")}</div>${l.length > 200 ? `<p class="r-suave">Se muestran los 200 más recientes de ${l.length}.</p>` : ""}` : `<div class="r-caja"><p style="margin:0;">Todavía no hay clientes. Cuando alguien reserve y acepte, lo verás aquí. En <a href="#asistente">Asistente</a> marcas si vino.</p></div>`}
+        <details class="r-caja"><summary><b>Lo que debes cumplir</b></summary><ul><li>Usa estos datos solo para reconocer a tus clientes. No los vendas ni los pases a otros.</li><li>Si alguien te pide que lo borres, bórralo aquí.</li><li>Solo puedes invitar a volver a quien aceptó recibir promociones, de lunes a viernes de 7 a. m. a 7 p. m. y sábados de 8 a. m. a 3 p. m. Domingos y festivos no.</li><li>Quien pasa 2 años sin venir se borra solo.</li></ul></details></section>`;
+  }
+  const resumenClientes = (slug) => { const n = Object.keys(alm.leer(slug).clientes).length; return n ? String(n) : "Quién vuelve"; };
+
   const pendientes = (slug) => { const x = alm.leer(slug), n = obtenerNegocio(slug); const hoy = motor.ahoraLocal(zonaDe(n)).fecha; return x.reservas.filter((r) => r.estado === "pendiente" && r.fecha >= hoy).length; };
   function resumen(slug) {
     const x = alm.leer(slug);
@@ -323,7 +391,9 @@ function montar(app, d) {
         <div class="r-caja"><p><b>Antes de activarlo:</b> pon tu horario y revisa las reservas aquí abajo. Mientras esté apagado, tus clientes no lo ven.</p>${boton("/asistente/activa", { activa: "si" }, "Activar asistente", "")}</div>
         ${ajustes()}</section>`;
     const hayMas = (n) => (n === 1 ? "persona" : "personas");
-    const proximas = datos.reservas.filter((r) => r.fecha >= ahora.fecha && ["pendiente", "confirmada"].includes(r.estado)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
+    const yaFue = (r) => motor.aUtc(r.fecha, r.hora) <= motor.aUtc(ahora.fecha, ahora.hora);
+    const porMarcar = datos.reservas.filter((r) => r.estado === "confirmada" && yaFue(r) && typeof r.asistio !== "boolean").sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
+    const proximas = datos.reservas.filter((r) => r.fecha >= ahora.fecha && !(r.estado === "confirmada" && yaFue(r)) && ["pendiente", "confirmada"].includes(r.estado)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
     const pend = proximas.filter((r) => r.estado === "pendiente"), conf = proximas.filter((r) => r.estado === "confirmada");
     const fila = (r) => {
       const cuando = `${motor.decirFecha(r.fecha, ahora.fecha)}, ${motor.decirHora(r.hora)}`, enlace = `${URL_BASE}${urlReserva(slug, r)}`;
@@ -335,6 +405,8 @@ function montar(app, d) {
     return `${abre}
         ${tablero([[pend.length, "por confirmar", pend.length ? "t-aviso" : ""], [conf.length, conf.length === 1 ? "reserva confirmada" : "reservas confirmadas"], [datos.mensajes.length, datos.mensajes.length === 1 ? "mensaje" : "mensajes"], [datos.sinRespuesta.length, "sin respuesta"]], "Cifras del asistente")}
         ${pend.length ? `<h3 class="p-sub">Por confirmar</h3><div class="r-caja">${pend.map(fila).join("")}</div>` : ""}
+        ${porMarcar.length ? `<h3 class="p-sub">¿Vinieron?</h3><div class="r-caja">${porMarcar.map((r) => `<div class="as-fila"><div><b>${e(r.nombre)}</b><span>${e(motor.decirFecha(r.fecha, ahora.fecha).replace(/^./, (c) => c.toUpperCase()))}, ${e(motor.decirHora(r.hora))} · ${r.personas} ${hayMas(r.personas)}</span></div>
+          <div class="as-acciones">${boton(`/asistente/asistio/${r.id}`, { vino: "si" }, "Sí vino", "")}${boton(`/asistente/asistio/${r.id}`, { vino: "no" }, "No llegó")}</div></div>`).join("")}<p class="r-suave">Así sabes quién vuelve. Lo ves en <a href="#clientes">Clientes</a>.</p></div>` : ""}
         <h3 class="p-sub">Reservas confirmadas</h3>
         <div class="r-caja">${conf.length ? `${conf.map(fila).join("")}<p class="r-suave">Al confirmar no se envía nada solo: toca Avisarle por WhatsApp. El cliente también lo ve en el enlace de su reserva.</p>` : `<p class="r-suave" style="margin:0;">Todavía no hay reservas confirmadas.</p>`}</div>
         ${datos.mensajes.length ? `<h3 class="p-sub">Mensajes</h3><div class="r-caja">${datos.mensajes.map((m) => `<div class="as-fila"><div><b>${e(m.nombre)}</b><span>${e(m.texto)}</span><small>${e(m.celular)} · ${e(fecha(m.cuando))}</small></div>
@@ -373,7 +445,9 @@ function montar(app, d) {
           <button type="submit" class="r-btn">Guardar</button></form>`;
     }
   }
-  return { activa, rutaDe, seccion, resumen, ESTILO: ESTILO_PANEL };
+  // Lo que necesita la página del negocio (pagina-negocio.js).
+  const paraEnlace = (slug) => { const negocio = obtenerNegocio(slug), datos = alm.leer(slug), config = configDe(slug, leerRestaurante(slug), negocio, datos); return { activa: !!config.activa, config, reservas: motor.reglas(config).activa, ahora: motor.ahoraLocal(zonaDe(negocio)) }; };
+  return { activa, rutaDe, seccion, resumen, seccionClientes, resumenClientes, paraEnlace, ESTILO: ESTILO_PANEL };
 }
 
 const ESTILO_PANEL = `
@@ -384,6 +458,8 @@ const ESTILO_PANEL = `
       .as-acciones{display:flex;gap:8px;flex-wrap:wrap;}
       .as-acciones form{margin:0;}
       .as-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;}
+      .as-tipo{align-self:center;font-size:.8rem;font-weight:700;padding:5px 11px;border-radius:99px;background:var(--r-tenue);white-space:nowrap;}
+      .as-vuelve{background:#155C2C;color:#fff;} .as-perdido{background:#fff3cd;color:#5c4400;}
       .as-duda{border-top:1px solid var(--r-borde);padding:10px 0;}
       .as-duda summary{font-weight:700;}
       .as-duda form{margin:10px 0 0;}
@@ -410,6 +486,8 @@ const ESTILO_CHAT = (M) => `
       .as-opciones .as-principal{background:${M.verdeOscuro};color:#fff;flex:1 1 100%;}
       html.tapin-dark .as-opciones button{border-color:#ffdc7a;} html.tapin-dark .as-opciones .as-principal,html.tapin-dark .as-m.yo{background:#ffdc7a;border-color:#ffdc7a;color:#062e1e;}
       .as-acepta{flex:1 1 100%;margin:0;font-size:.82rem;color:var(--r-suave);}
+      .as-casilla{flex:1 1 100%;display:flex;gap:10px;align-items:flex-start;font-size:.88rem;line-height:1.35;} .as-casilla input{width:22px;height:22px;flex:none;margin:0;accent-color:${M.verdeOscuro};}
+      .as-olvidar{margin-top:26px;border-top:1px solid var(--r-borde);padding-top:12px;}
       .as-error{margin:0 16px 8px;}
       .as-escribir{display:flex;gap:8px;padding:8px 16px;border-top:1px solid var(--r-borde);}
       .as-escribir .r-campo{margin:0;min-width:0;}
@@ -422,6 +500,7 @@ function clienteAsistente(D) {
   const $ = (x) => document.getElementById(x);
   const chat = $("as-chat"), opciones = $("as-opciones"), campo = $("as-texto");
   let estado = {}, ocupado = false, intento = "";
+  let casillas = { recordar: false, promos: false };
   const CLAVE = "tapin-reserva:" + D.base;
   const nuevoIntento = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   const abajo = () => { chat.scrollTop = chat.scrollHeight; };
@@ -452,7 +531,18 @@ function clienteAsistente(D) {
       const p = document.createElement("p");
       p.className = "as-acepta";
       p.textContent = "Al enviar, aceptas que este negocio use tu nombre y tu celular para " + (confirmar === "reserva" ? "tu reserva" : "responderte") + ". Se borran a los " + D.dias + " días.";
-      opciones.append(p, boton(confirmar === "reserva" ? "Acepto y pedir la reserva" : "Acepto y enviar mensaje", enviarFinal, "as-principal"));
+      opciones.append(p);
+      if (confirmar === "reserva") { // opcionales: nacen sin marcar y la reserva funciona igual sin ellas
+        for (const k of ["recordar", "promos"]) {
+          const l = document.createElement("label"), c = document.createElement("input"), s = document.createElement("span");
+          l.className = "as-casilla"; c.type = "checkbox"; c.checked = casillas[k];
+          s.textContent = "(Opcional) " + D.autorizacion[k];
+          c.onchange = () => { casillas[k] = c.checked; if (k === "recordar") { const o = $("as-promos"); o.hidden = !c.checked; if (!c.checked) { casillas.promos = false; o.querySelector("input").checked = false; } abajo(); } };
+          l.append(c, s); if (k === "promos") { l.id = "as-promos"; l.hidden = !casillas.recordar; }
+          opciones.append(l);
+        }
+      }
+      opciones.append(boton(confirmar === "reserva" ? "Acepto y pedir la reserva" : "Acepto y enviar mensaje", enviarFinal, "as-principal"));
     }
     for (const o of lista || []) opciones.append(boton(o, () => decir(o)));
     abajo();
@@ -485,10 +575,10 @@ function clienteAsistente(D) {
     ocupado = true; error("");
     for (const b of opciones.querySelectorAll("button")) b.disabled = true;
     try {
-      const j = await pedir("/enviar", { estado, acepta: true, intento });
+      const j = await pedir("/enviar", { estado, acepta: true, intento, recordar: casillas.recordar, promos: casillas.recordar && casillas.promos });
       if (j.enlace) { try { localStorage.setItem(CLAVE, j.enlace.url); } catch (_) { /* sin guardar */ } }
       burbuja(j.texto, "", j.enlace);
-      estado = {}; intento = "";
+      estado = {}; intento = ""; casillas = { recordar: false, promos: false };
       pintarOpciones(D.inicio.opciones);
     } catch (err) {
       for (const b of opciones.querySelectorAll("button")) b.disabled = false;
@@ -502,6 +592,7 @@ function clienteAsistente(D) {
   try { previa = localStorage.getItem(CLAVE); } catch (_) { /* sin guardar */ }
   burbuja(D.inicio.texto, "", previa && previa.startsWith(D.base + "/reserva/") ? { texto: "Ver mi última reserva", url: previa } : null);
   pintarOpciones(D.inicio.opciones);
+  if (D.conReserva) decir("Hacer una reserva");
 }
 
 // Botón del menú: abre el chat encima, sin perder el pedido que se está armando.
