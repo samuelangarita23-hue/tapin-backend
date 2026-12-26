@@ -3943,6 +3943,7 @@ function htmlSidebarNegocio({ slug, clave, nombre, activo, pedidos, soloLectura 
               <a href="${resenasUrl}" class="sb-principal${activo === "resenas" ? " activo" : ""}">${ico.resenas}<span class="sb-txt">Reseñas</span><span class="sb-movil">Reseñas</span></a>
               <a href="${resenasUrl}#actividad" class="sb-sub${activo === "actividad" ? " activo" : ""}">Actividad de reseñas</a>
               ${sub("puntos", "Puntos")}
+              ${sub("asistente", "Asistente")}
               <div class="sb-grupo">Ajustes</div>
               <a href="${pedidosUrl("ajustes")}" class="sb-principal" data-sb="ajustes">${ico.ajustes}<span class="sb-txt">Ajustes del servicio</span><span class="sb-movil">Ajustes</span></a>
               <a href="/mi-panel/${s}/editar?key=${k}" class="sb-sub${activo === "editar" ? " activo" : ""}">Datos del negocio</a>
@@ -6705,6 +6706,9 @@ function armarRespaldo() {
     const carpeta = path.join(DATA_DIR, "puntos");
     respaldo.puntos = {};
     if (fs.existsSync(carpeta)) for (const a of fs.readdirSync(carpeta)) if (a.endsWith(".json")) respaldo.puntos[a] = JSON.parse(fs.readFileSync(path.join(carpeta, a), "utf8"));
+    const deAsistente = path.join(DATA_DIR, "asistente"); // horario, preguntas y reservas de cada negocio
+    respaldo.asistente = {};
+    if (fs.existsSync(deAsistente)) for (const a of fs.readdirSync(deAsistente)) if (a.endsWith(".json")) respaldo.asistente[a] = JSON.parse(fs.readFileSync(path.join(deAsistente, a), "utf8"));
   } catch (err) {
     respaldo.puntosOPlacasError = err.message;
   }
@@ -10436,6 +10440,7 @@ app.get("/privacidad", (req, res) => {
             <li><b>De los clientes finales que tocan la tarjeta:</b> fecha, hora, y tipo de dispositivo. No pedimos ni guardamos nombres de clientes finales salvo que decidan crear una cuenta de usuario o hacer un pedido.</li>
             <li id="pedidos"><b>De quienes piden desde el menú de un restaurante:</b> el nombre que escriben (para llamarlos cuando el pedido esté listo), sus notas, lo que piden y cómo pagan. El nombre y las notas solo se usan para atender ese pedido y se borran automáticamente a los 30 días de cerrado; los productos y montos quedan para las cuentas del negocio. Si pagas en línea, el proveedor de pagos que elija el restaurante recibe los datos necesarios para el cobro (por ejemplo tu dirección IP y tipo de navegador). Si pides factura a tu nombre, también guardamos tu documento, nombre y correo: los usan el negocio y su programa de facturación para hacerla, y Tapin los borra a los 30 días de cerrado el pedido. Te enviamos la factura a ese correo cuando el negocio la devuelve.</li>
             <li id="puntos"><b>De quienes suman puntos en un negocio:</b> si aceptas, ese negocio guarda tu número de celular, el nombre que des, tu correo si lo escribes, los puntos que ganas y los premios que cambias. Solo se usa para tus puntos en ese negocio: al correo te llegan avisos de tus puntos y tu código para cambiar premios. No se comparte con otros negocios ni se usa para enviarte publicidad. Mientras tengas puntos, el negocio ve los últimos 4 números de tu celular. Puedes pedir que borren tu celular y tus puntos escribiéndole al negocio o a Tapin; si no usas tus puntos en 2 años, se borran.</li>
+            <li id="asistente"><b>De quienes le escriben al asistente de un negocio:</b> si haces una reserva o dejas un mensaje, y aceptas, ese negocio recibe tu nombre, tu celular y los datos de la reserva o el mensaje. Solo se usan para atenderte. Las reservas se borran 30 días después de su fecha y los mensajes a los 30 días. No guardamos la conversación: solo las preguntas que el asistente no supo contestar, sin números de teléfono ni correos, para que el negocio las responda; también se borran a los 30 días. Las respuestas las arma Tapin en su propio servidor, sin enviarle lo que escribes a empresas de inteligencia artificial.</li>
             <li><b>De usuarios registrados (clientes con cuenta):</b> nombre, correo, y contraseña (guardada de forma cifrada, nunca en texto plano).</li>
           </ul>
 
@@ -10458,7 +10463,7 @@ app.get("/privacidad", (req, res) => {
           <p>Como titular de tus datos, tienes derecho a conocer, actualizar, rectificar y solicitar la eliminación de tus datos personales, así como a revocar la autorización otorgada para su tratamiento. Para ejercer estos derechos, escríbenos al correo <a href="mailto:tapin.notificaciones@gmail.com">tapin.notificaciones@gmail.com</a> o por <a href="https://wa.me/573003489609">WhatsApp al +57 300 348 9609</a>.</p>
 
           <h2>6. Retención de datos</h2>
-          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. El celular y los puntos de un cliente se borran si pasan 2 años sin que gane ni cambie puntos. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
+          <p>Conservamos tus datos mientras exista una relación activa con Tapin (mientras tu tarjeta esté activa o tu cuenta exista). Los nombres y notas de los pedidos en restaurantes se borran a los 30 días. Las reservas y mensajes del asistente, también a los 30 días. El celular y los puntos de un cliente se borran si pasan 2 años sin que gane ni cambie puntos. Puedes solicitar la eliminación de tus datos en cualquier momento.</p>
 
           <h2>7. Cambios a esta política</h2>
           <p>Podemos actualizar esta política ocasionalmente. Los cambios importantes se notificarán a través de nuestros canales habituales.</p>

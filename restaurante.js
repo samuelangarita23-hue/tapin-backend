@@ -42,6 +42,7 @@ const salida = require("./salida"); // tiendas: QR del pedido pagado para revisa
 const vocabulario = require("./vocabulario"); // "mesa", "menú", "cocina"... según el tipo de negocio
 const sedes = require("./sedes"); // varias sedes de un mismo negocio
 const platoAr = require("./plato-ar"); // ver el plato sobre la mesa, en tamaño real
+const asistente = require("./asistente"); // contesta preguntas y toma reservas, con reglas propias
 
 const ESTADOS = ["nuevo", "preparando", "listo", "entregado"];
 const PAGOS = ["Efectivo", "Tarjeta", "Transferencia"]; // se cobran en el restaurante
@@ -106,6 +107,7 @@ module.exports = function montarRestaurante(app, deps) {
   const COMANDAS_FILE = path.join(DATA_DIR, "comandas.json"); // formato viejo: todos juntos
   const COMANDAS_DIR = path.join(DATA_DIR, "comandas"); // ahora: un archivo por negocio
   let panelPuntos = null; // se monta más abajo; guardarComandas lo usa para sumar puntos
+  let panelAsistente = null;
 
   // ---------- Almacenamiento ----------
   // Si el archivo está dañado NO se devuelve {} (el siguiente guardado borraría
@@ -1269,7 +1271,7 @@ module.exports = function montarRestaurante(app, deps) {
   // Tipo del negocio de esta dirección ("restaurante" si no tiene).
   function tipoDeRuta(req) {
     if (req.path === "/demo-menu") return vocabulario.tipoValido(String(req.query.tipo || ""));
-    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo|salida)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
+    const m = req.path.match(/^\/(?:mesa|menu|cocina|mesero|equipo|salida|asistente)\/([^/]+)/) || req.path.match(/^\/mi-panel\/([^/]+)\/restaurante(?:\/|$)/);
     if (!m) return "restaurante";
     let slug = m[1];
     try { slug = decodeURIComponent(slug); } catch (_) { return "restaurante"; }
@@ -1496,6 +1498,7 @@ module.exports = function montarRestaurante(app, deps) {
       negocio: negocio.nombre, cuentasMesa,
       base: `/mesa/${encodeURIComponent(req.params.slug)}/${mesa.codigo}`,
       calificar: `/r/${encodeURIComponent(req.params.slug)}`,
+      asistente: rest.habilitado && panelAsistente && panelAsistente.activa(req.params.slug) ? panelAsistente.rutaDe(req.params.slug) : "",
       abierto: recibePedidos(ctx),
       soloMenu: !!(rest.habilitado && (rest.soloMenu || (rest.activo && ctx.general === "menu"))),
       escanear: vocabulario.tipoValido(rest.tipoLocal) === "tienda",
@@ -1702,6 +1705,7 @@ module.exports = function montarRestaurante(app, deps) {
       .m-ruta>.m-sigue{font-weight:700;font-size:1rem;margin:0 0 6px;}
       ${conPasillos ? plano.ESTILO : ""}
       ${datos.escanear ? modInventario.ESTILO_CAMARA : ""}
+      ${datos.asistente ? asistente.MENU.estilo : ""}
     `, `
       <header class="m-hero"><div>
         <div class="m-chips"><span class="m-mesa">${nombreMesa === "Menú" ? "Menú" /* enlace general: se cambia según el tipo */ : escaparHtml(nombreMesa)}</span>
@@ -1713,6 +1717,7 @@ module.exports = function montarRestaurante(app, deps) {
           <button type="button" class="m-ayuda" data-aviso="cuenta"><span aria-hidden="true">🧾</span> Pedir la cuenta</button>
         </div>
         <p id="aviso-ok" class="m-aviso-ok" role="status"></p>
+        ${datos.asistente ? asistente.MENU.boton : ""}
       </div></header>
       <main class="content">
         ${datos.vistaPrevia ? `<div class="r-caja m-previa"><b>Vista previa de tu menú.</b> Así lo ven tus clientes. Revisa nombres, precios, descripciones y que cada producto esté en su categoría. Puedes probar un pedido: no se envía nada.
@@ -1767,6 +1772,7 @@ module.exports = function montarRestaurante(app, deps) {
       </main>
       <div class="r-barra" id="barra" hidden><button type="button" class="r-btn" id="principal"><span id="principal-texto"></span><span id="principal-total"></span></button></div>
       <script>${datos.escanear ? modInventario.CODIGO_CAMARA : ""}${datos.rutaSalida ? salida.CODIGO_QR : ""}${conPasillos ? "\n" + plano.CODIGO : ""}(${clienteMesa.toString()})(${jsonScript(datos)});</script>
+      ${datos.asistente ? `${asistente.MENU.caja}<script>${asistente.MENU.codigo}(${jsonScript(datos.asistente)});</script>` : ""}
     `);
   }
 
@@ -2936,6 +2942,13 @@ module.exports = function montarRestaurante(app, deps) {
     escaparHtml, pesos, limitarIntentos, logoSvg, nombreDe: (slug) => (obtenerNegocio(slug) || {}).nombre || "",
     enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
   });
+  panelAsistente = asistente.montar(app, {
+    DATA_DIR, obtenerNegocio, zonaDe, leerRestaurante, guardarRestaurante, leerComandas, estadoPrueba, anotar, exigirDueno, rutaPanel, urlPanel, quienPanel,
+    pagina, paginaMensaje, escaparHtml, jsonScript, pesos, limitarIntentos, logoSvg, MARCA, esTienda, puntosActiva: puntos.activa,
+    agotado: (slug, p) => inventario.agotado(slug, p),
+    pagosDe: (slug, rest) => { const o = opcionesDePago(slug, rest); return o.pagos.map((x) => (x === "Transferencia" && o.medio ? `Transferencia (${o.medio})` : x)); },
+    enviarEmail: deps.enviarEmail || (async () => ({ ok: false })),
+  });
   const panelInventario = modInventario.montar(app, inventario, {
     leerRestaurante, guardarRestaurante, leerComandas, guardarComandas, siguienteNumero, facturaActiva: facturacion.activa, anotar,
     puntosActiva: puntos.activa, celularPuntos: puntos.celularValido, correoPuntos: puntos.correoValido, puntosDePedido: (slug, rest, o) => panelPuntos.dePedido(slug, rest, o),
@@ -3296,7 +3309,7 @@ module.exports = function montarRestaurante(app, deps) {
       .content h2{font-size:1.7rem;margin:26px 0 4px;}
       .p-seccion>.r-suave{margin:0 0 18px;}
       .p-sub{font-family:inherit;font-size:1rem;margin:26px 0 10px;}
-      .p-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
+      .p-nav{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;background:var(--r-caja);border:1px solid var(--r-borde);border-radius:18px;padding:5px;}
       .content .p-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:56px;border-radius:14px;padding:6px 2px;text-align:center;text-decoration:none;color:var(--r-texto);font-size:.9rem;}
       .p-nav small{color:var(--r-suave);font-size:.72rem;line-height:1.2;}
       .p-ajustes{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:16px;}
@@ -3323,7 +3336,7 @@ module.exports = function montarRestaurante(app, deps) {
       .p-grupo>summary{flex-wrap:wrap;}
       .m-resumen{flex:1 1 100%;color:var(--r-suave);font-size:.86rem;font-weight:500;overflow-wrap:anywhere;margin-top:-4px;}
       .p-grupo[open] .m-resumen{display:none;}
-      @media(max-width:560px){.p-nav{grid-template-columns:repeat(3,minmax(0,1fr));}}
+      @media(max-width:560px){.p-nav{grid-template-columns:repeat(4,minmax(0,1fr));}}
       @media(max-width:420px){.content .p-nav a{font-size:.78rem;}.p-nav small{font-size:.66rem;}}
       ${ESTILO_SIDEBAR_NEGOCIO}
       .dashboard-main{padding:0;}
@@ -3349,9 +3362,9 @@ module.exports = function montarRestaurante(app, deps) {
         .dashboard-main .content{padding:20px 14px 40px;}
         .dashboard-main .p-nav{display:flex;overflow-x:auto;gap:4px;position:sticky;top:0;z-index:20;scrollbar-width:none;}
         .dashboard-main .p-nav::-webkit-scrollbar{display:none;}
-        .dashboard-main .p-nav a{flex:1 1 0;min-width:0;min-height:50px;}
+        .dashboard-main .p-nav a{flex:1 0 auto;min-width:74px;max-width:104px;padding:6px 8px;min-height:50px;}
       }
-      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}${panelPuntos.ESTILO}
+      summary{cursor:pointer;min-height:32px;overflow-wrap:anywhere;}${panelInventario.ESTILO}${panelPuntos.ESTILO}${panelAsistente.ESTILO}
       .r-fila .r-campo{margin:8px 0;min-width:0;}
       textarea.r-campo{resize:vertical;}
       .imp-fila{border:1px solid var(--r-borde);border-radius:12px;padding:14px;margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:0 12px;}
@@ -3512,6 +3525,7 @@ module.exports = function montarRestaurante(app, deps) {
           <a href="#menu"><b>Menú</b><small>${rest.productos.length}</small></a>
           <a href="#inventario"><b>Inventario</b><small>${panelInventario.resumen(slug, rest)}</small></a>
           <a href="#puntos"><b>Puntos</b><small>${panelPuntos.resumen(rest)}</small></a>
+          <a href="#asistente"><b>Asistente</b><small>${panelAsistente.resumen(slug)}</small></a>
           <a href="#ajustes"><b>Ajustes</b><small>${rest.activo ? "Abierto" : rest.soloMenu ? "Solo menú" : "Cerrado"}</small></a>
         </nav>
         <section class="p-seccion" id="ajustes" data-seccion>
@@ -3634,6 +3648,7 @@ ${seccionResumen}
 
         ${panelInventario.seccion({ slug, rest, url, fecha, tablero })}
         ${panelPuntos.seccion({ slug, rest, url, fecha, tablero })}
+        ${panelAsistente.seccion({ slug, rest, url, fecha, tablero, negocio: req.negocio })}
 
         <section class="p-seccion" id="mesas" data-seccion>
         <h2>Mesas y QR</h2>
@@ -6968,6 +6983,7 @@ function clientePanel(D) {
       const es = a.hash === "#" + marcada;
       if (es) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
+      if (es && a.parentElement.matches(".p-nav")) a.parentElement.scrollLeft = a.offsetLeft - (a.parentElement.clientWidth - a.offsetWidth) / 2; // en el celular se desliza
       if (a.closest(".sidebar-nav") && a.classList.contains("sb-sub")) a.classList.toggle("activo", es);
     }
     // Barra: en el celular, "Pedidos" o "Ajustes" quedan marcados según el grupo;

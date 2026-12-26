@@ -4,7 +4,8 @@
   "description": "Backend simple para contar toques NFC/QR de Tapin y redirigir a la reseña de Google",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test pruebas-asistente/*.test.js"
   },
   "engines": {
     "node": "24.x"

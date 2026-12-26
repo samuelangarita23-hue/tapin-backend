@@ -53,6 +53,15 @@ Cada negocio tiene un campo `plan` con valor `"basico"` o `"pro"`. Las 3 funcion
 
 Para subir un negocio a Pro: entra a `/editar/:slug?key=TU_CLAVE`, cambia el campo "Plan" a Pro, y guarda. Se activa de inmediato, sin redesplegar. Si el cliente deja de pagar, lo regresas a Básico y las 3 funciones se desactivan solas — los datos básicos (toques, redirección a Google, filtro de reseñas negativas) siguen funcionando igual.
 
+## Asistente de cada negocio
+
+`asistente.js` (páginas y panel) y `asistente-motor.js` (cómo entiende y contesta). Responde preguntas y toma reservas con reglas propias, en este mismo servidor: no usa proveedores de IA ni necesita variables de entorno.
+
+- Nace apagado. El dueño lo activa en su panel, sección **Asistente**.
+- El cliente lo abre desde el menú de su mesa o en `/asistente/:slug`.
+- Los datos van en `DATA_DIR/asistente/`, entran en el respaldo y se borran a los 30 días.
+- Pruebas: `npm test`.
+
 ## Cómo correrlo localmente
 
 ```bash

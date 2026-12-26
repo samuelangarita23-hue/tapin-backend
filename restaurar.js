@@ -30,6 +30,9 @@ for (const [nombre, datos] of Object.entries(copia)) {
 for (const [nombre, datos] of Object.entries(copia.puntos || {})) {
   if (simple(nombre)) escribir(path.join(destino, "puntos", nombre), datos);
 }
+for (const [nombre, datos] of Object.entries(copia.asistente || {})) {
+  if (simple(nombre)) escribir(path.join(destino, "asistente", nombre), datos);
+}
 // Mismo nombre de archivo que usa inventario.js.
 for (const [slug, datos] of Object.entries(copia["inventarios.json"] || {})) {
   const limpio = slug.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 60);
