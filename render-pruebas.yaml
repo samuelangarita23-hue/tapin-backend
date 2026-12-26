@@ -1,0 +1,27 @@
+# Blueprint de Render SOLO para el servicio de pruebas.
+# Debe crear un servicio NUEVO llamado "tapin-pruebas". No incluye el servicio
+# real ("Tapin"). Si Render propone cambiar un servicio existente: cancelar.
+previews:
+  generation: "off"
+
+services:
+  - type: web
+    name: tapin-pruebas
+    runtime: node
+    plan: free
+    region: virginia
+    branch: pruebas
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /robots.txt
+    autoDeployTrigger: "off"
+    envVars:
+      - key: TAPIN_SOLO_PRUEBAS
+        value: "si"
+      # Render crea estas tres claves. No se copian del servicio real.
+      - key: PRUEBAS_CLAVE
+        generateValue: true
+      - key: ADMIN_KEY
+        generateValue: true
+      - key: PAGOS_CLAVE
+        generateValue: true
